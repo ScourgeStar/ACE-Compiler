@@ -1,0 +1,8 @@
+set(LLVM_TARGET_DEFINITIONS ACEOps.td)
+mlir_tablegen(ACEOpsDialect.h.inc -gen-dialect-decls -dialect=ace)
+mlir_tablegen(ACEOpsDialect.cpp.inc -gen-dialect-defs -dialect=ace)
+mlir_tablegen(ACETypes.h.inc -gen-typedef-decls -typedefs-dialect=ace)
+mlir_tablegen(ACETypes.cpp.inc -gen-typedef-defs -typedefs-dialect=ace)
+mlir_tablegen(ACEOps.h.inc -gen-op-decls)
+mlir_tablegen(ACEOps.cpp.inc -gen-op-defs)
+add_public_tablegen_target(MLIRACEOpsIncGen)

@@ -1,0 +1,5119 @@
+From d31375b643aa46b109fc5b02996d198c706fd304 Mon Sep 17 00:00:00 2001
+From: ScourgeStar <scourgestar@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 20:19:36 +0800
+Subject: [PATCH 2/3] arch-x86,cpu-o3: add ACE v1.15 ISA, XSTATE/XFD, and O3
+ timing model
+
+---
+ src/arch/x86/SConscript              |    7 +
+ src/arch/x86/X86Decoder.py           |    3 +
+ src/arch/x86/X86ISA.py               |    4 +
+ src/arch/x86/ace_aux.cc              |  299 +++++++
+ src/arch/x86/ace_aux.hh              |   44 +
+ src/arch/x86/ace_bf16.cc             |   64 ++
+ src/arch/x86/ace_top.cc              |  382 +++++++++
+ src/arch/x86/ace_top.hh              |   40 +
+ src/arch/x86/ace_xstate.cc           |  506 +++++++++++
+ src/arch/x86/ace_xstate.hh           |   81 ++
+ src/arch/x86/cpuid.cc                |   82 +-
+ src/arch/x86/decoder.cc              |  183 +++-
+ src/arch/x86/decoder.hh              |   23 +-
+ src/arch/x86/insts/ace.cc            | 1159 ++++++++++++++++++++++++++
+ src/arch/x86/insts/ace.hh            |   50 ++
+ src/arch/x86/insts/ace_convert.inc   |  343 ++++++++
+ src/arch/x86/insts/ace_o3.hh         |  200 +++++
+ src/arch/x86/insts/ace_o3_compute.cc |  412 +++++++++
+ src/arch/x86/insts/ace_o3_compute.hh |   16 +
+ src/arch/x86/insts/ace_o3_memory.cc  |  283 +++++++
+ src/arch/x86/isa.cc                  |  123 ++-
+ src/arch/x86/isa.hh                  |    6 +
+ src/arch/x86/process.cc              |   16 +
+ src/arch/x86/regs/ace.hh             |   64 ++
+ src/arch/x86/types.cc                |    3 +
+ src/arch/x86/types.hh                |   18 +-
+ src/cpu/FuncUnit.py                  |    4 +-
+ src/cpu/func_unit.cc                 |    7 +-
+ src/cpu/func_unit.hh                 |    8 +-
+ src/cpu/o3/fu_pool.cc                |   10 +-
+ src/cpu/o3/fu_pool.hh                |    4 +-
+ src/cpu/o3/inst_queue.cc             |    2 +-
+ 32 files changed, 4423 insertions(+), 23 deletions(-)
+ create mode 100644 src/arch/x86/ace_aux.cc
+ create mode 100644 src/arch/x86/ace_aux.hh
+ create mode 100644 src/arch/x86/ace_bf16.cc
+ create mode 100644 src/arch/x86/ace_top.cc
+ create mode 100644 src/arch/x86/ace_top.hh
+ create mode 100644 src/arch/x86/ace_xstate.cc
+ create mode 100644 src/arch/x86/ace_xstate.hh
+ create mode 100644 src/arch/x86/insts/ace.cc
+ create mode 100644 src/arch/x86/insts/ace.hh
+ create mode 100644 src/arch/x86/insts/ace_convert.inc
+ create mode 100644 src/arch/x86/insts/ace_o3.hh
+ create mode 100644 src/arch/x86/insts/ace_o3_compute.cc
+ create mode 100644 src/arch/x86/insts/ace_o3_compute.hh
+ create mode 100644 src/arch/x86/insts/ace_o3_memory.cc
+ create mode 100644 src/arch/x86/regs/ace.hh
+
+diff --git a/src/arch/x86/SConscript b/src/arch/x86/SConscript
+index 969f79846f..6b13a4f073 100644
+--- a/src/arch/x86/SConscript
++++ b/src/arch/x86/SConscript
+@@ -50,6 +50,13 @@ env.TagImplies('isa', 'x86 isa')
+ Source('cpuid.cc', tags=['x86 isa'])
+ Source('decoder.cc', tags=['x86 isa'])
+ Source('decoder_tables.cc', tags=['x86 isa'])
++Source('ace_aux.cc', tags=['x86 isa'])
++Source('ace_bf16.cc', tags=['x86 isa'])
++Source('ace_top.cc', tags=['x86 isa'])
++Source('ace_xstate.cc', tags=['x86 isa'])
++Source('insts/ace.cc', tags=['x86 isa'])
++Source('insts/ace_o3_memory.cc', tags=['x86 isa'])
++Source('insts/ace_o3_compute.cc', tags=['x86 isa'])
+ Source('emulenv.cc', tags=['x86 isa'])
+ Source('faults.cc', tags=['x86 isa'])
+ Source('fs_workload.cc', tags=['x86 isa'])
+diff --git a/src/arch/x86/X86Decoder.py b/src/arch/x86/X86Decoder.py
+index e36e16c3e4..1b23a99466 100644
+--- a/src/arch/x86/X86Decoder.py
++++ b/src/arch/x86/X86Decoder.py
+@@ -24,9 +24,12 @@
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ from m5.objects.InstDecoder import InstDecoder
++from m5.params import Param
+ 
+ 
+ class X86Decoder(InstDecoder):
+     type = "X86Decoder"
+     cxx_class = "gem5::X86ISA::Decoder"
+     cxx_header = "arch/x86/decoder.hh"
++    enable_ace = Param.Bool(False, "Enable experimental x86-64 ACE decoding")
++    enable_ace_o3 = Param.Bool(False, "Enable timing ACE instruction decoding")
+diff --git a/src/arch/x86/X86ISA.py b/src/arch/x86/X86ISA.py
+index f9c1971f6c..ae65ed4fbf 100644
+--- a/src/arch/x86/X86ISA.py
++++ b/src/arch/x86/X86ISA.py
+@@ -42,6 +42,10 @@ class X86ISA(BaseISA):
+     cxx_class = "gem5::X86ISA::ISA"
+     cxx_header = "arch/x86/isa.hh"
+ 
++    enable_ace_o3 = Param.Bool(
++        False, "Enable the x86 ACE register profile for O3 syscall emulation"
++    )
++
+     # Here we set the default vector string to "HygonGenuine". Previously this
+     # "M5 Simulator" but due to stricter checks in newer versions of GLIBC,
+     # the CPUID is checked for the required features. As "M5 Simulator" is not
+diff --git a/src/arch/x86/ace_aux.cc b/src/arch/x86/ace_aux.cc
+new file mode 100644
+index 0000000000..3f3f72df8b
+--- /dev/null
++++ b/src/arch/x86/ace_aux.cc
+@@ -0,0 +1,299 @@
++#include "ace_aux.hh"
++
++namespace gem5::X86ISA::ace
++{
++namespace
++{
++
++struct Format
++{
++    int exponentBits;
++    int fractionBits;
++    int bias;
++};
++
++struct Normalized
++{
++    int unbiasedExponent;
++    std::uint32_t fraction;
++};
++
++constexpr Format Binary32{8, 23, 127};
++constexpr Format Binary16{5, 10, 15};
++constexpr Format Bf8{5, 2, 15};
++constexpr Format Hf8{4, 3, 7};
++constexpr Format E2M1{2, 1, 1};
++constexpr Format E3M2{3, 2, 3};
++constexpr Format E2M3{2, 3, 1};
++
++constexpr std::uint32_t
++mask(int bits)
++{
++    return (std::uint32_t(1) << bits) - 1;
++}
++
++std::uint32_t
++shiftRightJam(std::uint32_t value, unsigned shift)
++{
++    if (shift >= 32)
++        return value != 0;
++    return (value >> shift) | ((value & mask(shift)) != 0);
++}
++
++Format
++formatOf(Fp8Format format)
++{
++    return format == Fp8Format::Bf8 ? Bf8 : Hf8;
++}
++
++Format
++formatOf(SmallFloat format)
++{
++    switch (format) {
++      case SmallFloat::E2M1: return E2M1;
++      case SmallFloat::E3M2: return E3M2;
++      case SmallFloat::E2M3: return E2M3;
++    }
++    return E2M1;
++}
++
++Normalized
++normalize(std::uint32_t fraction, int encodedExponent, Format src)
++{
++    if (encodedExponent != 0)
++        return {encodedExponent - src.bias, fraction};
++    // Callers remove signed zero before normalizing a subnormal.
++    const auto hidden = std::uint32_t(1) << src.fractionBits;
++    int exponent = 1 - src.bias;
++    while (fraction < hidden) {
++        fraction <<= 1;
++        --exponent;
++    }
++    return {exponent, fraction & mask(src.fractionBits)};
++}
++
++std::uint32_t
++quantize(std::uint32_t significand, int shift, Fp8Rounding rounding)
++{
++    if (shift <= 0)
++        return significand << -shift;
++    if (shift >= 32)
++        return rounding == Fp8Rounding::Odd && significand != 0;
++
++    const auto residue = significand & mask(shift);
++    auto retained = significand >> shift;
++    if (rounding == Fp8Rounding::Odd) {
++        retained |= residue != 0;
++    } else if (rounding == Fp8Rounding::NearestEven) {
++        const auto half = std::uint32_t(1) << (shift - 1);
++        retained += residue > half || (residue == half && (retained & 1));
++    }
++    return retained;
++}
++
++std::uint32_t
++repack(Normalized number, Format src, Format dst, Fp8Rounding rounding)
++{
++    const int newExponent = number.unbiasedExponent + dst.bias;
++    const int discarded = src.fractionBits - dst.fractionBits;
++    const auto hiddenSrc = std::uint32_t(1) << src.fractionBits;
++    const auto significand = number.fraction | hiddenSrc;
++    if (newExponent <= 0)
++        return quantize(significand, discarded + 1 - newExponent, rounding);
++
++    // The rounded significand includes its hidden bit; a carry is folded
++    // into the destination exponent by this addition.
++    return (std::uint32_t(newExponent - 1) << dst.fractionBits) +
++        quantize(significand, discarded, rounding);
++}
++
++std::uint8_t
++toFp8(std::uint32_t raw, Format src, Fp8Format format, bool saturating,
++      Fp8Rounding rounding, std::uint32_t bias, bool flushSourceSubnormal)
++{
++    const bool bf8 = format == Fp8Format::Bf8;
++    const auto dst = formatOf(format);
++    const auto sign = (raw >> (src.exponentBits + src.fractionBits) & 1) << 7;
++    const auto encodedExponent = static_cast<int>(
++        (raw >> src.fractionBits) & mask(src.exponentBits));
++    const auto fraction = raw & mask(src.fractionBits);
++    const std::uint8_t maxFinite = bf8 ? 0x7b : 0x7e;
++    const std::uint8_t nonFinite = bf8 ? 0x7c : 0x7f;
++
++    if (encodedExponent == int(mask(src.exponentBits))) {
++        if (fraction != 0 && bf8)
++            return sign | 0x7e | ((fraction >> (src.fractionBits - 2)) & 1);
++        return sign | ((fraction == 0 && saturating) ? maxFinite : nonFinite);
++    }
++    if (encodedExponent == 0 && (fraction == 0 || flushSourceSubnormal))
++        return sign;
++
++    auto number = normalize(fraction, encodedExponent, src);
++    if (rounding == Fp8Rounding::Bias) {
++        number.fraction += bias & mask(src.fractionBits - dst.fractionBits);
++        number.unbiasedExponent += number.fraction >> src.fractionBits;
++        number.fraction &= mask(src.fractionBits);
++        // §16.1 specifies distinct FP32-to-HF8 bias behavior: the
++        // underflow branch flushes, and in-range encodings are truncated.
++        if (!bf8 && src.fractionBits == Binary32.fractionBits) {
++            const int biased = number.unbiasedExponent + dst.bias;
++            if (biased <= 0)
++                return sign;
++            if (biased <= 15)
++                return sign | (std::uint32_t(biased) << dst.fractionBits) |
++                    (number.fraction >> (src.fractionBits - dst.fractionBits));
++        }
++    }
++    const auto result = repack(number, src, dst, rounding);
++    return sign | (result <= maxFinite ? result : (saturating ? maxFinite : nonFinite));
++}
++
++bool
++fp8NonFinite(std::uint8_t raw, Fp8Format format)
++{
++    const auto magnitude = raw & 0x7f;
++    return format == Fp8Format::Bf8 ? magnitude >= 0x7c : magnitude == 0x7f;
++}
++
++std::uint32_t
++fromFp8(std::uint8_t raw, Fp8Format format, Format dst)
++{
++    const bool bf8 = format == Fp8Format::Bf8;
++    const auto src = formatOf(format);
++    const auto sign = std::uint32_t(raw >> 7) << (dst.exponentBits + dst.fractionBits);
++    const auto exp = (raw >> src.fractionBits) & mask(src.exponentBits);
++    const auto frac = raw & mask(src.fractionBits);
++    if (fp8NonFinite(raw, format)) {
++        auto payload = frac;
++        if (bf8 && frac != 0)
++            payload |= 0x2;
++        return sign | (mask(dst.exponentBits) << dst.fractionBits) |
++            (payload << (dst.fractionBits - src.fractionBits));
++    }
++    if ((raw & 0x7f) == 0)
++        return sign;
++    return sign | repack(normalize(frac, exp, src), src, dst,
++                         Fp8Rounding::NearestEven);
++}
++
++} // anonymous namespace
++
++Fp16Result
++fp32ToFp16(std::uint32_t raw, Fp16Rounding rounding, bool daz)
++{
++    constexpr std::uint8_t Invalid = 0x01;
++    constexpr std::uint8_t Denormal = 0x02;
++    constexpr std::uint8_t Overflow = 0x08;
++    constexpr std::uint8_t Underflow = 0x10;
++    constexpr std::uint8_t Inexact = 0x20;
++    const bool negative = (raw >> 31) != 0;
++    const auto sign = static_cast<std::uint16_t>(negative ? 0x8000 : 0);
++    const int encodedExponent = (raw >> 23) & 0xff;
++    const auto fraction = raw & mask(23);
++
++    if (encodedExponent == 0xff) {
++        if (!fraction)
++            return {static_cast<std::uint16_t>(sign | 0x7c00), 0};
++        const auto payload = static_cast<std::uint16_t>(fraction >> 13);
++        const auto status = static_cast<std::uint8_t>(
++            (fraction & 0x400000) ? 0 : Invalid);
++        return {static_cast<std::uint16_t>(sign | 0x7e00 | payload), status};
++    }
++    if (!encodedExponent && (!fraction || daz))
++        return {sign, 0};
++
++    std::uint8_t status = encodedExponent ? 0 : Denormal;
++    const bool nearest = rounding == Fp16Rounding::NearestEven;
++    const bool towardMagnitudeUp = rounding ==
++        (negative ? Fp16Rounding::Down : Fp16Rounding::Up);
++    // Four additional significand bits retain guard, round and sticky
++    // information. The explicit leading bit carries into the FP16 exponent.
++    const unsigned roundIncrement = nearest ? 8 : towardMagnitudeUp ? 15 : 0;
++    const auto significand = fraction | (encodedExponent ? 0x800000 : 0);
++    auto retained = shiftRightJam(significand, 9);
++    int exponent = encodedExponent - (Binary32.bias - Binary16.bias) - 1;
++    if (exponent < 0) {
++        const bool tiny = exponent < -1 || retained + roundIncrement < 0x8000;
++        retained = shiftRightJam(retained, -exponent);
++        exponent = 0;
++        if (tiny && (retained & 15))
++            status |= Underflow;
++    } else if ((raw & 0x7fffffff) >
++               (nearest ? 0x477fefff : 0x477fe000)) {
++        const auto limit = nearest || towardMagnitudeUp ? 0x7c00 : 0x7bff;
++        return {static_cast<std::uint16_t>(sign | limit), Overflow | Inexact};
++    }
++
++    const unsigned discarded = retained & 15;
++    retained = (retained + roundIncrement) >> 4;
++    if (nearest && discarded == 8)
++        retained &= ~1U;
++    if (discarded)
++        status |= Inexact;
++    return {static_cast<std::uint16_t>(sign | ((exponent << 10) + retained)),
++            status};
++}
++
++std::uint8_t
++fp32ToFp8(std::uint32_t raw, Fp8Format format, bool saturating,
++          Fp8Rounding rounding, std::uint32_t bias)
++{
++    return toFp8(raw, Binary32, format, saturating, rounding, bias, true);
++}
++
++std::uint8_t
++fp16ToFp8(std::uint16_t raw, Fp8Format format, bool saturating,
++          Fp8Rounding rounding, std::uint8_t bias)
++{
++    const bool hf8 = format == Fp8Format::Hf8;
++    return toFp8(raw, Binary16, format, saturating, rounding,
++                 bias >> (hf8 ? 1 : 0), hf8);
++}
++
++std::uint32_t
++fp8ToFp32(std::uint8_t raw, Fp8Format format)
++{
++    return fromFp8(raw, format, Binary32);
++}
++
++std::uint16_t
++fp8ToFp16(std::uint8_t raw, Fp8Format format)
++{
++    return fromFp8(raw, format, Binary16);
++}
++
++std::uint8_t
++fp8ToSmall(std::uint8_t raw, Fp8Format format, SmallFloat dest)
++{
++    const auto src = formatOf(format);
++    const auto dst = formatOf(dest);
++    const auto maxMagnitude = mask(dst.exponentBits + dst.fractionBits);
++    const auto sign = (std::uint32_t(raw >> 7) << (dst.exponentBits + dst.fractionBits));
++    if (fp8NonFinite(raw, format))
++        return sign | maxMagnitude;
++    if ((raw & 0x7f) == 0)
++        return sign;
++
++    const auto exp = (raw >> src.fractionBits) & mask(src.exponentBits);
++    const auto frac = raw & mask(src.fractionBits);
++    const auto rounded = repack(normalize(frac, exp, src), src, dst,
++                                Fp8Rounding::NearestEven);
++    return sign | (rounded <= maxMagnitude ? rounded : maxMagnitude);
++}
++
++std::uint8_t
++smallToFp8(std::uint8_t raw, SmallFloat source)
++{
++    const auto src = formatOf(source);
++    const auto magnitude = raw & mask(src.exponentBits + src.fractionBits);
++    const auto sign = ((raw >> (src.exponentBits + src.fractionBits)) & 1) << 7;
++    if (magnitude == 0)
++        return sign;
++
++    const auto exp = magnitude >> src.fractionBits;
++    const auto frac = magnitude & mask(src.fractionBits);
++    return sign | repack(normalize(frac, exp, src), src, Hf8,
++                         Fp8Rounding::NearestEven);
++}
++
++} // namespace gem5::X86ISA::ace
+diff --git a/src/arch/x86/ace_aux.hh b/src/arch/x86/ace_aux.hh
+new file mode 100644
+index 0000000000..e7713e8c0d
+--- /dev/null
++++ b/src/arch/x86/ace_aux.hh
+@@ -0,0 +1,44 @@
++#ifndef __ARCH_X86_ACE_AUX_HH__
++#define __ARCH_X86_ACE_AUX_HH__
++
++#include <cstdint>
++
++namespace gem5::X86ISA::ace
++{
++
++enum class Fp8Format : std::uint8_t { Bf8, Hf8 }; // E5M2, E4M3
++enum class Fp8Rounding : std::uint8_t { NearestEven, Odd, Bias };
++enum class SmallFloat : std::uint8_t { E2M1, E3M2, E2M3 };
++
++// Values match the x86 MXCSR and EVEX rounding-control encoding.
++enum class Fp16Rounding : std::uint8_t { NearestEven, Down, Up, TowardZero };
++
++struct Fp16Result
++{
++    std::uint16_t bits;
++    std::uint8_t mxcsrStatus;
++};
++
++Fp16Result fp32ToFp16(std::uint32_t raw, Fp16Rounding rounding, bool daz);
++
++// VDPBF16PS accumulates two packed BF16 products into one FP32 lane.
++std::uint32_t avxBf16Dot(std::uint32_t acc, std::uint32_t a, std::uint32_t b);
++
++// These helpers operate on raw bit patterns. Use Odd only for the FP32 to
++// HF8 instructions that specify it. For FP16 bias instructions, the bias
++// argument is the raw byte before the format-specific internal shift.
++std::uint8_t fp32ToFp8(std::uint32_t raw, Fp8Format format, bool saturating,
++                      Fp8Rounding rounding, std::uint32_t bias = 0);
++std::uint8_t fp16ToFp8(std::uint16_t raw, Fp8Format format, bool saturating,
++                      Fp8Rounding rounding, std::uint8_t bias = 0);
++std::uint32_t fp8ToFp32(std::uint8_t raw, Fp8Format format);
++std::uint16_t fp8ToFp16(std::uint8_t raw, Fp8Format format);
++
++// ACE narrowing instructions support both FP8 encodings for FP4, E5M2 for
++// FP6 E3M2, and E4M3 for FP6 E2M3. All FP4/FP6 widening targets are HF8.
++std::uint8_t fp8ToSmall(std::uint8_t raw, Fp8Format source, SmallFloat dest);
++std::uint8_t smallToFp8(std::uint8_t raw, SmallFloat source);
++
++} // namespace gem5::X86ISA::ace
++
++#endif // __ARCH_X86_ACE_AUX_HH__
+diff --git a/src/arch/x86/ace_bf16.cc b/src/arch/x86/ace_bf16.cc
+new file mode 100644
+index 0000000000..ad2f1eec45
+--- /dev/null
++++ b/src/arch/x86/ace_bf16.cc
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "ace_aux.hh"
++
++#include <mutex>
++#include <softfloat.h>
++
++namespace gem5::X86ISA::ace
++{
++namespace
++{
++
++constexpr std::uint32_t Sign = 0x80000000;
++constexpr std::uint32_t Exponent = 0x7f800000;
++constexpr std::uint32_t QuietBit = 0x00400000;
++constexpr std::uint32_t Indefinite = 0xffc00000;
++
++bool
++isNaN(std::uint32_t value)
++{
++    return (value & ~Sign) > Exponent;
++}
++
++std::uint32_t
++flushSubnormal(std::uint32_t value)
++{
++    return (value & Exponent) ? value : (value & Sign);
++}
++
++} // anonymous namespace
++
++std::uint32_t
++avxBf16Dot(std::uint32_t acc, std::uint32_t a, std::uint32_t b)
++{
++    const auto aLow = a << 16;
++    const auto bLow = b << 16;
++    const auto aHigh = a & 0xffff0000;
++    const auto bHigh = b & 0xffff0000;
++    const std::uint32_t operands[] = {aLow, bLow, aHigh, bHigh, acc};
++
++    // VDPBF16PS selects and quiets NaNs in operand order, with the low
++    // products taking priority over the high products.
++    for (const auto operand : operands) {
++        if (isNaN(operand))
++            return operand | QuietBit;
++    }
++
++    // The gem5 SoftFloat build shares its rounding and exception state.
++    // Serialize X86 calls and restore the state when the two FMAs finish.
++    static std::mutex softfloatMutex;
++    const std::lock_guard<std::mutex> lock(softfloatMutex);
++    const auto savedRounding = softfloat_roundingMode;
++    const auto savedExceptions = softfloat_exceptionFlags;
++    softfloat_roundingMode = softfloat_round_near_even;
++    const auto upper = f32_mulAdd({flushSubnormal(aHigh)},
++                                {flushSubnormal(bHigh)}, {flushSubnormal(acc)});
++    const auto lower = f32_mulAdd({flushSubnormal(aLow)},
++                                {flushSubnormal(bLow)}, {flushSubnormal(upper.v)});
++    softfloat_roundingMode = savedRounding;
++    softfloat_exceptionFlags = savedExceptions;
++    return isNaN(lower.v) ? Indefinite : flushSubnormal(lower.v);
++}
++
++} // namespace gem5::X86ISA::ace
+diff --git a/src/arch/x86/ace_top.cc b/src/arch/x86/ace_top.cc
+new file mode 100644
+index 0000000000..46b404010d
+--- /dev/null
++++ b/src/arch/x86/ace_top.cc
+@@ -0,0 +1,382 @@
++#include "ace_top.hh"
++
++namespace gem5::X86ISA::ace
++{
++namespace
++{
++
++constexpr std::uint32_t Sign = 0x80000000;
++constexpr std::uint32_t Infinity = 0x7f800000;
++constexpr std::uint32_t Fraction = 0x007fffff;
++constexpr std::uint32_t Hidden = 0x00800000;
++constexpr std::uint32_t Indefinite = 0xffc00000;
++constexpr unsigned DwordBytes = 4;
++constexpr unsigned Columns = TileRowBytes / DwordBytes;
++using Wide = __int128_t;
++using UnsignedWide = __uint128_t;
++
++std::uint32_t
++load32(const std::uint8_t *bytes)
++{
++    return std::uint32_t(bytes[0]) | (std::uint32_t(bytes[1]) << 8) |
++        (std::uint32_t(bytes[2]) << 16) | (std::uint32_t(bytes[3]) << 24);
++}
++
++void
++store32(std::uint8_t *bytes, std::uint32_t value)
++{
++    for (unsigned i = 0; i < DwordBytes; ++i)
++        bytes[i] = static_cast<std::uint8_t>(value >> (8 * i));
++}
++
++bool
++isSubnormal(std::uint32_t value)
++{
++    return (value & Infinity) == 0 && (value & Fraction) != 0;
++}
++
++std::uint64_t
++roundRight(std::uint64_t value, int shift)
++{
++    if (shift <= 0)
++        return value << -shift;
++    if (shift > 64)
++        return 0;
++    const auto half = std::uint64_t(1) << (shift - 1);
++    if (shift == 64)
++        return value > half;
++    const auto scaled = value >> shift;
++    const auto remainder = value & ((half << 1) - 1);
++    return scaled + (remainder > half || (remainder == half && (scaled & 1)));
++}
++
++int
++topBit(std::uint64_t value)
++{
++#if defined(__GNUC__) || defined(__clang__)
++    return 63 - __builtin_clzll(value);
++#else
++    int bit = 0;
++    while (value >>= 1)
++        ++bit;
++    return bit;
++#endif
++}
++
++// Convert magnitude * 2^exponent to FP32, first rounding to nearest even.
++// No host floating-point arithmetic or host rounding/denormal state is used.
++std::uint32_t
++toFloat32(std::uint64_t magnitude, int exponent, std::uint32_t sign,
++          bool ftz)
++{
++    if (magnitude == 0)
++        return sign;
++    const int highest = topBit(magnitude);
++    int unbiased = highest + exponent;
++    if (unbiased < -126) {
++        const auto rounded = roundRight(magnitude, -149 - exponent);
++        if (rounded >= Hidden)
++            return sign | Hidden;
++        return sign | (ftz ? 0 : static_cast<std::uint32_t>(rounded));
++    }
++    if (unbiased > 127)
++        return sign | Infinity;
++    auto significand = roundRight(magnitude, highest - 23);
++    if (significand >= (Hidden << 1)) {
++        significand >>= 1;
++        if (++unbiased > 127)
++            return sign | Infinity;
++    }
++    return sign | (std::uint32_t(unbiased + 127) << 23) |
++        (static_cast<std::uint32_t>(significand) & Fraction);
++}
++
++std::uint64_t
++shiftRightJam(std::uint64_t value, unsigned shift)
++{
++    if (shift == 0)
++        return value;
++    if (shift >= 64)
++        return value != 0;
++    return (value >> shift) | ((value << (64 - shift)) != 0);
++}
++
++// The ACE floating additions always flush a subnormal result. The old tile
++// operand is subject to DAZ, while the two products entering the SoP are not.
++std::uint32_t
++addFloat32(std::uint32_t a, std::uint32_t b, bool dazA)
++{
++    if (dazA && isSubnormal(a))
++        a &= Sign;
++    std::uint32_t magA = a & ~Sign;
++    std::uint32_t magB = b & ~Sign;
++    if (magA > Infinity || magB > Infinity)
++        return Indefinite;
++    if (magA == Infinity && magB == Infinity)
++        return (a == b) ? a : Indefinite;
++    if (magA == Infinity || magB == 0) {
++        if (magA == 0)
++            return a & b & Sign;
++        return isSubnormal(a) ? a & Sign : a;
++    }
++    if (magB == Infinity || magA == 0)
++        return isSubnormal(b) ? b & Sign : b;
++
++    if (magA < magB) {
++        const auto tmp = a;
++        a = b;
++        b = tmp;
++        magA = a & ~Sign;
++        magB = b & ~Sign;
++    }
++    const int encodedA = static_cast<int>(magA >> 23);
++    const int encodedB = static_cast<int>(magB >> 23);
++    const int exponentA = encodedA == 0 ? -149 : encodedA - 150;
++    const int exponentB = encodedB == 0 ? -149 : encodedB - 150;
++    const auto mantissaA = (magA & Fraction) | (encodedA == 0 ? 0 : Hidden);
++    const auto mantissaB = (magB & Fraction) | (encodedB == 0 ? 0 : Hidden);
++
++    // Preserve exact nearby operands and sticky information when aligning
++    // exponents that differ by more than the guard field.
++    constexpr int guardBits = 32;
++    const auto alignedA = std::uint64_t(mantissaA) << guardBits;
++    const auto alignedB = shiftRightJam(std::uint64_t(mantissaB) << guardBits,
++                                        exponentA - exponentB);
++    const bool negativeBRelativeToA = ((a ^ b) & Sign) != 0;
++    const auto sum = negativeBRelativeToA ? alignedA - alignedB :
++                                           alignedA + alignedB;
++    if (sum == 0)
++        return 0;
++    return toFloat32(sum, exponentA - guardBits, a & Sign, true);
++}
++
++std::uint32_t
++multiplyBf16(std::uint16_t a, std::uint16_t b)
++{
++    const std::uint32_t sign = std::uint32_t((a ^ b) & 0x8000) << 16;
++    const int exponentA = (a >> 7) & 0xff;
++    const int exponentB = (b >> 7) & 0xff;
++    const unsigned fractionA = a & 0x7f;
++    const unsigned fractionB = b & 0x7f;
++    if ((exponentA == 0xff && fractionA != 0) ||
++        (exponentB == 0xff && fractionB != 0))
++        return Indefinite;
++    if (exponentA == 0xff || exponentB == 0xff)
++        return (exponentA == 0 || exponentB == 0) ? Indefinite : sign | Infinity;
++    if (exponentA == 0 || exponentB == 0)
++        return sign;
++
++    const unsigned exactProduct = (0x80 | fractionA) * (0x80 | fractionB);
++    return toFloat32(exactProduct, exponentA + exponentB - 268, sign, false);
++}
++
++void
++topBf16(std::uint8_t *tile, const std::uint8_t *a, const std::uint8_t *b)
++{
++    for (unsigned row = 0; row < TileRows; ++row) {
++        const auto aPair = load32(a + row * DwordBytes);
++        for (unsigned col = 0; col < Columns; ++col) {
++            const auto bPair = load32(b + col * DwordBytes);
++            const auto lo = multiplyBf16(aPair & 0xffff, bPair & 0xffff);
++            const auto hi = multiplyBf16(aPair >> 16, bPair >> 16);
++            const auto sop = addFloat32(lo, hi, false);
++            auto *element = tile + row * TileRowBytes + col * DwordBytes;
++            store32(element, addFloat32(load32(element), sop, true));
++        }
++    }
++}
++
++template<bool Signed>
++int
++extendByte(std::uint8_t value)
++{
++    if constexpr (Signed)
++        return value < 128 ? int(value) : int(value) - 256;
++    return value;
++}
++
++template<bool SignedA, bool SignedB>
++void
++topInt(std::uint8_t *tile, const std::uint8_t *a, const std::uint8_t *b)
++{
++    for (unsigned row = 0; row < TileRows; ++row) {
++        for (unsigned col = 0; col < Columns; ++col) {
++            int productSum = 0;
++            for (unsigned byte = 0; byte < DwordBytes; ++byte) {
++                productSum += extendByte<SignedA>(a[row * DwordBytes + byte]) *
++                    extendByte<SignedB>(b[col * DwordBytes + byte]);
++            }
++            auto *element = tile + row * TileRowBytes + col * DwordBytes;
++            store32(element, load32(element) + std::uint32_t(productSum));
++        }
++    }
++}
++
++// ACE v1.15 §16.5 normalizes and rounds the fixed-point SoP before the
++// FTZ exponent check. This is separate from the BF16 product conversion.
++std::uint32_t
++scaledToFloat32(Wide total, int adjustment)
++{
++    if (total == 0)
++        return 0;
++    const std::uint32_t sign = total < 0 ? Sign : 0;
++    auto magnitude = static_cast<UnsignedWide>(total < 0 ? -total : total);
++    const auto high = static_cast<std::uint64_t>(magnitude >> 64);
++    const int highest = high ? 64 + topBit(high) :
++        topBit(static_cast<std::uint64_t>(magnitude));
++    const int shift = highest - 23;
++    if (shift > 0) {
++        const auto half = UnsignedWide(1) << (shift - 1);
++        const auto remainder = magnitude & ((half << 1) - 1);
++        magnitude >>= shift;
++        magnitude += remainder > half || (remainder == half && (magnitude & 1));
++    } else {
++        magnitude <<= -shift;
++    }
++    const int biased = highest + adjustment + 127 + (magnitude >= (Hidden << 1));
++    if (biased > 254)
++        return sign | Infinity;
++    if (biased <= 0)
++        return sign;
++    return sign | (std::uint32_t(biased) << 23) |
++        (std::uint32_t(magnitude) & Fraction);
++}
++
++enum class Format { Int8, Bf8, Hf8 };
++
++struct Term
++{
++    std::int64_t mantissa;
++    bool negative;
++    bool inf;
++    bool nan;
++};
++
++template<Format ValueFormat>
++Term
++fixedFp8(std::uint8_t value)
++{
++    static_assert(ValueFormat != Format::Int8);
++    constexpr bool bf8 = ValueFormat == Format::Bf8;
++    constexpr unsigned fracWidth = bf8 ? 2 : 3;
++    constexpr unsigned fracMask = (1U << fracWidth) - 1;
++    constexpr unsigned maxExponent = bf8 ? 31 : 15;
++    const bool negative = (value & 0x80) != 0;
++    const unsigned exponent = (value >> fracWidth) & maxExponent;
++    const unsigned fraction = value & fracMask;
++    const bool inf = bf8 && exponent == maxExponent && fraction == 0;
++    const bool nan = exponent == maxExponent && (bf8 ? fraction != 0 :
++                                                            fraction == fracMask);
++    const auto mantissa = std::int64_t(exponent == 0 ? fraction :
++        fraction | (1U << fracWidth)) << (exponent == 0 ? 0 : exponent - 1);
++    return {negative ? -mantissa : mantissa, negative, inf, nan};
++}
++
++template<Format FormatA, Format FormatB>
++std::uint32_t
++scaledSop(const std::uint8_t *a, const std::uint8_t *b,
++          unsigned scaleA, unsigned scaleB)
++{
++    if (scaleA == 0xff || scaleB == 0xff)
++        return Indefinite;
++    Wide total = 0;
++    const int scaleExponent = int(scaleA) + int(scaleB) - 254;
++    if constexpr (FormatA == Format::Int8 && FormatB == Format::Int8) {
++        for (unsigned i = 0; i < DwordBytes; ++i)
++            total += extendByte<true>(a[i]) * extendByte<true>(b[i]);
++        return scaledToFloat32(total, scaleExponent - 12);
++    } else {
++        constexpr int fractionA = FormatA == Format::Bf8 ? 16 : 9;
++        constexpr int fractionB = FormatB == Format::Bf8 ? 16 : 9;
++        int infinitySign = 0;
++        for (unsigned i = 0; i < DwordBytes; ++i) {
++            const auto left = fixedFp8<FormatA>(a[i]);
++            const auto right = fixedFp8<FormatB>(b[i]);
++            if (left.nan || right.nan || (left.inf && right.mantissa == 0) ||
++                (right.inf && left.mantissa == 0))
++                return Indefinite;
++            if (left.inf || right.inf) {
++                const int productSign = left.negative == right.negative ? 1 : -1;
++                if (infinitySign == -productSign)
++                    return Indefinite;
++                infinitySign = productSign;
++            } else {
++                total += Wide(left.mantissa) * Wide(right.mantissa);
++            }
++        }
++        if (infinitySign != 0)
++            return Infinity | (infinitySign < 0 ? Sign : 0);
++        return scaledToFloat32(total, scaleExponent - fractionA - fractionB);
++    }
++}
++
++template<Format FormatA, Format FormatB>
++void
++topScaled(std::uint8_t *tile, const std::uint8_t *a, const std::uint8_t *b,
++          const std::uint8_t *bsr, std::uint8_t imm)
++{
++    // The four groups are interleaved by row/column index in each BSR half
++    // (v1.15 §10.2.2 and the operation pseudocode in §14.1/§14.2).
++    const unsigned groupA = (imm >> 4) & 3;
++    const unsigned groupB = imm & 3;
++    for (unsigned row = 0; row < TileRows; ++row) {
++        const unsigned scaleA = bsr[BsrBytes / 2 + row * 4 + groupA];
++        for (unsigned col = 0; col < Columns; ++col) {
++            const unsigned scaleB = bsr[col * 4 + groupB];
++            const auto sop = scaledSop<FormatA, FormatB>(a + row * DwordBytes,
++                b + col * DwordBytes, scaleA, scaleB);
++            auto *element = tile + row * TileRowBytes + col * DwordBytes;
++            store32(element, addFloat32(load32(element), sop, true));
++        }
++    }
++}
++
++} // anonymous namespace
++
++bool
++executeTop(Top op, std::uint8_t *tile, const std::uint8_t *a,
++           const std::uint8_t *b, const std::uint8_t *bsr, std::uint8_t imm)
++{
++    if (!tile || !a || !b)
++        return false;
++    switch (op) {
++      case Top::Bf16:
++        topBf16(tile, a, b);
++        return true;
++      case Top::IntSS:
++        topInt<true, true>(tile, a, b);
++        return true;
++      case Top::IntSU:
++        topInt<true, false>(tile, a, b);
++        return true;
++      case Top::IntUS:
++        topInt<false, true>(tile, a, b);
++        return true;
++      case Top::IntUU:
++        topInt<false, false>(tile, a, b);
++        return true;
++      default: break;
++    }
++    if (!bsr)
++        return false;
++    switch (op) {
++      case Top::MxInt8:
++        topScaled<Format::Int8, Format::Int8>(tile, a, b, bsr, imm);
++        return true;
++      case Top::MxBf8Bf8:
++        topScaled<Format::Bf8, Format::Bf8>(tile, a, b, bsr, imm);
++        return true;
++      case Top::MxBf8Hf8:
++        topScaled<Format::Bf8, Format::Hf8>(tile, a, b, bsr, imm);
++        return true;
++      case Top::MxHf8Bf8:
++        topScaled<Format::Hf8, Format::Bf8>(tile, a, b, bsr, imm);
++        return true;
++      case Top::MxHf8Hf8:
++        topScaled<Format::Hf8, Format::Hf8>(tile, a, b, bsr, imm);
++        return true;
++      default: return false;
++    }
++}
++
++} // namespace gem5::X86ISA::ace
+diff --git a/src/arch/x86/ace_top.hh b/src/arch/x86/ace_top.hh
+new file mode 100644
+index 0000000000..bf92ee4bf6
+--- /dev/null
++++ b/src/arch/x86/ace_top.hh
+@@ -0,0 +1,40 @@
++#ifndef __ARCH_X86_ACE_TOP_HH__
++#define __ARCH_X86_ACE_TOP_HH__
++
++#include <cstddef>
++#include <cstdint>
++
++namespace gem5::X86ISA::ace
++{
++
++inline constexpr std::size_t ZmmBytes = 64;
++inline constexpr std::size_t TileRows = 16;
++inline constexpr std::size_t TileRowBytes = 64;
++inline constexpr std::size_t TileBytes = TileRows * TileRowBytes;
++inline constexpr std::size_t BsrBytes = 128;
++
++enum class Top : std::uint8_t
++{
++    Bf16,
++    IntSS,
++    IntSU,
++    IntUS,
++    IntUU,
++    MxInt8,
++    MxBf8Bf8,
++    MxBf8Hf8,
++    MxHf8Bf8,
++    MxHf8Hf8,
++};
++
++// The caller supplies nonoverlapping little-endian architectural byte arrays
++// of the lengths above. Operand A is ModRM.r/m, and operand B is EVEX.vvvv.
++// Palette, encoding, feature, fault, and architectural dirty-state checks
++// are the caller's responsibility. False means no destination was modified.
++bool executeTop(Top op, std::uint8_t *tile, const std::uint8_t *a,
++                const std::uint8_t *b, const std::uint8_t *bsr = nullptr,
++                std::uint8_t imm = 0);
++
++} // namespace gem5::X86ISA::ace
++
++#endif // __ARCH_X86_ACE_TOP_HH__
+diff --git a/src/arch/x86/ace_xstate.cc b/src/arch/x86/ace_xstate.cc
+new file mode 100644
+index 0000000000..917ae81455
+--- /dev/null
++++ b/src/arch/x86/ace_xstate.cc
+@@ -0,0 +1,506 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "arch/x86/ace_xstate.hh"
++
++#include <algorithm>
++#include <bit>
++#include <memory>
++#include <vector>
++
++#include "arch/x86/faults.hh"
++#include "arch/x86/insts/static_inst.hh"
++#include "arch/x86/isa.hh"
++#include "arch/x86/ldstflags.hh"
++#include "arch/x86/regs/misc.hh"
++#include "arch/x86/regs/segment.hh"
++#include "arch/x86/utility.hh"
++#include "cpu/exec_context.hh"
++#include "sim/full_system.hh"
++#include "sim/system.hh"
++
++namespace gem5::X86ISA
++{
++
++namespace
++{
++
++using ace::State;
++using ace::XStateCompacted;
++using ace::XStateComponents;
++using ace::XStateHeaderBytes;
++using ace::XStateHeaderOffset;
++using ace::XStateSupported;
++
++enum class XOp { Get, Set, Save, SaveCompacted, Restore };
++
++constexpr uint64_t
++feature(unsigned bit)
++{
++    return uint64_t(1) << bit;
++}
++
++template <typename T>
++T
++loadLittle(const uint8_t *bytes)
++{
++    T value = 0;
++    for (unsigned i = 0; i < sizeof(T); ++i)
++        value |= T(bytes[i]) << (8 * i);
++    return value;
++}
++
++template <typename T>
++void
++storeLittle(uint8_t *bytes, T value)
++{
++    for (unsigned i = 0; i < sizeof(T); ++i)
++        bytes[i] = value >> (8 * i);
++}
++
++bool
++initial(const uint8_t *bytes, unsigned size, uint8_t init = 0)
++{
++    return std::all_of(bytes, bytes + size,
++                       [init](uint8_t byte) { return byte == init; });
++}
++
++struct Area
++{
++    ExecContext *xc;
++    Addr start;
++    Request::Flags flags;
++
++    Fault
++    read(unsigned offset, uint8_t *data, unsigned size) const
++    {
++        return xc->readMem(start + offset, data, size, flags,
++                           std::vector<bool>(size, true));
++    }
++
++    Fault
++    write(unsigned offset, uint8_t *data, unsigned size) const
++    {
++        return xc->writeMem(data, size, start + offset, flags, nullptr,
++                            std::vector<bool>(size, true));
++    }
++};
++
++Area
++memoryArea(ExecContext *xc, const ExtMachInst &emi)
++{
++    auto *tc = xc->tcBase();
++    auto gp = [tc](unsigned reg) { return tc->getReg(intRegClass[reg]); };
++    Addr offset = emi.displacement;
++    unsigned seg = segment_idx::Ds;
++    auto addBase = [&](unsigned base) {
++        offset += gp(base);
++        if ((base & 7) == 4 || (base & 7) == 5)
++            seg = segment_idx::Ss;
++    };
++    if (emi.modRM.rm == 4) {
++        if (emi.modRM.mod != 0 || emi.sib.base != 5)
++            addBase(emi.sib.base + 8 * emi.rex.b);
++        if (emi.sib.index != 4 || emi.rex.x)
++            offset += gp(emi.sib.index + 8 * emi.rex.x) << emi.sib.scale;
++    } else if (emi.modRM.mod == 0 && emi.modRM.rm == 5) {
++        offset += xc->pcState().as<PCState>().npc();
++    } else {
++        addBase(emi.modRM.rm + 8 * emi.rex.b);
++    }
++    if (emi.addrSize == 4)
++        offset = uint32_t(offset);
++    if (emi.legacy.seg == FSOverride)
++        seg = segment_idx::Fs;
++    else if (emi.legacy.seg == GSOverride)
++        seg = segment_idx::Gs;
++    offset += tc->readMiscRegNoEffect(misc_reg::SegEffBaseBase + seg);
++    const unsigned size = emi.addrSize == 4 ? 2 : 3;
++    return {xc, offset, seg | (size << AddrSizeFlagShift)};
++}
++
++// Relevant legacy bytes of the standard FXSAVE-compatible region.
++using Legacy = std::array<uint8_t, 416>;
++using Image = std::array<uint8_t, ace::xstateStandardSize(XStateSupported)>;
++
++void
++encodeX87(ThreadContext *tc, Legacy &data, bool format64)
++{
++    auto misc = [tc](unsigned index) { return tc->readMiscReg(index); };
++    const uint16_t status = misc(misc_reg::Fsw);
++    storeLittle<uint16_t>(data.data(), misc(misc_reg::Fcw));
++    storeLittle(data.data() + 2, status);
++    data[4] = convX87TagsToXTags(misc(misc_reg::Ftw));
++    storeLittle<uint16_t>(data.data() + 6, misc(misc_reg::Fop));
++    if (format64) {
++        storeLittle<uint64_t>(data.data() + 8, misc(misc_reg::Fioff));
++        storeLittle<uint64_t>(data.data() + 16, misc(misc_reg::Fooff));
++    } else {
++        storeLittle<uint32_t>(data.data() + 8, misc(misc_reg::Fioff));
++        storeLittle<uint16_t>(data.data() + 12, misc(misc_reg::Fiseg));
++        storeLittle<uint32_t>(data.data() + 16, misc(misc_reg::Fooff));
++        storeLittle<uint16_t>(data.data() + 20, misc(misc_reg::Foseg));
++    }
++    const unsigned top = (status >> 11) & 7;
++    for (unsigned i = 0; i < 8; ++i) {
++        const auto reg = tc->getReg(float_reg::stack(i, top));
++        storeFloat80(data.data() + 32 + 16 * i, std::bit_cast<double>(reg));
++    }
++}
++
++void
++restoreX87(ThreadContext *tc, const Legacy &data, bool format64)
++{
++    auto set = [tc](unsigned i, RegVal v) { tc->setMiscRegNoEffect(i, v); };
++    const auto status = loadLittle<uint16_t>(data.data() + 2);
++    const unsigned top = (status >> 11) & 7;
++    set(misc_reg::Fcw, loadLittle<uint16_t>(data.data()));
++    set(misc_reg::Fsw, status & ~0x3800);
++    set(misc_reg::X87Top, top);
++    set(misc_reg::Ftw, convX87XTagsToTags(data[4]));
++    set(misc_reg::Fop, loadLittle<uint16_t>(data.data() + 6) & 0x7ff);
++    set(misc_reg::Fioff, format64 ? loadLittle<uint64_t>(data.data() + 8) :
++                                  loadLittle<uint32_t>(data.data() + 8));
++    set(misc_reg::Fooff, format64 ? loadLittle<uint64_t>(data.data() + 16) :
++                                  loadLittle<uint32_t>(data.data() + 16));
++    set(misc_reg::Fiseg, format64 ? 0 : loadLittle<uint16_t>(data.data() + 12));
++    set(misc_reg::Foseg, format64 ? 0 : loadLittle<uint16_t>(data.data() + 20));
++    for (unsigned i = 0; i < 8; ++i) {
++        const double value = loadFloat80(data.data() + 32 + 16 * i);
++        tc->setReg(float_reg::stack(i, top), std::bit_cast<uint64_t>(value));
++    }
++}
++
++void
++saveVectorHalf(State &state, uint8_t *data, unsigned offset, unsigned bytes)
++{
++    for (unsigned i = 0; i < 16; ++i)
++        std::copy_n(state.vector(i) + offset, bytes, data + i * bytes);
++}
++
++void
++restoreVectorHalf(State &state, const uint8_t *data,
++                   unsigned offset, unsigned bytes)
++{
++    for (unsigned i = 0; i < 16; ++i)
++        std::copy_n(data + i * bytes, bytes, state.vector(i) + offset);
++}
++
++bool
++encodeComponent(const ace::XStateComponent &c, State &state, uint8_t *data)
++{
++    switch (c.bit) {
++      case 2: saveVectorHalf(state, data, 16, 16); break;
++      case 5:
++        for (unsigned i = 0; i < 8; ++i)
++            storeLittle(data + i * 8, state.masks[i]);
++        break;
++      case 6: saveVectorHalf(state, data, 32, 32); break;
++      case 7:
++        std::copy_n(state.vector(16), c.size, data);
++        break;
++      case 17:
++        data[0] = state.palette;
++        break;
++      case 18:
++        if (!(state.xfd & ace::XfdTileData))
++            std::copy(state.tiles.begin(), state.tiles.end(), data);
++        break;
++      case 20:
++        if (state.xfd & ace::XfdTileData)
++            std::fill_n(data, c.size, uint8_t(0x7f));
++        else
++            std::copy(state.scales.begin(), state.scales.end(), data);
++        break;
++    }
++    return !initial(data, c.size, c.bit == 20 ? 0x7f : 0);
++}
++
++void
++restoreComponent(const ace::XStateComponent &c, State &state, const uint8_t *data)
++{
++    switch (c.bit) {
++      case 2: restoreVectorHalf(state, data, 16, 16); break;
++      case 5:
++        for (unsigned i = 0; i < 8; ++i)
++            state.masks[i] = loadLittle<uint64_t>(data + i * 8);
++        break;
++      case 6: restoreVectorHalf(state, data, 32, 32); break;
++      case 7:
++        std::copy_n(data, c.size, state.vector(16));
++        break;
++      case 17:
++        // Invalid TILECFG initializes configuration alone. In particular this
++        // does not call LDTILECFG's clearing of TILEDATA and SCALEDATA.
++        state.palette = data[0] == 2 && initial(data + 1, c.size - 1) ? 2 : 0;
++        break;
++      case 18:
++        std::copy_n(data, c.size, state.tiles.begin());
++        break;
++      case 20:
++        std::copy_n(data, c.size, state.scales.begin());
++        break;
++    }
++}
++
++Fault
++save(const Area &area, ThreadContext *tc, State &state, uint64_t requested,
++     bool format64, bool compacted)
++{
++    Legacy legacy{};
++    uint64_t inUse = 0;
++    if (requested & feature(0)) {
++        encodeX87(tc, legacy, format64);
++        if (loadLittle<uint16_t>(legacy.data()) != 0x037f ||
++            !initial(legacy.data() + 2, 22))
++            inUse |= feature(0);
++        if (!compacted || (inUse & feature(0))) {
++            if (auto fault = area.write(0, legacy.data(), 24))
++                return fault;
++            if (auto fault = area.write(32, legacy.data() + 32, 128))
++                return fault;
++        }
++    }
++    const auto mxcsr = tc->readMiscRegNoEffect(misc_reg::Mxcsr);
++    if (requested & feature(1)) {
++        for (unsigned i = 0; i < 16; ++i) {
++            storeLittle<uint64_t>(legacy.data() + 160 + i * 16,
++                                  tc->getReg(float_reg::xmmLow(i)));
++            storeLittle<uint64_t>(legacy.data() + 168 + i * 16,
++                                  tc->getReg(float_reg::xmmHigh(i)));
++        }
++        if (!initial(legacy.data() + 160, 256) || mxcsr != 0x1f80)
++            inUse |= feature(1);
++        if (!compacted || (inUse & feature(1))) {
++            if (auto fault = area.write(160, legacy.data() + 160, 256))
++                return fault;
++        }
++    }
++    if (compacted ? (inUse & feature(1)) :
++                    (requested & (feature(1) | feature(2)))) {
++        storeLittle<uint32_t>(legacy.data() + 24, mxcsr);
++        storeLittle<uint32_t>(legacy.data() + 28, 0xffff);
++        if (auto fault = area.write(24, legacy.data() + 24, 8))
++            return fault;
++    }
++    Image image{};
++    unsigned end = XStateHeaderOffset + XStateHeaderBytes;
++    for (const auto &c : XStateComponents) {
++        if (!(requested & feature(c.bit)))
++            continue;
++        const unsigned offset = compacted ? ace::xstateCompactedOffset(end, c) :
++                                            c.standardOffset;
++        end = offset + c.size;
++        auto *data = image.data() + c.standardOffset;
++        const bool used = encodeComponent(c, state, data);
++        if (used)
++            inUse |= feature(c.bit);
++        if (!compacted || used) {
++            if (auto fault = area.write(offset, data, c.size))
++                return fault;
++        }
++    }
++    if (compacted) {
++        std::array<uint8_t, 16> header{};
++        storeLittle(header.data(), inUse);
++        storeLittle(header.data() + 8, requested | XStateCompacted);
++        return area.write(XStateHeaderOffset, header.data(), header.size());
++    }
++    std::array<uint8_t, 8> header{};
++    if (auto fault = area.read(XStateHeaderOffset, header.data(), header.size()))
++        return fault;
++    const auto previous = loadLittle<uint64_t>(header.data());
++    storeLittle(header.data(), (previous & ~requested) | (inUse & requested));
++    return area.write(XStateHeaderOffset, header.data(), header.size());
++}
++
++Fault
++restore(const Area &area, ThreadContext *tc, State &state, uint64_t enabled,
++        uint64_t requested, bool format64)
++{
++    std::array<uint8_t, XStateHeaderBytes> header{};
++    if (auto fault = area.read(XStateHeaderOffset, header.data(), header.size()))
++        return fault;
++    const auto present = loadLittle<uint64_t>(header.data());
++    const auto comp = loadLittle<uint64_t>(header.data() + 8);
++    const bool compacted = comp & XStateCompacted;
++    const auto format = comp & ~XStateCompacted;
++    if (compacted) {
++        if ((format & ~enabled) || (present & ~format) ||
++            !initial(header.data() + 16, header.size() - 16))
++            return std::make_shared<GeneralProtection>(0);
++    } else {
++        if ((present & ~enabled) || comp || !initial(header.data() + 16, 8))
++            return std::make_shared<GeneralProtection>(0);
++    }
++    const uint64_t restoreMemory = requested & present;
++    if ((state.xfd & ace::XfdTileData) &&
++        (restoreMemory & (feature(18) | feature(20)))) {
++        state.xfdErr = ace::XfdTileData;
++        return std::make_shared<DeviceNotAvailable>();
++    }
++
++    // Read and validate the complete requested image before updating state.
++    Legacy legacy{};
++    storeLittle<uint16_t>(legacy.data(), 0x037f);
++    if (restoreMemory & feature(0)) {
++        if (auto fault = area.read(0, legacy.data(), 24))
++            return fault;
++        if (auto fault = area.read(32, legacy.data() + 32, 128))
++            return fault;
++    }
++    uint32_t mxcsr = 0x1f80;
++    const bool updateMxcsr = requested &
++        (compacted ? feature(1) : feature(1) | feature(2));
++    if (compacted ? (restoreMemory & feature(1)) : updateMxcsr) {
++        if (auto fault = area.read(24, legacy.data() + 24, 4))
++            return fault;
++        mxcsr = loadLittle<uint32_t>(legacy.data() + 24);
++        if (mxcsr & 0xffff0000)
++            return std::make_shared<GeneralProtection>(0);
++    }
++    if (restoreMemory & feature(1)) {
++        if (auto fault = area.read(160, legacy.data() + 160, 256))
++            return fault;
++    }
++    Image image{};
++    unsigned end = XStateHeaderOffset + XStateHeaderBytes;
++    for (const auto &c : XStateComponents) {
++        const auto bit = feature(c.bit);
++        unsigned offset = c.standardOffset;
++        if (compacted && (format & bit)) {
++            offset = ace::xstateCompactedOffset(end, c);
++            end = offset + c.size;
++        }
++        if (!(requested & bit))
++            continue;
++        auto *data = image.data() + c.standardOffset;
++        if (restoreMemory & bit) {
++            if (auto fault = area.read(offset, data, c.size))
++                return fault;
++        } else if (c.bit == 20) {
++            std::fill_n(data, c.size, uint8_t(0x7f));
++        }
++    }
++    if (requested & feature(0))
++        restoreX87(tc, legacy, format64);
++    if (updateMxcsr)
++        tc->setMiscRegNoEffect(misc_reg::Mxcsr, mxcsr);
++    if (requested & feature(1)) {
++        for (unsigned i = 0; i < 16; ++i) {
++            const auto *data = legacy.data() + 160 + i * 16;
++            tc->setReg(float_reg::xmmLow(i), loadLittle<uint64_t>(data));
++            tc->setReg(float_reg::xmmHigh(i), loadLittle<uint64_t>(data + 8));
++            std::copy_n(data, 16, state.vector(i));
++        }
++    }
++    for (const auto &c : XStateComponents) {
++        if (requested & feature(c.bit))
++            restoreComponent(c, state, image.data() + c.standardOffset);
++    }
++    return NoFault;
++}
++
++bool
++validXcr0(uint64_t value)
++{
++    const auto vectorParts = feature(5) | feature(6) | feature(7);
++    if (!(value & 1) || (value & ~XStateSupported) ||
++        ((value & feature(2)) && !(value & feature(1))) ||
++        ((value & vectorParts) &&
++         (value & ace::XStateAvx512Mask) != ace::XStateAvx512Mask))
++        return false;
++    const auto amx = value & ace::XStateTileMask;
++    return (amx == 0 || amx == ace::XStateTileMask) &&
++           (!(value & feature(20)) || amx == ace::XStateTileMask);
++}
++
++class XStateInst final : public X86StaticInst
++{
++    const XOp op;
++
++  public:
++    XStateInst(const char *mnemonic, ExtMachInst emi, XOp op)
++        : X86StaticInst(mnemonic, emi, IntAluOp), op(op)
++    {
++        flags[IsNonSpeculative] = true;
++        flags[IsLoad] = op == XOp::Restore;
++        flags[IsStore] = op == XOp::Save || op == XOp::SaveCompacted;
++    }
++
++    Fault
++    execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        auto *tc = xc->tcBase();
++        const CR4 cr4 = tc->readMiscRegNoEffect(misc_reg::Cr4);
++        if (FullSystem || !tc->getSystemPtr()->isAtomicMode() || !cr4.osxsave)
++            return std::make_shared<InvalidOpcode>();
++        const auto enabled = tc->readMiscRegNoEffect(misc_reg::Xcr0);
++        if (op == XOp::Get || op == XOp::Set) {
++            if (uint32_t(tc->getReg(int_reg::Rcx)) != 0)
++                return std::make_shared<GeneralProtection>(0);
++            if (op == XOp::Get) {
++                tc->setReg(int_reg::Rax, uint32_t(enabled));
++                tc->setReg(int_reg::Rdx, uint32_t(enabled >> 32));
++                return NoFault;
++            }
++        }
++        const uint64_t mask = uint64_t(uint32_t(tc->getReg(int_reg::Rdx))) << 32
++            | uint32_t(tc->getReg(int_reg::Rax));
++        if (op == XOp::Set) {
++            if (machInst.mode.cpl != 0 || !validXcr0(mask))
++                return std::make_shared<GeneralProtection>(0);
++            tc->setMiscReg(misc_reg::Xcr0, mask);
++            return NoFault;
++        }
++        const CR0 cr0 = tc->readMiscRegNoEffect(misc_reg::Cr0);
++        if (cr0.ts)
++            return std::make_shared<DeviceNotAvailable>();
++        const Area area = memoryArea(xc, machInst);
++        if (area.start & 63)
++            return std::make_shared<GeneralProtection>(0);
++        auto &state = static_cast<ISA *>(tc->getIsaPtr())->aceState();
++        const auto requested = mask & enabled & XStateSupported;
++        if (op == XOp::Save || op == XOp::SaveCompacted)
++            return save(area, tc, state, requested, machInst.rex.w,
++                        op == XOp::SaveCompacted);
++        return restore(area, tc, state, enabled, requested, machInst.rex.w);
++    }
++
++    Fault
++    initiateAcc(ExecContext *, trace::InstRecord *) const override
++    {
++        return std::make_shared<InvalidOpcode>();
++    }
++};
++
++} // namespace
++
++StaticInstPtr
++decodeAceXState(const ExtMachInst &emi)
++{
++    if (emi.hasEvex() || emi.vex.present ||
++        emi.mode.submode != SixtyFourBitMode ||
++        emi.opcode.type != TwoByteOpcode || emi.legacy.lock ||
++        emi.legacy.op || emi.legacy.rep || emi.legacy.repne)
++        return nullptr;
++    if (emi.opcode.op == 0x01) {
++        if (emi.modRM == 0xd0)
++            return new XStateInst("xgetbv", emi, XOp::Get);
++        if (emi.modRM == 0xd1)
++            return new XStateInst("xsetbv", emi, XOp::Set);
++    }
++    if (emi.opcode.op == 0xae && emi.modRM.mod != 3) {
++        if (emi.modRM.reg == 4)
++            return new XStateInst(emi.rex.w ? "xsave64" : "xsave",
++                                  emi, XOp::Save);
++        if (emi.modRM.reg == 5)
++            return new XStateInst(emi.rex.w ? "xrstor64" : "xrstor",
++                                  emi, XOp::Restore);
++    }
++    if (emi.opcode.op == 0xc7 && emi.modRM.mod != 3 && emi.modRM.reg == 4)
++        return new XStateInst(emi.rex.w ? "xsavec64" : "xsavec",
++                              emi, XOp::SaveCompacted);
++    return nullptr;
++}
++
++} // namespace gem5::X86ISA
+diff --git a/src/arch/x86/ace_xstate.hh b/src/arch/x86/ace_xstate.hh
+new file mode 100644
+index 0000000000..aee491d077
+--- /dev/null
++++ b/src/arch/x86/ace_xstate.hh
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#ifndef __ARCH_X86_ACE_XSTATE_HH__
++#define __ARCH_X86_ACE_XSTATE_HH__
++
++#include <array>
++#include <cstdint>
++
++#include "arch/x86/types.hh"
++#include "cpu/static_inst_fwd.hh"
++
++namespace gem5::X86ISA
++{
++
++namespace ace
++{
++
++inline constexpr uint64_t XStateAvx512Mask = 0xe6;
++inline constexpr uint64_t XStateTileMask = (1ULL << 17) | (1ULL << 18);
++inline constexpr uint64_t XStateAceMask = XStateTileMask | (1ULL << 20);
++inline constexpr uint64_t XStateSupported = XStateAceMask | XStateAvx512Mask | 1;
++inline constexpr uint64_t XfdTileData = 1ULL << 18;
++inline constexpr unsigned XStateHeaderOffset = 512;
++inline constexpr unsigned XStateHeaderBytes = 64;
++inline constexpr uint64_t XStateCompacted = 1ULL << 63;
++
++struct XStateComponent
++{
++    unsigned bit;
++    unsigned size;
++    unsigned standardOffset;
++    bool align64;
++};
++
++inline constexpr std::array<XStateComponent, 7> XStateComponents{{
++    {2, 256, 576, false},
++    {5, 64, 1088, false},
++    {6, 512, 1152, false},
++    {7, 1024, 1664, false},
++    {17, 64, 2752, true},
++    {18, 8192, 2816, true},
++    {20, 128, 11008, true},
++}};
++
++constexpr unsigned
++xstateStandardSize(uint64_t features)
++{
++    unsigned size = XStateHeaderOffset + XStateHeaderBytes;
++    for (const auto &component : XStateComponents) {
++        if (features & (1ULL << component.bit))
++            size = component.standardOffset + component.size;
++    }
++    return size;
++}
++
++constexpr unsigned
++xstateCompactedOffset(unsigned end, const XStateComponent &component)
++{
++    if (component.align64)
++        return (end + 63) & ~63U;
++    return end;
++}
++
++constexpr unsigned
++xstateCompactedSize(uint64_t features)
++{
++    unsigned size = XStateHeaderOffset + XStateHeaderBytes;
++    for (const auto &component : XStateComponents) {
++        if (features & (1ULL << component.bit))
++            size = xstateCompactedOffset(size, component) + component.size;
++    }
++    return size;
++}
++
++} // namespace ace
++
++StaticInstPtr decodeAceXState(const ExtMachInst &emi);
++
++} // namespace gem5::X86ISA
++
++#endif // __ARCH_X86_ACE_XSTATE_HH__
+diff --git a/src/arch/x86/cpuid.cc b/src/arch/x86/cpuid.cc
+index 2ce9ec9289..c9ca582386 100644
+--- a/src/arch/x86/cpuid.cc
++++ b/src/arch/x86/cpuid.cc
+@@ -28,10 +28,14 @@
+ 
+ #include "arch/x86/cpuid.hh"
+ 
++#include "arch/x86/ace_xstate.hh"
++#include "arch/x86/decoder.hh"
+ #include "arch/x86/isa.hh"
+ #include "base/bitfield.hh"
+ #include "cpu/thread_context.hh"
+ #include "debug/X86.hh"
++#include "sim/full_system.hh"
++#include "sim/system.hh"
+ 
+ namespace gem5
+ {
+@@ -39,6 +43,44 @@ namespace gem5
+ namespace X86ISA
+ {
+ 
++namespace
++{
++
++constexpr uint32_t TileInformation = 0x1d;
++constexpr uint32_t TmulInformation = 0x1e;
++constexpr uint32_t ConvergedVectorIsa = 0x24;
++
++bool
++isAceEnabled(ThreadContext *tc)
++{
++    return tc && !FullSystem && tc->getSystemPtr()->isAtomicMode() &&
++        tc->getDecoderPtr()->as<Decoder>().aceEnabled();
++}
++
++CpuidResult
++aceExtendedState(ThreadContext *tc, uint32_t index)
++{
++    if (index == 0) {
++        const auto enabled = tc->readMiscRegNoEffect(misc_reg::Xcr0);
++        return CpuidResult(ace::XStateSupported,
++                           ace::xstateStandardSize(enabled), 0,
++                           ace::xstateStandardSize(ace::XStateSupported));
++    }
++    if (index == 1) {
++        const auto enabled = tc->readMiscRegNoEffect(misc_reg::Xcr0);
++        return CpuidResult(1u << 1, ace::xstateCompactedSize(enabled), 0, 0);
++    }
++    for (const auto &component : ace::XStateComponents) {
++        if (component.bit == index) {
++            return CpuidResult(component.size, component.standardOffset,
++                               0, component.align64 ? 2 : 0);
++        }
++    }
++    return CpuidResult(0, 0, 0, 0);
++}
++
++} // anonymous namespace
++
+ X86CPUID::X86CPUID(const std::string& vendor, const std::string& name)
+     : vendorString(vendor), nameString(name)
+ {
+@@ -65,12 +107,14 @@ X86CPUID::doCpuid(ThreadContext * tc, uint32_t function, uint32_t index,
+                   CpuidResult &result)
+ {
+     constexpr uint32_t ext = 0x80000000;
++    const bool ace_enabled = isAceEnabled(tc);
+ 
+     DPRINTF(X86, "Calling CPUID function %x with index %d\n", function, index);
+ 
+     // Handle the string-related CPUID functions specially
+     if (function == VendorAndLargestStdFunc) {
+-        result = CpuidResult(NumStandardCpuidFuncs - 1,
++        result = CpuidResult(ace_enabled ? ConvergedVectorIsa :
++                             NumStandardCpuidFuncs - 1,
+                              stringToRegister(vendorString.c_str()),
+                              stringToRegister(vendorString.c_str() + 4),
+                              stringToRegister(vendorString.c_str() + 8));
+@@ -104,6 +148,34 @@ X86CPUID::doCpuid(ThreadContext * tc, uint32_t function, uint32_t index,
+         return true;
+     }
+ 
++    if (ace_enabled) {
++        switch (function) {
++          case ExtendedFeatures:
++            if (index == 0)
++                break;
++            // The opt-in CPU executes the ACE and AVX-VNNI forms directly.
++            result = index == 1 ?
++                CpuidResult(0, 0, (1u << 4) | (1u << 10), 1u << 11) :
++                CpuidResult(0, 0, 0, 0);
++            return true;
++          case ExtendedState:
++            result = aceExtendedState(tc, index);
++            return true;
++          case TileInformation:
++            // The specification allows ACE without AMX Palette 1.
++            result = CpuidResult(index == 0 ? 2 : index == 2 ? 1 : 0,
++                                 0, 0, 0);
++            return true;
++          case TmulInformation:
++          case ConvergedVectorIsa:
++            // General AVX10 and legacy AMX dot products are not advertised.
++            result = CpuidResult(0, 0, 0, 0);
++            return true;
++          default:
++            break;
++        }
++    }
++
+     // Ignore anything not in the map of supported CPUID functions.
+     // This is checked after the string-related functions as those are not
+     // in the capabilities map.
+@@ -124,6 +196,14 @@ X86CPUID::doCpuid(ThreadContext * tc, uint32_t function, uint32_t index,
+     auto &cap_vec = capabilities[function];
+     result = CpuidResult(cap_vec[cap_offset + 0], cap_vec[cap_offset + 1],
+                          cap_vec[cap_offset + 2], cap_vec[cap_offset + 3]);
++    if (ace_enabled && function == FamilyModelStepping) {
++        const CR4 cr4 = tc->readMiscRegNoEffect(misc_reg::Cr4);
++        result.rcx |= 1u << 26;  // XSAVE
++        result.rcx = insertBits(result.rcx, 27, 27, uint64_t(cr4.osxsave));
++    } else if (ace_enabled && function == ExtendedFeatures) {
++        result.rax = 1;
++        result.rdx |= 1u << 24;  // AMX-TILE architecture
++    }
+     DPRINTF(X86, "CPUID function %x returning (%x, %x, %x, %x)\n",
+             function, result.rax, result.rbx, result.rdx, result.rcx);
+ 
+diff --git a/src/arch/x86/decoder.cc b/src/arch/x86/decoder.cc
+index 125cd285ea..46ce73999d 100644
+--- a/src/arch/x86/decoder.cc
++++ b/src/arch/x86/decoder.cc
+@@ -28,6 +28,11 @@
+ 
+ #include "arch/x86/decoder.hh"
+ 
++#include "arch/x86/ace_xstate.hh"
++#include "arch/x86/insts/ace.hh"
++#include "arch/x86/insts/ace_o3.hh"
++#include "arch/x86/insts/ace_o3_compute.hh"
++
+ #include "arch/x86/regs/misc.hh"
+ #include "base/logging.hh"
+ #include "base/trace.hh"
+@@ -52,6 +57,7 @@ Decoder::doResetState()
+     emi.rex = 0;
+     emi.legacy = 0;
+     emi.vex = 0;
++    emi.evex = 0;
+ 
+     emi.opcode.type = BadOpcode;
+     emi.opcode.op = 0;
+@@ -103,6 +109,18 @@ Decoder::process()
+           case VexOpcodeState:
+             state = doVexOpcodeState(nextByte);
+             break;
++          case EvexP0State:
++            state = doEvexP0State(nextByte);
++            break;
++          case EvexP1State:
++            state = doEvexP1State(nextByte);
++            break;
++          case EvexP2State:
++            state = doEvexP2State(nextByte);
++            break;
++          case EvexOpcodeState:
++            state = doEvexOpcodeState(nextByte);
++            break;
+           case OneByteOpcodeState:
+             state = doOneByteOpcodeState(nextByte);
+             break;
+@@ -143,6 +161,15 @@ Decoder::doPrefixState(uint8_t nextByte)
+     // The REX and VEX prefixes only exist in 64 bit mode, so we use a
+     // different table for that.
+     const int table_idx = emi.mode.submode == SixtyFourBitMode ? 1 : 0;
++    if (acePrefixesEnabled() && table_idx && nextByte == 0x62) {
++        emi.evex = ExtMachInst::EvexPresent;
++        if (emi.rex || emi.legacy.op || emi.legacy.rep ||
++                emi.legacy.repne || emi.legacy.lock)
++            emi.evex |= ExtMachInst::EvexInvalid;
++        emi.rex = 0;
++        consumeByte();
++        return EvexP0State;
++    }
+     const uint8_t prefix = Prefixes[table_idx][nextByte];
+     State nextState = PrefixState;
+     if (prefix)
+@@ -355,6 +382,19 @@ Decoder::doVexOpcodeState(uint8_t nextByte)
+     emi.opcode.op = nextByte;
+     consumeByte();
+ 
++    if (acePrefixesEnabled() && emi.opcode.type == TwoByteOpcode) {
++        if (nextByte == 0x77)
++            return processOpcode(false, 0);
++        if (nextByte == 0x57 || (nextByte >= 0x90 && nextByte <= 0x93))
++            return processOpcode(true, 0);
++    }
++    if (acePrefixesEnabled() && emi.opcode.type == ThreeByte0F38Opcode) {
++        switch (nextByte) {
++          case 0x49: case 0x50: case 0x51: case 0xd2: case 0xd3:
++            return processOpcode(true, 0);
++        }
++    }
++
+     switch (emi.opcode.type) {
+       case TwoByteOpcode:
+         return processOpcode(ImmediateTypeTwoByte, UsesModRMTwoByte);
+@@ -369,6 +409,96 @@ Decoder::doVexOpcodeState(uint8_t nextByte)
+     }
+ }
+ 
++Decoder::State
++Decoder::doEvexP0State(uint8_t nextByte)
++{
++    emi.evex |= nextByte;
++    emi.rex.r = !bits(nextByte, 7);
++    emi.rex.x = !bits(nextByte, 6);
++    emi.rex.b = !bits(nextByte, 5);
++    if (bits(nextByte, 3))
++        emi.evex |= ExtMachInst::EvexInvalid;
++    switch (emi.evexMap()) {
++      case 1: emi.opcode.type = TwoByteOpcode; break;
++      case 2: emi.opcode.type = ThreeByte0F38Opcode; break;
++      case 3: emi.opcode.type = ThreeByte0F3AOpcode; break;
++      case 5: case 6: break; // Extended maps are carried by the raw prefix.
++      default: emi.evex |= ExtMachInst::EvexInvalid; break;
++    }
++    consumeByte();
++    return EvexP1State;
++}
++
++Decoder::State
++Decoder::doEvexP1State(uint8_t nextByte)
++{
++    emi.evex |= static_cast<uint32_t>(nextByte) << 8;
++    emi.rex.w = bits(nextByte, 7);
++    emi.vex.v = bits(nextByte, 6, 3) ^ 0xf;
++    const unsigned pp = bits(nextByte, 1, 0);
++    emi.legacy.op = pp == 1;
++    emi.legacy.rep = pp == 2;
++    emi.legacy.repne = pp == 3;
++    if (!bits(nextByte, 2))
++        emi.evex |= ExtMachInst::EvexInvalid;
++    consumeByte();
++    return EvexP2State;
++}
++
++Decoder::State
++Decoder::doEvexP2State(uint8_t nextByte)
++{
++    emi.evex |= static_cast<uint32_t>(nextByte) << 16;
++    consumeByte();
++    return EvexOpcodeState;
++}
++
++Decoder::State
++Decoder::doEvexOpcodeState(uint8_t nextByte)
++{
++    emi.opcode.op = nextByte;
++    consumeByte();
++
++    // Only cases that are routed through the explicit ACE/EVEX bridge
++    // have an operand layout here. Other cases fault at their original PC.
++    switch (emi.evexMap()) {
++      case 1:
++        if (nextByte == 0x10 || nextByte == 0x11 || nextByte == 0x28 ||
++                nextByte == 0x29 || nextByte == 0x57 || nextByte == 0x6f ||
++                nextByte == 0x7f || nextByte == 0xef)
++            return processOpcode(true, 0);
++        break;
++      case 2:
++        if (nextByte == 0x41 || nextByte == 0x4a || nextByte == 0x4b ||
++                nextByte == 0x50 || nextByte == 0x51 || nextByte == 0x52 ||
++                nextByte == 0x5c ||
++                nextByte == 0x5e || nextByte == 0x67 || nextByte == 0x6d ||
++                nextByte == 0x74 || nextByte == 0x75 || nextByte == 0x8d ||
++                nextByte == 0xd2 || nextByte == 0xd3)
++            return processOpcode(true, 0);
++        break;
++      case 3:
++        if (nextByte == 0x07 || nextByte == 0x2f || nextByte == 0x38 || nextByte == 0x39 ||
++                nextByte == 0x3d ||
++                nextByte == 0x77 || nextByte == 0x8d || nextByte == 0x8f)
++            return processOpcode(true, 1);
++        break;
++      case 5:
++        if (nextByte == 0x18 || nextByte == 0x1b || nextByte == 0x1e ||
++                nextByte == 0x74 ||
++                (nextByte >= 0x36 && nextByte <= 0x3e))
++            return processOpcode(true, 0);
++        break;
++      case 6:
++        if (nextByte == 0x95)
++            return processOpcode(true, 0);
++        break;
++    }
++    emi.evex |= ExtMachInst::EvexInvalid;
++    instDone = true;
++    return ResetState;
++}
++
+ // Load the first opcode byte. Determine if there are more opcode bytes, and
+ // if not, what immediate and/or ModRM is needed.
+ Decoder::State
+@@ -448,8 +578,15 @@ Decoder::State
+ Decoder::processOpcode(ByteTable &immTable, ByteTable &modrmTable,
+                        bool addrSizedImm)
+ {
+-    State nextState = ErrorState;
+     const uint8_t opcode = emi.opcode.op;
++    return processOpcode(modrmTable[opcode] != 0, immTable[opcode],
++                         addrSizedImm);
++}
++
++Decoder::State
++Decoder::processOpcode(bool usesModRM, uint8_t immType, bool addrSizedImm)
++{
++    State nextState = ErrorState;
+ 
+     // Figure out the effective operand size. This can be overridden to
+     // a fixed value at the decoder level.
+@@ -481,14 +618,13 @@ Decoder::processOpcode(ByteTable &immTable, ByteTable &modrmTable,
+ 
+     // Figure out how big of an immediate we'll retrieve based
+     // on the opcode.
+-    int immType = immTable[opcode];
+     if (addrSizedImm)
+         immediateSize = SizeTypeToSize[logAddrSize - 1][immType];
+     else
+         immediateSize = SizeTypeToSize[logOpSize - 1][immType];
+ 
+     // Determine what to expect next.
+-    if (modrmTable[opcode]) {
++    if (usesModRM) {
+         nextState = ModRMState;
+     } else {
+         if (immediateSize) {
+@@ -675,7 +811,46 @@ Decoder::decode(ExtMachInst mach_inst, Addr addr)
+     if (iter != instMap->end()) {
+         si = iter->second;
+     } else {
+-        si = decodeInst(mach_inst);
++        const bool tileVex = mach_inst.vex.present &&
++            mach_inst.opcode.type == ThreeByte0F38Opcode &&
++            mach_inst.opcode.op == 0x49;
++        const unsigned opcode = mach_inst.opcode.op;
++        const bool vectorVex = mach_inst.vex.present &&
++            ((mach_inst.opcode.type == ThreeByte0F38Opcode &&
++              (opcode == 0x50 || opcode == 0x51 ||
++               opcode == 0xd2 || opcode == 0xd3)) ||
++             (mach_inst.opcode.type == TwoByteOpcode &&
++              (opcode == 0x10 || opcode == 0x11 || opcode == 0x28 ||
++               opcode == 0x29 || opcode == 0x57 || opcode == 0x6f ||
++               opcode == 0x77 || opcode == 0x7f || opcode == 0xef ||
++               (opcode >= 0x90 && opcode <= 0x93))));
++        if ((mach_inst.hasEvex() && !mach_inst.invalidEvex()) ||
++                tileVex || vectorVex) {
++            if (aceO3Enabled()) {
++                si = decodeAceO3Memory(mach_inst);
++                if (!si)
++                    si = decodeAceO3Compute(mach_inst);
++            } else if (aceEnabled()) {
++                si = decodeAce(mach_inst);
++            }
++        }
++        if (!si && aceEnabled() && !mach_inst.hasEvex() &&
++                !mach_inst.vex.present &&
++                mach_inst.opcode.type == TwoByteOpcode) {
++            si = decodeAceXState(mach_inst);
++        }
++        if (!si && acePrefixesEnabled() && (mach_inst.hasEvex() || tileVex)) {
++            ExtMachInst ud2 = mach_inst;
++            ud2.legacy = 0;
++            ud2.rex = 0;
++            ud2.vex = 0;
++            ud2.evex = 0;
++            ud2.opcode.type = TwoByteOpcode;
++            ud2.opcode.op = 0x0b;
++            si = decodeInst(ud2);
++        }
++        if (!si)
++            si = decodeInst(mach_inst);
+         (*instMap)[mach_inst] = si;
+     }
+ 
+diff --git a/src/arch/x86/decoder.hh b/src/arch/x86/decoder.hh
+index c781275d15..ab2dde2ced 100644
+--- a/src/arch/x86/decoder.hh
++++ b/src/arch/x86/decoder.hh
+@@ -57,6 +57,9 @@ namespace X86ISA
+ class Decoder : public InstDecoder
+ {
+   private:
++    const bool aceEnabledFlag;
++    const bool aceO3EnabledFlag;
++
+     // These are defined and documented in decoder_tables.cc
+     static const uint8_t SizeTypeToSize[3][10];
+     typedef const uint8_t ByteTable[256];
+@@ -201,6 +204,10 @@ class Decoder : public InstDecoder
+         Vex2Of3State,
+         Vex3Of3State,
+         VexOpcodeState,
++        EvexP0State,
++        EvexP1State,
++        EvexP2State,
++        EvexOpcodeState,
+         OneByteOpcodeState,
+         TwoByteOpcodeState,
+         ThreeByte0F38OpcodeState,
+@@ -222,6 +229,10 @@ class Decoder : public InstDecoder
+     State doVex2Of3State(uint8_t);
+     State doVex3Of3State(uint8_t);
+     State doVexOpcodeState(uint8_t);
++    State doEvexP0State(uint8_t);
++    State doEvexP1State(uint8_t);
++    State doEvexP2State(uint8_t);
++    State doEvexOpcodeState(uint8_t);
+     State doOneByteOpcodeState(uint8_t);
+     State doTwoByteOpcodeState(uint8_t);
+     State doThreeByte0F38OpcodeState(uint8_t);
+@@ -234,6 +245,8 @@ class Decoder : public InstDecoder
+     // Process the actual opcode found earlier, using the supplied tables.
+     State processOpcode(ByteTable &immTable, ByteTable &modrmTable,
+                         bool addrSizedImm = false);
++    State processOpcode(bool usesModRM, uint8_t immType,
++                        bool addrSizedImm = false);
+     // Process the opcode found with VEX / XOP prefix.
+     State processExtendedOpcode(ByteTable &immTable);
+ 
+@@ -257,7 +270,8 @@ class Decoder : public InstDecoder
+     void process();
+ 
+   public:
+-    Decoder(const X86DecoderParams &p) : InstDecoder(p, &fetchChunk)
++    Decoder(const X86DecoderParams &p) : InstDecoder(p, &fetchChunk),
++        aceEnabledFlag(p.enable_ace), aceO3EnabledFlag(p.enable_ace_o3)
+     {
+         emi.reset();
+         emi.mode.cpl = cpl;
+@@ -265,6 +279,13 @@ class Decoder : public InstDecoder
+         emi.mode.submode = submode;
+     }
+ 
++    bool aceEnabled() const { return aceEnabledFlag; }
++    bool aceO3Enabled() const { return aceO3EnabledFlag; }
++    bool acePrefixesEnabled() const
++    {
++        return aceEnabled() || aceO3Enabled();
++    }
++
+     void
+     setM5Reg(HandyM5Reg m5Reg)
+     {
+diff --git a/src/arch/x86/insts/ace.cc b/src/arch/x86/insts/ace.cc
+new file mode 100644
+index 0000000000..5b5f545699
+--- /dev/null
++++ b/src/arch/x86/insts/ace.cc
+@@ -0,0 +1,1159 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "arch/x86/insts/ace.hh"
++
++#include <algorithm>
++#include <bit>
++#include <cstring>
++#include <memory>
++
++#include "arch/x86/ace_aux.hh"
++#include "arch/x86/ace_top.hh"
++#include "arch/x86/ace_xstate.hh"
++#include "arch/x86/faults.hh"
++#include "arch/x86/isa.hh"
++#include "arch/x86/ldstflags.hh"
++#include "arch/x86/regs/segment.hh"
++#include "cpu/exec_context.hh"
++#include "sim/full_system.hh"
++#include "sim/system.hh"
++
++namespace gem5::X86ISA
++{
++
++namespace
++{
++
++using ace::State;
++using ace::Top;
++using ace::Vector;
++using ace::VectorBytes;
++
++enum class Operation
++{
++    LoadConfig, StoreConfig, Release, Zero,
++    ReadRow, WriteRow, WriteColumn,
++    ConvertDword, ConvertBf16High, ConvertBf16Low,
++    ConvertFp16High, ConvertFp16Low,
++    ScaleInit, ScaleFull, ScaleLoadLow, ScaleLoadHigh,
++    ScaleStoreLow, ScaleStoreHigh, Outer,
++    VectorLoad, VectorStore,
++    VectorDot, VectorBf16Dot, VectorUnpack, VectorNarrow, VectorPermute,
++    VectorPermuteTwo,
++    MaskMove, VectorXor, VectorClear,
++};
++
++unsigned
++evexP0(const ExtMachInst &emi)
++{
++    return emi.evex & 0xff;
++}
++
++unsigned
++evexP1(const ExtMachInst &emi)
++{
++    return (emi.evex >> 8) & 0xff;
++}
++
++unsigned
++evexP2(const ExtMachInst &emi)
++{
++    return (emi.evex >> 16) & 0xff;
++}
++
++unsigned
++regIndex(const ExtMachInst &emi)
++{
++    return emi.modRM.reg + 8 * emi.rex.r +
++        (emi.evex && !(evexP0(emi) & 0x10) ? 16 : 0);
++}
++
++unsigned
++rmIndex(const ExtMachInst &emi)
++{
++    return emi.modRM.rm + 8 * emi.rex.b +
++        (emi.evex && emi.rex.x ? 16 : 0);
++}
++
++unsigned
++vIndex(const ExtMachInst &emi)
++{
++    return emi.vex.v + (emi.evex && !(evexP2(emi) & 8) ? 16 : 0);
++}
++
++unsigned
++prefix(const ExtMachInst &emi)
++{
++    if (emi.evex)
++        return evexP1(emi) & 3;
++    return emi.legacy.op ? 1 : emi.legacy.rep ? 2 : emi.legacy.repne ? 3 : 0;
++}
++
++unsigned
++maskMoveBytes(const ExtMachInst &emi)
++{
++    const bool uses_gpr = emi.opcode.op >= 0x92;
++    const unsigned pp = prefix(emi);
++    if (uses_gpr && pp == 3)
++        return emi.rex.w ? 8 : 4;
++    if (pp < 2 && (!uses_gpr || !emi.rex.w))
++        return (emi.rex.w ? 4 : 1) << (pp == 0);
++    return 0;
++}
++
++uint64_t
++laneMask(const ExtMachInst &emi, const State &state)
++{
++    const unsigned k = emi.evex ? evexP2(emi) & 7 : 0;
++    return k == 0 ? UINT64_MAX : state.masks[k];
++}
++
++void
++mergeMasked(const ExtMachInst &emi, uint64_t mask, const Vector &old,
++            Vector &result, unsigned lanes, unsigned lane_bytes)
++{
++    const bool zero = evexP2(emi) & 0x80;
++    for (unsigned lane = 0; lane < lanes; ++lane) {
++        if (mask & (uint64_t(1) << lane))
++            continue;
++        const unsigned offset = lane * lane_bytes;
++        if (zero)
++            std::fill_n(result.begin() + offset, lane_bytes, 0);
++        else
++            std::copy_n(old.begin() + offset, lane_bytes,
++                        result.begin() + offset);
++    }
++}
++
++unsigned
++vectorLength(const ExtMachInst &emi)
++{
++    const unsigned size_code =
++        emi.evex ? (evexP2(emi) >> 5) & 3 : unsigned(emi.vex.l);
++    return 16u << std::min(size_code, 2u);
++}
++
++template <typename T>
++T
++loadLittle(const uint8_t *bytes)
++{
++    T value = 0;
++    for (unsigned i = 0; i < sizeof(T); ++i)
++        value |= T(bytes[i]) << (8 * i);
++    return value;
++}
++
++template <typename T>
++void
++storeLittle(uint8_t *bytes, T value)
++{
++    for (unsigned i = 0; i < sizeof(T); ++i)
++        bytes[i] = value >> (8 * i);
++}
++
++// The existing x86 SSE instructions see the low halves of ZMM0-ZMM15.
++Vector
++readVector(ThreadContext *tc, State &state, unsigned reg)
++{
++    Vector value;
++    std::copy_n(state.vector(reg), value.size(), value.begin());
++    if (reg < 16) {
++        storeLittle(value.data(), tc->getReg(float_reg::xmmLow(reg)));
++        storeLittle(value.data() + 8, tc->getReg(float_reg::xmmHigh(reg)));
++    }
++    return value;
++}
++
++void
++writeVector(ThreadContext *tc, State &state, unsigned reg, const Vector &value)
++{
++    std::copy(value.begin(), value.end(), state.vector(reg));
++    if (reg < 16) {
++        tc->setReg(float_reg::xmmLow(reg), loadLittle<uint64_t>(value.data()));
++        tc->setReg(float_reg::xmmHigh(reg),
++                   loadLittle<uint64_t>(value.data() + 8));
++    }
++}
++
++struct MemoryOperand
++{
++    Addr address;
++    Request::Flags flags;
++};
++
++MemoryOperand
++memoryOperand(ExecContext *xc, const ExtMachInst &emi, unsigned disp8Scale)
++{
++    ThreadContext *tc = xc->tcBase();
++    auto readGp = [tc](unsigned reg) { return tc->getReg(intRegClass[reg]); };
++    Addr offset = emi.displacement;
++    if (emi.modRM.mod == 1)
++        offset *= disp8Scale;
++    const unsigned rm = emi.modRM.rm;
++    if (rm == 4) {
++        const unsigned base = emi.sib.base;
++        const unsigned index = emi.sib.index;
++        if (emi.modRM.mod != 0 || base != 5)
++            offset += readGp(base + 8 * emi.rex.b);
++        if (index != 4 || emi.rex.x)
++            offset += readGp(index + 8 * emi.rex.x) << emi.sib.scale;
++    } else if (emi.modRM.mod == 0 && rm == 5) {
++        offset += xc->pcState().as<PCState>().npc();
++    } else {
++        offset += readGp(rm + 8 * emi.rex.b);
++    }
++    if (emi.addrSize == 4)
++        offset = static_cast<uint32_t>(offset);
++
++    unsigned segment = segment_idx::Ds;
++    if (emi.legacy.seg == FSOverride)
++        segment = segment_idx::Fs;
++    else if (emi.legacy.seg == GSOverride)
++        segment = segment_idx::Gs;
++    offset += tc->readMiscRegNoEffect(misc_reg::SegEffBaseBase + segment);
++    const unsigned logAddrSize = emi.addrSize == 4 ? 2 : 3;
++    return {offset, segment | (logAddrSize << AddrSizeFlagShift)};
++}
++
++std::vector<bool>
++enabledBytes(unsigned count, uint64_t mask)
++{
++    std::vector<bool> enabled(count);
++    for (unsigned i = 0; i < count; ++i)
++        enabled[i] = mask & (uint64_t(1) << i);
++    return enabled;
++}
++
++uint64_t
++expandLaneMask(uint64_t lanes, unsigned lane_bytes, unsigned count)
++{
++    uint64_t bytes = 0;
++    for (unsigned i = 0; i < count; ++i)
++        bytes |= ((lanes >> (i / lane_bytes)) & 1) << i;
++    return bytes;
++}
++
++Fault
++readMemory(ExecContext *xc, const ExtMachInst &emi, Vector &value,
++           unsigned disp8_scale, bool aligned = false,
++           unsigned bytes = VectorBytes, uint64_t byte_mask = UINT64_MAX)
++{
++    if (!byte_mask)
++        return NoFault;
++    const auto mem = memoryOperand(xc, emi, disp8_scale);
++    if (aligned && mem.address % bytes)
++        return std::make_shared<GeneralProtection>(0);
++    return xc->readMem(mem.address, value.data(), bytes, mem.flags,
++                       enabledBytes(bytes, byte_mask));
++}
++
++Fault
++writeMemory(ExecContext *xc, const ExtMachInst &emi, Vector &value,
++            unsigned disp8Scale, bool aligned = false,
++            unsigned bytes = VectorBytes, uint64_t byte_mask = UINT64_MAX)
++{
++    if (!(byte_mask & mask(bytes)))
++        return NoFault;
++    const auto mem = memoryOperand(xc, emi, disp8Scale);
++    if (aligned && mem.address % bytes)
++        return std::make_shared<GeneralProtection>(0);
++    return xc->writeMem(value.data(), bytes, mem.address, mem.flags,
++                        nullptr, enabledBytes(bytes, byte_mask));
++}
++
++// Round an unsigned integer down to the given precision, ties to even.
++uint32_t
++roundShift(uint32_t value, unsigned shift)
++{
++    const uint32_t rounded = value >> shift;
++    const uint32_t half = uint32_t(1) << (shift - 1);
++    const uint32_t remainder = value & ((half << 1) - 1);
++    return rounded + (remainder > half ||
++                      (remainder == half && (rounded & 1)));
++}
++
++uint32_t
++signedDwordToFloat(uint32_t input)
++{
++    const uint32_t sign = input & 0x80000000;
++    const uint32_t magnitude = sign ? 0u - input : input;
++    if (!magnitude)
++        return 0;
++    const unsigned highBit = std::bit_width(magnitude) - 1;
++    const uint32_t rounded = highBit > 23 ?
++        roundShift(magnitude, highBit - 23) : magnitude << (23 - highBit);
++    return sign | (((126 + highBit) << 23) + rounded);
++}
++
++uint16_t
++floatToBf16(uint32_t bits)
++{
++    const unsigned exponent = (bits >> 23) & 0xff;
++    if (exponent == 0)
++        return (bits >> 16) & 0x8000;
++    if (exponent == 0xff)
++        return (bits >> 16) | ((bits & 0x7fffff) ? 0x40 : 0);
++    return roundShift(bits, 16);
++}
++
++uint16_t
++floatToHalf(uint32_t bits)
++{
++    const uint16_t sign = (bits >> 16) & 0x8000;
++    const int exponent = int((bits >> 23) & 0xff) - 127;
++    const uint32_t fraction = bits & 0x7fffff;
++    if (exponent == 128)
++        return sign | 0x7c00 | (fraction ? 0x200 | (fraction >> 13) : 0);
++    if (exponent > 15)
++        return sign | 0x7c00;
++    if (exponent < -25)
++        return sign;
++    const uint32_t significand = fraction | 0x800000;
++    if (exponent < -14)
++        return sign | roundShift(significand, -exponent - 1);
++    return sign | (((exponent + 14) << 10) + roundShift(significand, 13));
++}
++
++Vector
++convertRow(const uint8_t *row, Operation op)
++{
++    Vector value{};
++    for (unsigned col = 0; col < ace::TileRows; ++col) {
++        const uint32_t bits = loadLittle<uint32_t>(row + 4 * col);
++        auto *destination = value.data() + 4 * col;
++        switch (op) {
++          case Operation::ConvertDword:
++            storeLittle(destination, signedDwordToFloat(bits));
++            break;
++          case Operation::ConvertBf16High:
++            destination += 2;
++            [[fallthrough]];
++          case Operation::ConvertBf16Low:
++            storeLittle(destination, floatToBf16(bits));
++            break;
++          case Operation::ConvertFp16High:
++            destination += 2;
++            [[fallthrough]];
++          case Operation::ConvertFp16Low:
++            storeLittle(destination, floatToHalf(bits));
++            break;
++          default:
++            panic("Invalid ACE row conversion");
++        }
++    }
++    return value;
++}
++
++Vector
++vectorDot(const ExtMachInst &emi, const Vector &acc,
++          const Vector &a, const Vector &b)
++{
++    const bool words = emi.opcode.op >= 0xd2;
++    const bool saturate = unsigned(emi.opcode.op) & 1;
++    const unsigned pp = prefix(emi);
++    const bool signed_a = pp >= 2;
++    const bool signed_b = words ? pp == 1 : pp == 1 || pp == 3;
++    const unsigned width = words ? 2 : 1;
++    auto read = [width](const uint8_t *data, bool is_signed) -> int32_t {
++        const uint32_t raw = width == 2 ? loadLittle<uint16_t>(data) : *data;
++        const uint32_t bias = uint32_t(1) << (width * 8 - 1);
++        return is_signed ? int32_t(raw ^ bias) - int32_t(bias) : int32_t(raw);
++    };
++
++    Vector dest{};
++    for (unsigned i = 0; i < vectorLength(emi); i += 4) {
++        const uint32_t prev = loadLittle<uint32_t>(acc.data() + i);
++        int64_t total = prev;
++        if (saturate && (signed_a || signed_b))
++            total = std::bit_cast<int32_t>(prev);
++        for (unsigned offset = i; offset < i + 4; offset += width) {
++            total += int64_t(read(a.data() + offset, signed_a)) *
++                     read(b.data() + offset, signed_b);
++        }
++        if (saturate) {
++            if (signed_a || signed_b)
++                total = std::clamp<int64_t>(total, INT32_MIN, INT32_MAX);
++            else
++                total = std::clamp<int64_t>(total, 0, UINT32_MAX);
++        }
++        storeLittle(dest.data() + i, uint32_t(total));
++    }
++    return dest;
++}
++
++Vector
++unpackBytes(const ExtMachInst &emi, const Vector &src)
++{
++    const unsigned imm = emi.immediate;
++    const unsigned size = std::max(2u, (imm >> 2) & 7);
++    const unsigned start = size == 2 ? imm & 3 :
++                           (size <= 4 ? std::min(imm & 3, 1u) : 0);
++    const unsigned len = vectorLength(emi);
++    const unsigned mask = (1u << size) - 1;
++    const unsigned sign = 1u << (size - 1);
++    Vector dest{};
++    for (unsigned i = 0; i < len; ++i) {
++        const unsigned bit = (start * len + i) * size;
++        const unsigned byte = bit / 8;
++        const unsigned shift = bit % 8;
++        unsigned bits = src[byte];
++        if (shift + size > 8)
++            bits |= unsigned(src[byte + 1]) << 8;
++        bits = (bits >> shift) & mask;
++        dest[i] = (imm & 0x20) && (bits & sign) ? bits | ~mask : bits;
++    }
++    return dest;
++}
++
++Fault
++checkAceState(ThreadContext *tc, State &state, uint64_t required,
++              bool check_ts, bool check_xfd)
++{
++    const CR4 cr4 = tc->readMiscRegNoEffect(misc_reg::Cr4);
++    const auto xcr0 = tc->readMiscRegNoEffect(misc_reg::Xcr0);
++    if (!cr4.osxsave || (xcr0 & required) != required)
++        return std::make_shared<InvalidOpcode>();
++    const CR0 cr0 = tc->readMiscRegNoEffect(misc_reg::Cr0);
++    if (check_ts && cr0.ts)
++        return std::make_shared<DeviceNotAvailable>();
++    if (check_xfd && (state.xfd & ace::XfdTileData)) {
++        state.xfdErr = ace::XfdTileData;
++        return std::make_shared<DeviceNotAvailable>();
++    }
++    return NoFault;
++}
++
++class AceInst final : public X86StaticInst
++{
++  private:
++    const Operation operation;
++    const Top outerOp;
++    const bool immediateRow;
++    const bool alignedVector;
++
++  public:
++    AceInst(const char *mnemonic, ExtMachInst emi, Operation op,
++            Top top = Top::Bf16, bool immediate = false, bool aligned = false)
++        : X86StaticInst(mnemonic, emi, IntAluOp), operation(op), outerOp(top),
++          immediateRow(immediate), alignedVector(aligned)
++    {
++        flags[IsNonSpeculative] = true;
++        const bool memory = emi.modRM.mod != 3;
++        flags[IsLoad] = memory && (op == Operation::LoadConfig ||
++            op == Operation::VectorLoad || op == Operation::ScaleFull ||
++            op == Operation::ScaleLoadLow || op == Operation::ScaleLoadHigh ||
++            op == Operation::VectorDot || op == Operation::VectorBf16Dot ||
++            op == Operation::VectorUnpack || op == Operation::VectorXor ||
++            op == Operation::VectorPermute || op == Operation::VectorPermuteTwo ||
++            (op == Operation::MaskMove && emi.opcode.op == 0x90));
++        flags[IsStore] = memory && (op == Operation::StoreConfig ||
++            op == Operation::VectorStore || op == Operation::ScaleStoreLow ||
++            op == Operation::ScaleStoreHigh || op == Operation::VectorNarrow ||
++            (op == Operation::MaskMove && emi.opcode.op == 0x91));
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        ThreadContext *tc = xc->tcBase();
++        if (FullSystem || !tc->getSystemPtr()->isAtomicMode() ||
++            machInst.mode.submode != SixtyFourBitMode) {
++            return std::make_shared<InvalidOpcode>();
++        }
++        auto &state = static_cast<ISA *>(tc->getIsaPtr())->aceState();
++        if (usesPalette() && state.palette != 2)
++            return std::make_shared<InvalidOpcode>();
++        if (auto fault = checkState(tc, state))
++            return fault;
++        return executeOperation(xc, tc, state);
++    }
++
++    Fault initiateAcc(ExecContext *, trace::InstRecord *) const override
++    {
++        return std::make_shared<InvalidOpcode>();
++    }
++
++  private:
++    Fault checkState(ThreadContext *tc, State &state) const
++    {
++        switch (operation) {
++          case Operation::LoadConfig:
++          case Operation::StoreConfig:
++          case Operation::Release:
++            return checkAceState(tc, state, ace::XStateTileMask, false, false);
++          case Operation::Zero:
++            return checkAceState(tc, state, ace::XStateTileMask, false, true);
++          case Operation::ScaleInit:
++            return checkAceState(tc, state, ace::XStateAceMask, false, true);
++          default:
++            break;
++        }
++        if (usesPalette()) {
++            return checkAceState(tc, state,
++                    ace::XStateAceMask | ace::XStateAvx512Mask, true, true);
++        }
++        constexpr uint64_t avx_mask = (1u << 1) | (1u << 2);
++        const bool avx512 = machInst.hasEvex() || operation == Operation::MaskMove;
++        return checkAceState(tc, state, avx512 ? ace::XStateAvx512Mask :
++                                                avx_mask, true, false);
++    }
++
++    bool usesPalette() const
++    {
++        switch (operation) {
++          case Operation::Zero:
++          case Operation::ReadRow:
++          case Operation::WriteRow:
++          case Operation::WriteColumn:
++          case Operation::ConvertDword:
++          case Operation::ConvertBf16High:
++          case Operation::ConvertBf16Low:
++          case Operation::ConvertFp16High:
++          case Operation::ConvertFp16Low:
++          case Operation::Outer:
++          case Operation::ScaleInit:
++          case Operation::ScaleFull:
++          case Operation::ScaleLoadLow:
++          case Operation::ScaleLoadHigh:
++          case Operation::ScaleStoreLow:
++          case Operation::ScaleStoreHigh:
++            return true;
++          default:
++            return false;
++        }
++    }
++
++    unsigned rowIndex(ThreadContext *tc) const
++    {
++        const uint64_t index = immediateRow ?
++            machInst.immediate : tc->getReg(intRegClass[vIndex(machInst)]);
++        return index & 0xf;
++    }
++
++    Fault executeOperation(ExecContext *xc, ThreadContext *tc,
++                           State &state) const
++    {
++        const unsigned reg = regIndex(machInst);
++        const unsigned rm = rmIndex(machInst);
++        const bool memory = machInst.modRM.mod != 3;
++        Vector value{};
++        switch (operation) {
++          case Operation::LoadConfig: {
++            const Fault fault = readMemory(xc, machInst, value, 1);
++            if (fault != NoFault)
++                return fault;
++            const unsigned palette = value[0];
++            const auto xcr0 = tc->readMiscRegNoEffect(misc_reg::Xcr0);
++            if ((palette != 0 && palette != 2) ||
++                (palette == 2 && (xcr0 & ace::XStateAceMask) !=
++                                 ace::XStateAceMask) ||
++                std::any_of(value.begin() + 1, value.end(),
++                            [](uint8_t byte) { return byte != 0; })) {
++                return std::make_shared<GeneralProtection>(0);
++            }
++            state.configure(palette);
++            break;
++          }
++          case Operation::StoreConfig:
++            value[0] = state.palette;
++            return writeMemory(xc, machInst, value, 1);
++          case Operation::Release:
++            state.configure(0);
++            break;
++          case Operation::Zero:
++            std::fill_n(state.tile(reg), ace::TileBytes, 0);
++            break;
++          case Operation::ReadRow: {
++            const auto *row = state.tile(rm) + rowIndex(tc) * VectorBytes;
++            std::copy_n(row, VectorBytes, value.begin());
++            writeVector(tc, state, reg, value);
++            break;
++          }
++          case Operation::WriteRow:
++            value = readVector(tc, state, rm);
++            std::copy(value.begin(), value.end(),
++                      state.tile(reg) + rowIndex(tc) * VectorBytes);
++            break;
++          case Operation::WriteColumn: {
++            value = readVector(tc, state, rm);
++            const unsigned col = rowIndex(tc);
++            for (unsigned row = 0; row < ace::TileRows; ++row) {
++                std::copy_n(value.begin() + 4 * row, 4,
++                            state.tile(reg) + row * VectorBytes + 4 * col);
++            }
++            break;
++          }
++          case Operation::ConvertDword:
++          case Operation::ConvertBf16High:
++          case Operation::ConvertBf16Low:
++          case Operation::ConvertFp16High:
++          case Operation::ConvertFp16Low: {
++            const auto *row = state.tile(rm) + rowIndex(tc) * VectorBytes;
++            writeVector(tc, state, reg, convertRow(row, operation));
++            break;
++          }
++          case Operation::ScaleInit:
++            state.scales.fill(0x7f);
++            break;
++          case Operation::ScaleFull:
++          case Operation::ScaleLoadLow:
++          case Operation::ScaleLoadHigh:
++            if (memory) {
++                const Fault fault =
++                    readMemory(xc, machInst, value, VectorBytes);
++                if (fault != NoFault)
++                    return fault;
++            } else {
++                value = readVector(tc, state, rm);
++            }
++            std::copy(value.begin(), value.end(), state.scales.begin() +
++                        (operation == Operation::ScaleLoadHigh ?
++                         VectorBytes : 0));
++            if (operation == Operation::ScaleFull) {
++                value = readVector(tc, state, vIndex(machInst));
++                std::copy(value.begin(), value.end(),
++                          state.scales.begin() + VectorBytes);
++            }
++            break;
++          case Operation::ScaleStoreLow:
++          case Operation::ScaleStoreHigh:
++            std::copy_n(state.scales.begin() +
++                        (operation == Operation::ScaleStoreHigh ?
++                         VectorBytes : 0), VectorBytes, value.begin());
++            if (memory)
++                return writeMemory(xc, machInst, value, VectorBytes);
++            writeVector(tc, state, rm, value);
++            break;
++          case Operation::Outer: {
++            const auto a = readVector(tc, state, rm);
++            const auto b = readVector(tc, state, vIndex(machInst));
++            if (!ace::executeTop(outerOp, state.tile(reg), a.data(), b.data(),
++                                 state.scales.data(), machInst.immediate)) {
++                return std::make_shared<InvalidOpcode>();
++            }
++            break;
++          }
++          case Operation::VectorLoad:
++          case Operation::VectorStore:
++            return executeVectorMove(xc, tc, state, reg, rm, memory);
++          case Operation::VectorDot:
++          case Operation::VectorBf16Dot:
++          case Operation::VectorUnpack:
++          case Operation::VectorPermute:
++          case Operation::VectorPermuteTwo:
++            return executeVectorSource(xc, tc, state, reg, rm, memory);
++          case Operation::VectorNarrow: {
++            const unsigned len = vectorLength(machInst) / 4;
++            const auto input = readVector(tc, state, reg);
++            for (unsigned i = 0; i < len; ++i) {
++                const auto bits = loadLittle<uint32_t>(input.data() + i * 4);
++                value[i] = std::clamp(std::bit_cast<int32_t>(bits), -127, 127);
++            }
++            const uint64_t mask = laneMask(machInst, state);
++            if (memory)
++                return writeMemory(xc, machInst, value, len, false, len,
++                                   mask);
++            mergeMasked(machInst, mask, readVector(tc, state, rm),
++                        value, len, 1);
++            writeVector(tc, state, rm, value);
++            break;
++          }
++          case Operation::MaskMove:
++            return executeMaskMove(xc, tc, state, reg, rm, memory);
++          case Operation::VectorXor: {
++            const auto a = readVector(tc, state, vIndex(machInst));
++            const unsigned len = vectorLength(machInst);
++            const unsigned lane_bytes = machInst.rex.w ? 8 : 4;
++            const uint64_t lanes = laneMask(machInst, state);
++            Vector b{};
++            if (memory) {
++                const bool broadcast = evexP2(machInst) & 0x10;
++                const unsigned bytes = broadcast ? lane_bytes : len;
++                const uint64_t byte_mask = broadcast ?
++                    (lanes & mask(len / lane_bytes) ? mask(bytes) : 0) :
++                    expandLaneMask(lanes, lane_bytes, len);
++                const unsigned disp_scale = machInst.evex ? bytes : 1;
++                if (auto fault = readMemory(xc, machInst, b, disp_scale,
++                                            false, bytes, byte_mask)) {
++                    return fault;
++                }
++                if (broadcast) {
++                    for (unsigned i = bytes; i < len; i += bytes)
++                        for (unsigned j = 0; j < bytes; ++j)
++                            b[i + j] = b[j];
++                }
++            } else {
++                b = readVector(tc, state, rm);
++            }
++            for (unsigned i = 0; i < len; ++i)
++                value[i] = a[i] ^ b[i];
++            mergeMasked(machInst, lanes, readVector(tc, state, reg),
++                        value, len / lane_bytes, lane_bytes);
++            writeVector(tc, state, reg, value);
++            break;
++          }
++          case Operation::VectorClear:
++            for (unsigned i = 0; i < 16; ++i) {
++                if (machInst.vex.l)
++                    writeVector(tc, state, i, value);
++                else
++                    std::fill_n(state.vector(i) + 16, VectorBytes - 16, 0);
++            }
++            break;
++        }
++        return NoFault;
++    }
++
++    Fault executeVectorMove(ExecContext *xc, ThreadContext *tc,
++                            State &state, unsigned reg, unsigned rm,
++                            bool memory) const
++    {
++        const unsigned len = vectorLength(machInst);
++        const unsigned lane_bytes = prefix(machInst) == 3 ?
++            (machInst.rex.w ? 2 : 1) : (machInst.rex.w ? 8 : 4);
++        const uint64_t lanes = laneMask(machInst, state);
++        const uint64_t bytes = expandLaneMask(lanes, lane_bytes, len);
++        const bool store = operation == Operation::VectorStore;
++        const unsigned destination = store ? rm : reg;
++        const unsigned disp_scale = machInst.evex ? len : 1;
++        Vector value{};
++        if (memory && !store) {
++            if (auto fault = readMemory(xc, machInst, value, disp_scale,
++                                        alignedVector, len, bytes)) {
++                return fault;
++            }
++        } else {
++            value = readVector(tc, state, store ? reg : rm);
++            if (memory)
++                return writeMemory(xc, machInst, value, disp_scale,
++                                   alignedVector, len, bytes);
++            std::fill(value.begin() + len, value.end(), 0);
++        }
++        mergeMasked(machInst, lanes, readVector(tc, state, destination),
++                    value, len / lane_bytes, lane_bytes);
++        writeVector(tc, state, destination, value);
++        return NoFault;
++    }
++
++    Fault executeMaskMove(ExecContext *xc, ThreadContext *tc, State &state,
++                          unsigned reg, unsigned rm, bool memory) const
++    {
++        const unsigned bytes = maskMoveBytes(machInst);
++        const uint64_t low = UINT64_MAX >> (64 - bytes * 8);
++        const unsigned opcode = machInst.opcode.op;
++        Vector value{};
++        switch (opcode) {
++          case 0x90:
++            if (!memory) {
++                state.masks[reg] = state.masks[rm] & low;
++                break;
++            }
++            if (const Fault fault = readMemory(xc, machInst, value, 1,
++                                               false, bytes))
++                return fault;
++            state.masks[reg] = loadLittle<uint64_t>(value.data()) & low;
++            break;
++          case 0x91:
++            storeLittle(value.data(), state.masks[reg]);
++            return writeMemory(xc, machInst, value, 1, false, bytes);
++          case 0x92:
++            state.masks[reg] = tc->getReg(intRegClass[rm]) & low;
++            break;
++          case 0x93:
++            tc->setReg(intRegClass[reg], state.masks[rm] & low);
++            break;
++        }
++        return NoFault;
++    }
++
++    Fault executeVectorSource(ExecContext *xc, ThreadContext *tc, State &state,
++                              unsigned reg, unsigned rm, bool memory) const
++    {
++        const unsigned len = vectorLength(machInst);
++        if (len > VectorBytes)
++            return std::make_shared<InvalidOpcode>();
++        Vector input{};
++        const bool dot = operation == Operation::VectorDot ||
++                         operation == Operation::VectorBf16Dot;
++        if (memory) {
++            const bool broadcast = machInst.evex && (evexP2(machInst) & 0x10);
++            const unsigned bytes = broadcast ? 4 : len;
++            const unsigned disp_scale = machInst.evex ? bytes : 1;
++            Fault fault = NoFault;
++            if (dot) {
++                const uint64_t active =
++                    laneMask(machInst, state) & mask(len / 4);
++                const uint64_t byte_mask = broadcast ?
++                    (active ? 0xf : 0) : expandLaneMask(active, 4, len);
++                fault = readMemory(xc, machInst, input, disp_scale,
++                                   false, bytes, byte_mask);
++            } else {
++                fault = readMemory(xc, machInst, input, disp_scale,
++                                   false, bytes);
++            }
++            if (fault != NoFault)
++                return fault;
++            if (broadcast) {
++                const auto value = loadLittle<uint32_t>(input.data());
++                for (unsigned i = 4; i < len; i += 4)
++                    storeLittle(input.data() + i, value);
++            }
++        } else {
++            input = readVector(tc, state, rm);
++        }
++
++        Vector dest{};
++        if (dot) {
++            const auto acc = readVector(tc, state, reg);
++            const auto a = readVector(tc, state, vIndex(machInst));
++            if (operation == Operation::VectorDot) {
++                dest = vectorDot(machInst, acc, a, input);
++            } else {
++                const uint64_t active = laneMask(machInst, state);
++                for (unsigned i = 0; i < len; i += 4) {
++                    if (!(active & (uint64_t(1) << (i / 4))))
++                        continue;
++                    const auto c = loadLittle<uint32_t>(acc.data() + i);
++                    const auto src1 = loadLittle<uint32_t>(a.data() + i);
++                    const auto src2 = loadLittle<uint32_t>(input.data() + i);
++                    storeLittle(dest.data() + i, ace::avxBf16Dot(c, src1, src2));
++                }
++            }
++        } else if (operation == Operation::VectorUnpack) {
++            dest = unpackBytes(machInst, input);
++        } else if (operation == Operation::VectorPermute) {
++            const auto indexes = readVector(tc, state, vIndex(machInst));
++            for (unsigned i = 0; i < len; ++i)
++                dest[i] = input[indexes[i] & (len - 1)];
++        } else {
++            const auto seq_a = readVector(tc, state, vIndex(machInst));
++            const auto indexes = readVector(tc, state, reg);
++            for (unsigned i = 0; i < len; ++i) {
++                const auto &selected = indexes[i] & len ? input : seq_a;
++                dest[i] = selected[indexes[i] & (len - 1)];
++            }
++        }
++        const unsigned lane_bytes = dot ? 4 : 1;
++        mergeMasked(machInst, laneMask(machInst, state),
++                    readVector(tc, state, reg), dest,
++                    len / lane_bytes, lane_bytes);
++        writeVector(tc, state, reg, dest);
++        return NoFault;
++    }
++};
++
++StaticInstPtr
++decodeManagement(const ExtMachInst &emi)
++{
++    if (!emi.vex.present || emi.opcode.type != ThreeByte0F38Opcode ||
++        emi.opcode.op != 0x49 || emi.vex.l || vIndex(emi) != 0)
++        return nullptr;
++
++    const unsigned reg = regIndex(emi);
++    const bool memory = emi.modRM.mod != 3;
++    const bool prefix66 = emi.legacy.op;
++    const bool prefixF2 = emi.legacy.repne;
++    if (!emi.rex.w && memory && reg == 0 && !emi.legacy.rep && !prefixF2) {
++        return prefix66 ? new AceInst("sttilecfg", emi, Operation::StoreConfig)
++                        : new AceInst("ldtilecfg", emi, Operation::LoadConfig);
++    }
++
++    if (memory || rmIndex(emi) != 0 || reg >= 8)
++        return nullptr;
++    if (prefixF2) {
++        if (!emi.rex.w)
++            return new AceInst("tilezero", emi, Operation::Zero);
++        if (reg == 0)
++            return new AceInst("bsrinit", emi, Operation::ScaleInit);
++    } else if (!emi.legacy.rep && !prefix66 && !emi.rex.w && reg == 0) {
++        return new AceInst("tilerelease", emi, Operation::Release);
++    }
++    return nullptr;
++}
++
++StaticInstPtr
++decodeRow(const ExtMachInst &emi)
++{
++    const unsigned map = evexP0(emi) & 7;
++    const unsigned opcode = emi.opcode.op;
++    const unsigned pp = evexP1(emi) & 3;
++    const bool imm = map == 3;
++    const bool write = emi.rex.w;
++    const unsigned reg = regIndex(emi);
++    const unsigned rm = rmIndex(emi);
++    const unsigned v = vIndex(emi);
++    if (emi.modRM.mod != 3 || (imm ? v != 0 : v >= 16))
++        return nullptr;
++    if (write ? reg >= 8 : rm >= 8)
++        return nullptr;
++
++    auto make = [&emi, imm](const char *name, Operation op) {
++        return new AceInst(name, emi, op, Top::Bf16, imm);
++    };
++
++    if (pp == 1 && opcode == (imm ? 0x07 : 0x4a)) {
++        return make("tilemovrow",
++                    write ? Operation::WriteRow : Operation::ReadRow);
++    }
++    if (write) {
++        if (pp == 1 && opcode == (imm ? 0x2f : 0x4b))
++            return make("tilemovcol", Operation::WriteColumn);
++        return nullptr;
++    }
++    if (pp == 2 && opcode == (imm ? 0x07 : 0x4a))
++        return make("tcvtrowd2ps", Operation::ConvertDword);
++    if (!imm && opcode != 0x6d)
++        return nullptr;
++    if (pp == 3 && (!imm || opcode == 0x07))
++        return make("tcvtrowps2bf16h", Operation::ConvertBf16High);
++    if (pp == 2 && (!imm || opcode == 0x77))
++        return make("tcvtrowps2bf16l", Operation::ConvertBf16Low);
++    if (pp == 0 && (!imm || opcode == 0x07))
++        return make("tcvtrowps2phh", Operation::ConvertFp16High);
++    if ((!imm && pp == 1) || (imm && pp == 3 && opcode == 0x77))
++        return make("tcvtrowps2phl", Operation::ConvertFp16Low);
++    return nullptr;
++}
++
++StaticInstPtr
++decodeOuter(const ExtMachInst &emi)
++{
++    if (emi.modRM.mod != 3 || emi.rex.w || regIndex(emi) >= 8)
++        return nullptr;
++    const unsigned map = evexP0(emi) & 7;
++    const unsigned opcode = emi.opcode.op;
++    const unsigned pp = evexP1(emi) & 3;
++
++    if (map == 2 && opcode == 0x5c && pp == 2)
++        return new AceInst("top2bf16ps", emi, Operation::Outer, Top::Bf16);
++    if (map == 2 && opcode == 0x5e) {
++        static constexpr const char *names[] = {
++            "top4buud", "top4busd", "top4bsud", "top4bssd",
++        };
++        static constexpr Top ops[] = {
++            Top::IntUU, Top::IntUS, Top::IntSU, Top::IntSS,
++        };
++        return new AceInst(names[pp], emi, Operation::Outer, ops[pp]);
++    }
++    if (map == 3 && opcode == 0x8d) {
++        static constexpr const char *names[] = {
++            "top4mxbf8ps", "top4mxhf8ps", "top4mxhbf8ps", "top4mxbhf8ps",
++        };
++        static constexpr Top ops[] = {
++            Top::MxBf8Bf8, Top::MxHf8Hf8, Top::MxHf8Bf8, Top::MxBf8Hf8,
++        };
++        return new AceInst(names[pp], emi, Operation::Outer, ops[pp]);
++    }
++    if (map == 3 && opcode == 0x8f && pp == 3)
++        return new AceInst("top4mxbssps", emi, Operation::Outer, Top::MxInt8);
++    return nullptr;
++}
++
++StaticInstPtr
++decodeScale(const ExtMachInst &emi)
++{
++    if (emi.opcode.op != 0x95 || regIndex(emi) != 0)
++        return nullptr;
++    const unsigned pp = evexP1(emi) & 3;
++    const bool write = emi.rex.w;
++    if (pp == 0 && write)
++        return new AceInst("bsrmovf", emi, Operation::ScaleFull);
++    if (vIndex(emi) != 0)
++        return nullptr;
++    if (pp == 2) {
++        return new AceInst("bsrmovl", emi,
++              write ? Operation::ScaleLoadLow : Operation::ScaleStoreLow);
++    }
++    if (pp == 3) {
++        return new AceInst("bsrmovh", emi,
++              write ? Operation::ScaleLoadHigh : Operation::ScaleStoreHigh);
++    }
++    return nullptr;
++}
++
++StaticInstPtr
++decodeVector(const ExtMachInst &emi)
++{
++    if (vIndex(emi) != 0)
++        return nullptr;
++    const unsigned opcode = emi.opcode.op;
++    const unsigned pp = prefix(emi);
++    const bool w = emi.rex.w;
++    const bool evex = emi.hasEvex();
++    const auto op = opcode & 1 ? Operation::VectorStore : Operation::VectorLoad;
++    const bool packed_fp = evex ? pp == unsigned(w) : pp <= 1;
++    if ((opcode == 0x10 || opcode == 0x11) && packed_fp)
++        return new AceInst(pp ? "vmovupd" : "vmovups", emi, op);
++    if ((opcode == 0x28 || opcode == 0x29) && packed_fp)
++        return new AceInst(pp ? "vmovapd" : "vmovaps", emi, op,
++                           Top::Bf16, false, true);
++    if (opcode != 0x6f && opcode != 0x7f)
++        return nullptr;
++    const auto direction =
++        opcode == 0x6f ? Operation::VectorLoad : Operation::VectorStore;
++    if (pp == 1) {
++        const char *name = evex ? (w ? "vmovdqa64" : "vmovdqa32") : "vmovdqa";
++        return new AceInst(name, emi, direction, Top::Bf16, false, true);
++    }
++    if (pp == 2) {
++        const char *name = evex ? (w ? "vmovdqu64" : "vmovdqu32") : "vmovdqu";
++        return new AceInst(name, emi, direction);
++    }
++    if (pp == 3 && evex)
++        return new AceInst(w ? "vmovdqu16" : "vmovdqu8", emi, direction);
++    return nullptr;
++}
++
++StaticInstPtr
++decodeVnni(const ExtMachInst &emi)
++{
++    if (emi.rex.w)
++        return nullptr;
++    const unsigned pp = prefix(emi);
++    const unsigned op = emi.opcode.op;
++    const char *mnemonic = nullptr;
++    if (op == 0x50 || op == 0x51) {
++        static constexpr const char *names[][2] = {
++            {"vpdpbuud", "vpdpbuuds"}, {"vpdpbusd", "vpdpbusds"},
++            {"vpdpbsud", "vpdpbsuds"}, {"vpdpbssd", "vpdpbssds"},
++        };
++        mnemonic = names[pp][op & 1];
++    } else if ((op == 0xd2 || op == 0xd3) && pp != 3) {
++        static constexpr const char *names[][2] = {
++            {"vpdpwuud", "vpdpwuuds"}, {"vpdpwusd", "vpdpwusds"},
++            {"vpdpwsud", "vpdpwsuds"},
++        };
++        mnemonic = names[pp][op & 1];
++    }
++    return mnemonic ? new AceInst(mnemonic, emi, Operation::VectorDot) :
++                      nullptr;
++}
++
++#include "arch/x86/insts/ace_convert.inc"
++
++StaticInstPtr
++decodeVectorAux(const ExtMachInst &emi)
++{
++    const unsigned p2 = evexP2(emi);
++    if ((p2 & 0x80) && !(p2 & 7))
++        return nullptr;
++    if (auto conversion = decodeConversion(emi))
++        return conversion;
++    if (((p2 >> 5) & 3) == 3)
++        return nullptr;
++    const unsigned map = evexP0(emi) & 7;
++    const unsigned op = emi.opcode.op;
++    const unsigned pp = prefix(emi);
++    const bool broadcast = p2 & 0x10;
++    const bool memory = emi.modRM.mod != 3;
++    if (map == 2 && (!broadcast || memory)) {
++        if (op == 0x52 && pp == 2 && !emi.rex.w)
++            return new AceInst("vdpbf16ps", emi, Operation::VectorBf16Dot);
++        if (auto dot = decodeVnni(emi))
++            return dot;
++    }
++    if (map == 1 && (!broadcast || memory)) {
++        if (op == 0xef && pp == 1) {
++            return new AceInst(emi.rex.w ? "vpxorq" : "vpxord",
++                               emi, Operation::VectorXor);
++        }
++        if (op == 0x57 && pp == unsigned(emi.rex.w)) {
++            return new AceInst(emi.rex.w ? "vxorpd" : "vxorps",
++                               emi, Operation::VectorXor);
++        }
++    }
++    if (broadcast)
++        return nullptr;
++    if (map == 1) {
++        const bool store = op == 0x11 || op == 0x29 || op == 0x7f;
++        if (memory && store && (p2 & 0x80))
++            return nullptr;
++        return decodeVector(emi);
++    }
++    if (emi.rex.w)
++        return nullptr;
++    if (map == 3 && pp == 0 && op == 0x3d && vIndex(emi) == 0)
++        return new AceInst("vunpackb", emi, Operation::VectorUnpack);
++    if (map == 2 && pp == 2 && op == 0x41 && vIndex(emi) == 0 &&
++        !(memory && (p2 & 0x80)))
++        return new AceInst("vpmovssdb", emi, Operation::VectorNarrow);
++    if (map == 2 && pp == 1 && op == 0x8d)
++        return new AceInst("vpermb", emi, Operation::VectorPermute);
++    if (map == 2 && pp == 1 && op == 0x75)
++        return new AceInst("vpermi2b", emi, Operation::VectorPermuteTwo);
++    return nullptr;
++}
++
++StaticInstPtr
++decodeMaskMove(const ExtMachInst &emi)
++{
++    const unsigned opcode = emi.opcode.op;
++    if (opcode < 0x90 || opcode > 0x93 || emi.vex.l || vIndex(emi) != 0)
++        return nullptr;
++    const bool memory = emi.modRM.mod != 3;
++    const unsigned reg = regIndex(emi);
++    const unsigned rm = rmIndex(emi);
++    if ((reg >= 8 && opcode != 0x93) ||
++        (rm >= 8 && !memory && opcode != 0x92) ||
++        (memory && opcode >= 0x92) || (!memory && opcode == 0x91))
++        return nullptr;
++    switch (maskMoveBytes(emi)) {
++      case 1: return new AceInst("kmovb", emi, Operation::MaskMove);
++      case 2: return new AceInst("kmovw", emi, Operation::MaskMove);
++      case 4: return new AceInst("kmovd", emi, Operation::MaskMove);
++      case 8: return new AceInst("kmovq", emi, Operation::MaskMove);
++      default: return nullptr;
++    }
++}
++
++} // anonymous namespace
++
++StaticInstPtr
++decodeAce(const ExtMachInst &emi)
++{
++    if (!emi.evex) {
++        if (emi.vex.present && emi.opcode.type == TwoByteOpcode) {
++            if (prefix(emi) == 0 && emi.opcode.op == 0x77 &&
++                vIndex(emi) == 0) {
++                return new AceInst(emi.vex.l ? "vzeroall" : "vzeroupper",
++                                   emi, Operation::VectorClear);
++            }
++            if (emi.opcode.op == 0x57 && prefix(emi) <= 1) {
++                return new AceInst(prefix(emi) ? "vxorpd" : "vxorps",
++                                   emi, Operation::VectorXor);
++            }
++            if (emi.opcode.op == 0xef && prefix(emi) == 1)
++                return new AceInst("vpxor", emi, Operation::VectorXor);
++            if (auto move = decodeVector(emi))
++                return move;
++            return decodeMaskMove(emi);
++        }
++        if (emi.vex.present && emi.opcode.type == ThreeByte0F38Opcode) {
++            if (auto dot = decodeVnni(emi))
++                return dot;
++        }
++        return decodeManagement(emi);
++    }
++    if (!(evexP1(emi) & 4))
++        return nullptr;
++    if (auto vec = decodeVectorAux(emi))
++        return vec;
++
++    // ACE Tile forms require 512 bits with no masking or broadcast.
++    if ((evexP2(emi) & 0xf7) != 0x40)
++        return nullptr;
++
++    const unsigned map = evexP0(emi) & 7;
++    switch (map) {
++      case 2:
++      case 3:
++        if (auto outer = decodeOuter(emi))
++            return outer;
++        return decodeRow(emi);
++      case 6:
++        return decodeScale(emi);
++      default:
++        return nullptr;
++    }
++}
++
++} // namespace gem5::X86ISA
+diff --git a/src/arch/x86/insts/ace.hh b/src/arch/x86/insts/ace.hh
+new file mode 100644
+index 0000000000..ef82a65deb
+--- /dev/null
++++ b/src/arch/x86/insts/ace.hh
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#ifndef __ARCH_X86_INSTS_ACE_HH__
++#define __ARCH_X86_INSTS_ACE_HH__
++
++#include <array>
++#include <cstdint>
++
++#include "arch/x86/ace_top.hh"
++#include "arch/x86/insts/static_inst.hh"
++
++namespace gem5::X86ISA
++{
++
++namespace ace
++{
++
++inline constexpr unsigned VectorBytes = ZmmBytes;
++using Vector = std::array<uint8_t, VectorBytes>;
++
++struct State
++{
++    unsigned palette = 0;
++    std::array<uint8_t, 8 * TileBytes> tiles{};
++    std::array<uint8_t, 32 * VectorBytes> vectors{};
++    std::array<uint8_t, BsrBytes> scales{};
++    std::array<uint64_t, 8> masks{};
++    uint64_t xfd = 0;
++    uint64_t xfdErr = 0;
++
++    State() { scales.fill(0x7f); }
++
++    uint8_t *tile(unsigned reg) { return tiles.data() + reg * TileBytes; }
++    uint8_t *vector(unsigned reg) { return vectors.data() + reg * VectorBytes; }
++
++    void configure(unsigned paletteId)
++    {
++        palette = paletteId;
++        tiles.fill(0);
++        scales.fill(0x7f);
++    }
++};
++
++} // namespace ace
++
++StaticInstPtr decodeAce(const ExtMachInst &emi);
++
++} // namespace gem5::X86ISA
++
++#endif // __ARCH_X86_INSTS_ACE_HH__
+diff --git a/src/arch/x86/insts/ace_convert.inc b/src/arch/x86/insts/ace_convert.inc
+new file mode 100644
+index 0000000000..e82e07d1e0
+--- /dev/null
++++ b/src/arch/x86/insts/ace_convert.inc
+@@ -0,0 +1,343 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// Included by ace.cc inside its anonymous namespace, after the operand helpers.
++
++enum class ConvertOp
++{
++    PhToFp8, TwoPhToFp8, PsToFp8, TwoPsToPh,
++    Fp8ToPs, Hf8ToPh, Fp8ToFp4, Fp4ToHf8, Fp8ToFp6, Fp6ToHf8,
++};
++
++struct ConvertSpec
++{
++    ConvertOp op;
++    ace::Fp8Format fp8;
++    ace::Fp8Rounding rounding;
++    ace::SmallFloat small;
++    bool saturating;
++};
++
++uint64_t
++conversionMask(unsigned units)
++{
++    return units == 64 ? UINT64_MAX : (uint64_t(1) << units) - 1;
++}
++
++Fault
++readConversionSource(ExecContext *xc, ThreadContext *tc, State &state,
++                     const ExtMachInst &emi, Vector &src, unsigned units,
++                     unsigned unitBytes, uint64_t enabled)
++{
++    if (emi.modRM.mod == 3) {
++        src = readVector(tc, state, rmIndex(emi));
++        return NoFault;
++    }
++
++    enabled &= conversionMask(units);
++    if (enabled == 0)
++        return NoFault;
++    const bool broadcast = evexP2(emi) & 0x10;
++    if (broadcast) {
++        const auto fault = readMemory(xc, emi, src, unitBytes, false, unitBytes);
++        if (fault == NoFault) {
++            for (unsigned i = 1; i < units; ++i)
++                std::copy_n(src.begin(), unitBytes, src.begin() + unitBytes * i);
++        }
++        return fault;
++    }
++
++    const unsigned bytes = units * unitBytes;
++    if (enabled == conversionMask(units))
++        return readMemory(xc, emi, src, bytes, false, bytes);
++
++    // For instructions with fault suppression, read just the active elements.
++    const auto mem = memoryOperand(xc, emi, bytes);
++    const std::vector<bool> byteEnable(unitBytes, true);
++    for (unsigned i = 0; i < units; ++i) {
++        if (!(enabled & (uint64_t(1) << i)))
++            continue;
++        const auto fault = xc->readMem(mem.address + i * unitBytes,
++            src.data() + i * unitBytes, unitBytes, mem.flags, byteEnable);
++        if (fault != NoFault)
++            return fault;
++    }
++    return NoFault;
++}
++
++unsigned
++extractSmall(const Vector &src, unsigned lane, unsigned bits)
++{
++    const unsigned bit = lane * bits;
++    const unsigned offset = bit / 8;
++    const unsigned shift = bit % 8;
++    unsigned word = src[offset];
++    if (shift + bits > 8)
++        word |= unsigned(src[offset + 1]) << 8;
++    return (word >> shift) & ((1u << bits) - 1);
++}
++
++void
++insertSmall(Vector &out, unsigned lane, unsigned bits, unsigned value)
++{
++    const unsigned bit = lane * bits;
++    const unsigned offset = bit / 8;
++    const unsigned shift = bit % 8;
++    out[offset] |= value << shift;
++    if (shift + bits > 8)
++        out[offset + 1] |= value >> (8 - shift);
++}
++
++class AceConvertInst final : public X86StaticInst
++{
++  private:
++    const ConvertSpec spec;
++
++  public:
++    AceConvertInst(const char *mnemonic, ExtMachInst emi, ConvertSpec type)
++        : X86StaticInst(mnemonic, emi, IntAluOp), spec(type)
++    {
++        flags[IsNonSpeculative] = true;
++        const bool memory = emi.modRM.mod != 3;
++        flags[IsLoad] = memory && spec.op != ConvertOp::Fp8ToFp4;
++        flags[IsStore] = memory && spec.op == ConvertOp::Fp8ToFp4;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        ThreadContext *tc = xc->tcBase();
++        if (FullSystem || !tc->getSystemPtr()->isAtomicMode() ||
++            machInst.mode.submode != SixtyFourBitMode) {
++            return std::make_shared<InvalidOpcode>();
++        }
++
++        auto &state = static_cast<ISA *>(tc->getIsaPtr())->aceState();
++        if (auto fault = checkAceState(tc, state, ace::XStateAvx512Mask,
++                                       true, false)) {
++            return fault;
++        }
++        const auto p2 = evexP2(machInst);
++        const bool roundPair = spec.op == ConvertOp::TwoPsToPh;
++        const bool embedded = roundPair && machInst.modRM.mod == 3 &&
++            (p2 & 0x10);
++        // EVEX.b on the register form repurposes L'L for control and fixes VL.
++        const unsigned length = embedded ? 64 : vectorLength(machInst);
++        if (spec.op == ConvertOp::Fp8ToFp4 || spec.op == ConvertOp::Fp8ToFp6)
++            return narrowSmall(xc, tc, state, length);
++
++        const uint64_t mask = laneMask(machInst, state);
++        unsigned units = length;
++        unsigned unitBytes = 1;
++        switch (spec.op) {
++          case ConvertOp::PhToFp8:
++          case ConvertOp::TwoPhToFp8:
++            units = length / 2;
++            unitBytes = 2;
++            break;
++          case ConvertOp::PsToFp8:
++          case ConvertOp::TwoPsToPh:
++            units = length / 4;
++            unitBytes = 4;
++            break;
++          case ConvertOp::Fp8ToPs: units = length / 4; break;
++          case ConvertOp::Hf8ToPh:
++          case ConvertOp::Fp4ToHf8:
++            units = length / 2;
++            break;
++          default: break;
++        }
++
++        const auto mxcsr = roundPair ? tc->readMiscRegNoEffect(misc_reg::Mxcsr) : 0;
++        const auto rounding = static_cast<ace::Fp16Rounding>(
++            (embedded ? p2 >> 5 : mxcsr >> 13) & 3);
++        uint8_t fp16Status = 0;
++
++        // §8.3.1 and the E4NF conversions require the full memory operand
++        // even when all destination lanes are masked off.
++        const bool noFaultSuppression = roundPair ||
++            spec.op == ConvertOp::PhToFp8 || spec.op == ConvertOp::TwoPhToFp8 ||
++            spec.op == ConvertOp::Fp4ToHf8;
++        const uint64_t srcMask = noFaultSuppression ? UINT64_MAX : mask;
++        Vector input{};
++        if (auto fault = readConversionSource(xc, tc, state, machInst, input,
++                                              units, unitBytes, srcMask)) {
++            return fault;
++        }
++        Vector other{};
++        const bool pair = spec.op == ConvertOp::TwoPhToFp8 ||
++            spec.op == ConvertOp::TwoPsToPh;
++        if (pair || spec.rounding == ace::Fp8Rounding::Bias)
++            other = readVector(tc, state, vIndex(machInst));
++
++        Vector output{};
++        const unsigned lanes = pair || spec.op == ConvertOp::Fp4ToHf8 ?
++            units * 2 : units;
++        unsigned outLaneBytes = 1;
++        switch (spec.op) {
++          case ConvertOp::TwoPsToPh:
++          case ConvertOp::Hf8ToPh: outLaneBytes = 2; break;
++          case ConvertOp::Fp8ToPs: outLaneBytes = 4; break;
++          default: break;
++        }
++        for (unsigned i = 0; i < lanes; ++i) {
++            if (!(mask & (uint64_t(1) << i)))
++                continue;
++            const auto &source = pair && i >= units ? other : input;
++            const unsigned lane = pair && i >= units ? i - units : i;
++            auto *dest = output.data() + i * outLaneBytes;
++            switch (spec.op) {
++              case ConvertOp::PhToFp8:
++              case ConvertOp::TwoPhToFp8:
++                dest[0] = ace::fp16ToFp8(loadLittle<uint16_t>(source.data() + 2 * lane),
++                    spec.fp8, spec.saturating, spec.rounding, other[2 * lane]);
++                break;
++              case ConvertOp::PsToFp8:
++                dest[0] = ace::fp32ToFp8(loadLittle<uint32_t>(source.data() + 4 * lane),
++                    spec.fp8, spec.saturating, spec.rounding,
++                    loadLittle<uint32_t>(other.data() + 4 * lane));
++                break;
++              case ConvertOp::TwoPsToPh: {
++                const auto bits = loadLittle<uint32_t>(source.data() + 4 * lane);
++                const auto converted = ace::fp32ToFp16(bits, rounding, mxcsr & 0x40);
++                fp16Status |= converted.mxcsrStatus;
++                storeLittle(dest, converted.bits);
++                break;
++              }
++              case ConvertOp::Hf8ToPh:
++                storeLittle(dest, ace::fp8ToFp16(source[lane], spec.fp8));
++                break;
++              case ConvertOp::Fp8ToPs:
++                storeLittle(dest, ace::fp8ToFp32(source[lane], spec.fp8));
++                break;
++              case ConvertOp::Fp4ToHf8:
++              case ConvertOp::Fp6ToHf8: {
++                const unsigned bits = spec.op == ConvertOp::Fp4ToHf8 ? 4 : 6;
++                dest[0] = ace::smallToFp8(extractSmall(source, lane, bits), spec.small);
++                break;
++              }
++              default: panic("Invalid ACE conversion operation");
++            }
++        }
++
++        const unsigned destReg = regIndex(machInst);
++        mergeMasked(machInst, mask, readVector(tc, state, destReg),
++                    output, lanes, outLaneBytes);
++        writeVector(tc, state, destReg, output);
++        if (fp16Status && !embedded)
++            tc->setMiscRegNoEffect(misc_reg::Mxcsr, mxcsr | fp16Status);
++        return NoFault;
++    }
++
++  private:
++    Fault narrowSmall(ExecContext *xc, ThreadContext *tc, State &state,
++                      unsigned length) const
++    {
++        const bool fp4 = spec.op == ConvertOp::Fp8ToFp4;
++        // Both narrowing opcodes encode the wide source in ModRM.reg and
++        // the packed destination in ModRM.r/m, as verified with Intel XED.
++        const auto source = readVector(tc, state, regIndex(machInst));
++        Vector output{};
++        for (unsigned i = 0; i < length; ++i) {
++            const auto small = ace::fp8ToSmall(source[i], spec.fp8, spec.small);
++            insertSmall(output, i, fp4 ? 4 : 6, small);
++        }
++        if (fp4 && machInst.modRM.mod != 3) {
++            return writeMemory(xc, machInst, output, length / 2, false,
++                               length / 2);
++        }
++        writeVector(tc, state, rmIndex(machInst), output);
++        return NoFault;
++    }
++};
++
++StaticInstPtr
++decodeConversion(const ExtMachInst &emi)
++{
++    using ace::Fp8Format;
++    using ace::Fp8Rounding;
++    using ace::SmallFloat;
++    const unsigned map = evexP0(emi) & 7;
++    const unsigned opcode = emi.opcode.op;
++    const unsigned pp = prefix(emi);
++    const unsigned v = vIndex(emi);
++    const bool w = emi.rex.w;
++    const bool memory = emi.modRM.mod != 3;
++    const unsigned p2 = evexP2(emi);
++    const bool broadcast = p2 & 0x10;
++    const bool masked = (p2 & 7) != 0;
++    const bool reservedWidth = ((p2 >> 5) & 3) == 3;
++
++    auto make = [&emi](const char *name, ConvertOp op,
++                       Fp8Format f = Fp8Format::Hf8,
++                       Fp8Rounding r = Fp8Rounding::NearestEven,
++                       bool sat = false, SmallFloat s = SmallFloat::E2M1) {
++        return new AceConvertInst(name, emi, {op, f, r, s, sat});
++    };
++    if (!w && map == 2 && pp == 1 && opcode == 0x67 &&
++        (!reservedWidth || (broadcast && !memory)))
++        return make("vcvt2ps2phx", ConvertOp::TwoPsToPh);
++    if (reservedWidth || (broadcast && !memory))
++        return nullptr;
++
++    const bool ph = (opcode == 0x74 && (map == 2 || map == 5)) ||
++        (map == 5 && (opcode == 0x18 || opcode == 0x1b));
++    if (!w && ph && pp != 1) {
++        static constexpr const char *names[3][4] = {
++            {"vcvtbiasph2bf8", "vcvtbiasph2bf8s", "vcvtbiasph2hf8", "vcvtbiasph2hf8s"},
++            {"vcvtph2bf8", "vcvtph2bf8s", "vcvtph2hf8", "vcvtph2hf8s"},
++            {"vcvt2ph2bf8", "vcvt2ph2bf8s", "vcvt2ph2hf8", "vcvt2ph2hf8s"},
++        };
++        if (pp == 2 && v != 0)
++            return nullptr;
++        const bool bf8 = opcode == 0x74;
++        const bool sat = bf8 ? map == 5 : opcode == 0x1b;
++        const unsigned flavor = (bf8 ? 0 : 2) + sat;
++        return make(names[pp == 0 ? 0 : pp - 1][flavor],
++            pp == 3 ? ConvertOp::TwoPhToFp8 : ConvertOp::PhToFp8,
++            bf8 ? Fp8Format::Bf8 : Fp8Format::Hf8,
++            pp == 0 ? Fp8Rounding::Bias : Fp8Rounding::NearestEven, sat);
++    }
++
++    if (map != 5)
++        return nullptr;
++    if (!w && opcode >= 0x38 && opcode <= 0x3b && pp <= 2) {
++        static constexpr const char *names[3][4] = {
++            {"vcvtbiasps2hf8", "vcvtbiasps2bf8", "vcvtbiasps2hf8s", "vcvtbiasps2bf8s"},
++            {"vcvtrops2hf8", nullptr, "vcvtrops2hf8s", nullptr},
++            {"vcvtps2hf8", "vcvtps2bf8", "vcvtps2hf8s", "vcvtps2bf8s"},
++        };
++        const auto name = names[pp][opcode - 0x38];
++        if (!name || (pp != 0 && v != 0))
++            return nullptr;
++        static constexpr ace::Fp8Rounding rounding[] = {
++            Fp8Rounding::Bias, Fp8Rounding::Odd, Fp8Rounding::NearestEven,
++        };
++        return make(name, ConvertOp::PsToFp8,
++            opcode & 1 ? Fp8Format::Bf8 : Fp8Format::Hf8,
++            rounding[pp], opcode >= 0x3a);
++    }
++
++    if (broadcast || v != 0)
++        return nullptr;
++    if (!w && pp == 3 && opcode == 0x1e)
++        return make("vcvthf82ph", ConvertOp::Hf8ToPh);
++    if (pp == 0 && opcode == 0x36)
++        return make(w ? "vcvtbf82ps" : "vcvthf82ps", ConvertOp::Fp8ToPs,
++                    w ? Fp8Format::Bf8 : Fp8Format::Hf8);
++    if (pp == 2 && opcode == 0x3d && !masked)
++        return make(w ? "vcvtbf82bf4s" : "vcvthf82bf4s", ConvertOp::Fp8ToFp4,
++                    w ? Fp8Format::Bf8 : Fp8Format::Hf8);
++    if (pp == 0 && opcode == 0x37 && !w)
++        return make("vcvtbf42hf8", ConvertOp::Fp4ToHf8);
++    if (pp == 2 && !memory && !masked) {
++        if (w && opcode == 0x3e)
++            return make("vcvtbf82bf6s", ConvertOp::Fp8ToFp6, Fp8Format::Bf8,
++                        Fp8Rounding::NearestEven, true, SmallFloat::E3M2);
++        if (!w && opcode == 0x3c)
++            return make("vcvthf82hf6s", ConvertOp::Fp8ToFp6, Fp8Format::Hf8,
++                        Fp8Rounding::NearestEven, true, SmallFloat::E2M3);
++    }
++    if (pp == 1 && opcode == 0x37 && !memory)
++        return make(w ? "vcvtbf62hf8" : "vcvthf62hf8", ConvertOp::Fp6ToHf8,
++                    Fp8Format::Hf8, Fp8Rounding::NearestEven, false,
++                    w ? SmallFloat::E3M2 : SmallFloat::E2M3);
++    return nullptr;
++}
+diff --git a/src/arch/x86/insts/ace_o3.hh b/src/arch/x86/insts/ace_o3.hh
+new file mode 100644
+index 0000000000..5a47e4a670
+--- /dev/null
++++ b/src/arch/x86/insts/ace_o3.hh
+@@ -0,0 +1,200 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#ifndef __ARCH_X86_INSTS_ACE_O3_HH__
++#define __ARCH_X86_INSTS_ACE_O3_HH__
++
++#include <algorithm>
++#include <array>
++#include <cassert>
++#include <cstdint>
++#include <memory>
++
++#include "arch/x86/ace_top.hh"
++#include "arch/x86/ace_xstate.hh"
++#include "arch/x86/faults.hh"
++#include "arch/x86/insts/static_inst.hh"
++#include "arch/x86/regs/ace.hh"
++#include "arch/x86/regs/float.hh"
++#include "arch/x86/regs/misc.hh"
++#include "cpu/exec_context.hh"
++
++namespace gem5::X86ISA
++{
++
++namespace ace_o3
++{
++
++using Vector = std::array<uint8_t, ace::ZmmBytes>;
++using Tile = std::array<uint8_t, ace::TileBytes>;
++
++inline unsigned evexP0(const ExtMachInst &emi) { return emi.evex & 0xff; }
++inline unsigned evexP1(const ExtMachInst &emi) { return (emi.evex >> 8) & 0xff; }
++inline unsigned evexP2(const ExtMachInst &emi) { return (emi.evex >> 16) & 0xff; }
++
++inline unsigned
++regIndex(const ExtMachInst &emi)
++{
++    return emi.modRM.reg + 8 * emi.rex.r +
++           (emi.hasEvex() && !(evexP0(emi) & 0x10) ? 16 : 0);
++}
++
++inline unsigned
++rmIndex(const ExtMachInst &emi)
++{
++    return emi.modRM.rm + 8 * emi.rex.b +
++           (emi.hasEvex() && emi.rex.x ? 16 : 0);
++}
++
++inline unsigned
++vIndex(const ExtMachInst &emi)
++{
++    return emi.vex.v + (emi.hasEvex() && !(evexP2(emi) & 8) ? 16 : 0);
++}
++
++inline unsigned
++prefix(const ExtMachInst &emi)
++{
++    if (emi.hasEvex())
++        return evexP1(emi) & 3;
++    return emi.legacy.op ? 1 : emi.legacy.rep ? 2 : emi.legacy.repne ? 3 : 0;
++}
++
++inline unsigned
++vectorLength(const ExtMachInst &emi)
++{
++    const unsigned length = emi.hasEvex() ?
++        (evexP2(emi) >> 5) & 3 : unsigned(emi.vex.l);
++    return 16u << std::min(length, 2u);
++}
++
++struct ZmmOperand
++{
++    unsigned vec = 0;
++    int low = -1;
++    int high = -1;
++};
++
++class AceO3Inst : public X86StaticInst
++{
++  private:
++    static constexpr unsigned MaxOperands = 48;
++    RegId sources[MaxOperands];
++    RegId destinations[MaxOperands];
++
++    static RegVal
++    fetchLittle(const uint8_t *bytes)
++    {
++        RegVal value = 0;
++        for (unsigned i = 0; i < sizeof(value); ++i)
++            value |= RegVal(bytes[i]) << (8 * i);
++        return value;
++    }
++
++    static void
++    putLittle(uint8_t *bytes, RegVal value)
++    {
++        for (unsigned i = 0; i < sizeof(value); ++i)
++            bytes[i] = value >> (8 * i);
++    }
++
++  protected:
++    AceO3Inst(const char *name, const ExtMachInst &emi, OpClass op)
++        : X86StaticInst(name, emi, op)
++    {
++        setRegIdxArrays(
++            reinterpret_cast<RegIdArrayPtr>(&AceO3Inst::sources),
++            reinterpret_cast<RegIdArrayPtr>(&AceO3Inst::destinations));
++    }
++
++    unsigned addSrc(RegId reg)
++    {
++        assert(_numSrcRegs < MaxOperands);
++        const unsigned slot = _numSrcRegs++;
++        setSrcRegIdx(slot, reg);
++        return slot;
++    }
++
++    unsigned addDest(RegId reg)
++    {
++        assert(_numDestRegs < MaxOperands);
++        const unsigned slot = _numDestRegs++;
++        setDestRegIdx(slot, reg);
++        ++_numTypedDestRegs[reg.classValue()];
++        return slot;
++    }
++
++    ZmmOperand addZmmSrc(unsigned reg)
++    {
++        ZmmOperand operand{addSrc(aceVecRegClass[reg])};
++        if (reg < 16) {
++            operand.low = addSrc(float_reg::xmmLow(reg));
++            operand.high = addSrc(float_reg::xmmHigh(reg));
++        }
++        return operand;
++    }
++
++    ZmmOperand addZmmDest(unsigned reg)
++    {
++        ZmmOperand operand{addDest(aceVecRegClass[reg])};
++        if (reg < 16) {
++            operand.low = addDest(float_reg::xmmLow(reg));
++            operand.high = addDest(float_reg::xmmHigh(reg));
++        }
++        return operand;
++    }
++
++    Vector readZmm(ExecContext *xc, ZmmOperand operand) const
++    {
++        Vector value;
++        xc->getRegOperand(this, operand.vec, value.data());
++        if (operand.low >= 0) {
++            putLittle(value.data(), xc->getRegOperand(this, operand.low));
++            putLittle(value.data() + 8,
++                      xc->getRegOperand(this, operand.high));
++        }
++        return value;
++    }
++
++    void writeZmm(ExecContext *xc, ZmmOperand operand,
++                  const Vector &value) const
++    {
++        xc->setRegOperand(this, operand.vec, value.data());
++        if (operand.low >= 0) {
++            xc->setRegOperand(this, operand.low, fetchLittle(value.data()));
++            xc->setRegOperand(this, operand.high,
++                              fetchLittle(value.data() + 8));
++        }
++    }
++
++    RegVal readCfg(ExecContext *xc, unsigned slot) const
++    {
++        RegVal value = 0;
++        xc->getRegOperand(this, slot, &value);
++        return value;
++    }
++
++    void writeCfg(ExecContext *xc, unsigned slot, RegVal value) const
++    {
++        xc->setRegOperand(this, slot, &value);
++    }
++
++    Fault checkState(ExecContext *xc, uint64_t components, bool ts = true) const
++    {
++        const CR4 cr4 = xc->readMiscReg(misc_reg::Cr4);
++        const auto xcr0 = xc->readMiscReg(misc_reg::Xcr0);
++        if (!cr4.osxsave || (xcr0 & components) != components)
++            return std::make_shared<InvalidOpcode>();
++        const CR0 cr0 = xc->readMiscReg(misc_reg::Cr0);
++        if (ts && cr0.ts)
++            return std::make_shared<DeviceNotAvailable>();
++        return NoFault;
++    }
++};
++
++} // namespace ace_o3
++
++StaticInstPtr decodeAceO3Memory(const ExtMachInst &emi);
++
++} // namespace gem5::X86ISA
++
++#endif // __ARCH_X86_INSTS_ACE_O3_HH__
+diff --git a/src/arch/x86/insts/ace_o3_compute.cc b/src/arch/x86/insts/ace_o3_compute.cc
+new file mode 100644
+index 0000000000..3d451e5364
+--- /dev/null
++++ b/src/arch/x86/insts/ace_o3_compute.cc
+@@ -0,0 +1,412 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "arch/x86/insts/ace_o3_compute.hh"
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++
++#include "arch/x86/ace_top.hh"
++#include "arch/x86/ace_xstate.hh"
++#include "arch/x86/faults.hh"
++#include "arch/x86/insts/ace_o3.hh"
++#include "arch/x86/regs/int.hh"
++#include "cpu/exec_context.hh"
++
++namespace gem5::X86ISA
++{
++namespace
++{
++
++using namespace ace_o3;
++
++constexpr uint64_t AvxMask = (1u << 1) | (1u << 2);
++constexpr uint64_t AceVectorMask = ace::XStateAceMask | ace::XStateAvx512Mask;
++
++class AceTopInst final : public AceO3Inst
++{
++  private:
++    const ace::Top operation;
++    const bool scaled;
++    const unsigned cfg;
++    const unsigned inputTile;
++    const ZmmOperand a;
++    const ZmmOperand b;
++    const unsigned scaleLow;
++    const unsigned scaleHigh;
++    const unsigned outputTile;
++
++  public:
++    AceTopInst(const char *mnemonic, const ExtMachInst &emi, ace::Top op,
++               bool hasScale = false)
++        : AceO3Inst(mnemonic, emi, MatrixOPOp), operation(op), scaled(hasScale),
++          cfg(addSrc(acePredRegClass[ace_reg::TileCfg])),
++          inputTile(addSrc(aceTileRegClass[regIndex(emi)])),
++          a(addZmmSrc(rmIndex(emi))), b(addZmmSrc(vIndex(emi))),
++          scaleLow(scaled ? addSrc(aceVecRegClass[ace_reg::BsrLow]) : 0),
++          scaleHigh(scaled ? addSrc(aceVecRegClass[ace_reg::BsrHigh]) : 0),
++          outputTile(addDest(aceTileRegClass[regIndex(emi)]))
++    {
++        flags[IsMatrix] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, AceVectorMask))
++            return fault;
++        if (readCfg(xc, cfg) != 2)
++            return std::make_shared<InvalidOpcode>();
++
++        Tile accumulator;
++        xc->getRegOperand(this, inputTile, accumulator.data());
++        const auto aBytes = readZmm(xc, a);
++        const auto bBytes = readZmm(xc, b);
++        std::array<uint8_t, ace::BsrBytes> bsr;
++        if (scaled) {
++            xc->getRegOperand(this, scaleLow, bsr.data());
++            xc->getRegOperand(this, scaleHigh, bsr.data() + ace::ZmmBytes);
++        }
++        if (!ace::executeTop(operation, accumulator.data(), aBytes.data(),
++                             bBytes.data(), scaled ? bsr.data() : nullptr,
++                             machInst.immediate)) {
++            return std::make_shared<InvalidOpcode>();
++        }
++        xc->setRegOperand(this, outputTile, accumulator.data());
++        return NoFault;
++    }
++};
++
++class AceRowInst final : public AceO3Inst
++{
++  private:
++    const bool toTile;
++    const bool immediateRow;
++    const unsigned cfg;
++    const unsigned rowReg;
++    const unsigned inputTile;
++    const unsigned outputTile;
++    const ZmmOperand vector;
++
++  public:
++    AceRowInst(const ExtMachInst &emi, bool write, bool immediate)
++        : AceO3Inst("tilemovrow", emi, MatrixMovOp), toTile(write),
++          immediateRow(immediate),
++          cfg(addSrc(acePredRegClass[ace_reg::TileCfg])),
++          rowReg(immediate ? 0 : addSrc(intRegClass[vIndex(emi)])),
++          inputTile(addSrc(aceTileRegClass[write ? regIndex(emi) :
++                                                    rmIndex(emi)])),
++          outputTile(write ? addDest(aceTileRegClass[regIndex(emi)]) : 0),
++          vector(write ? addZmmSrc(rmIndex(emi)) : addZmmDest(regIndex(emi)))
++    {
++        flags[IsMatrix] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, AceVectorMask))
++            return fault;
++        if (readCfg(xc, cfg) != 2)
++            return std::make_shared<InvalidOpcode>();
++
++        Tile tile;
++        xc->getRegOperand(this, inputTile, tile.data());
++        const unsigned row = (immediateRow ? machInst.immediate :
++                              xc->getRegOperand(this, rowReg)) & 15;
++        auto *bytes = tile.data() + row * ace::TileRowBytes;
++        if (toTile) {
++            const auto value = readZmm(xc, vector);
++            std::copy(value.begin(), value.end(), bytes);
++            xc->setRegOperand(this, outputTile, tile.data());
++        } else {
++            Vector value;
++            std::copy_n(bytes, value.size(), value.begin());
++            writeZmm(xc, vector, value);
++        }
++        return NoFault;
++    }
++};
++
++class AceTileControl final : public AceO3Inst
++{
++  private:
++    const bool release;
++    const unsigned cfg;
++    const unsigned scaleLow;
++    const unsigned scaleHigh;
++    std::array<unsigned, 8> outputTiles;
++    const unsigned tileCount;
++
++  public:
++    AceTileControl(const ExtMachInst &emi, bool reset)
++        : AceO3Inst(reset ? "tilerelease" : "tilezero", emi, MatrixMovOp),
++          release(reset),
++          cfg(release ? addDest(acePredRegClass[ace_reg::TileCfg]) :
++                        addSrc(acePredRegClass[ace_reg::TileCfg])),
++          scaleLow(release ? addDest(aceVecRegClass[ace_reg::BsrLow]) : 0),
++          scaleHigh(release ? addDest(aceVecRegClass[ace_reg::BsrHigh]) : 0),
++          tileCount(release ? outputTiles.size() : 1)
++    {
++        flags[IsMatrix] = true;
++        for (unsigned i = 0; i < tileCount; ++i)
++            outputTiles[i] = addDest(aceTileRegClass[release ? i :
++                                                      regIndex(emi)]);
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateTileMask, false))
++            return fault;
++        if (!release && readCfg(xc, cfg) != 2)
++            return std::make_shared<InvalidOpcode>();
++
++        const Tile zero{};
++        for (unsigned i = 0; i < tileCount; ++i)
++            xc->setRegOperand(this, outputTiles[i], zero.data());
++        if (release) {
++            Vector scales;
++            scales.fill(0x7f);
++            xc->setRegOperand(this, scaleLow, scales.data());
++            xc->setRegOperand(this, scaleHigh, scales.data());
++            writeCfg(xc, cfg, 0);
++        }
++        return NoFault;
++    }
++};
++
++class AceVectorXor final : public AceO3Inst
++{
++  private:
++    const bool zero;
++    const unsigned length;
++    const ZmmOperand inputA;
++    const ZmmOperand inputB;
++    const ZmmOperand output;
++
++  public:
++    AceVectorXor(const ExtMachInst &emi)
++        : AceO3Inst(prefix(emi) ? "vxorpd" : "vxorps", emi, SimdAluOp),
++          zero(vIndex(emi) == rmIndex(emi)), length(vectorLength(emi)),
++          inputA(zero ? ZmmOperand{} : addZmmSrc(vIndex(emi))),
++          inputB(zero ? ZmmOperand{} : addZmmSrc(rmIndex(emi))),
++          output(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, AvxMask))
++            return fault;
++
++        Vector result{};
++        if (!zero) {
++            const auto a = readZmm(xc, inputA);
++            const auto b = readZmm(xc, inputB);
++            for (unsigned i = 0; i < length; ++i)
++                result[i] = a[i] ^ b[i];
++        }
++        writeZmm(xc, output, result);
++        return NoFault;
++    }
++};
++
++class AceInsertI32x4 final : public AceO3Inst
++{
++  private:
++    const bool legacyXmm;
++    const ZmmOperand input;
++    const unsigned insertLow;
++    const unsigned insertHigh;
++    const ZmmOperand output;
++
++  public:
++    AceInsertI32x4(const ExtMachInst &emi)
++        : AceO3Inst("vinserti32x4", emi, SimdAluOp),
++          legacyXmm(ace_reg::hasLegacyXmm(rmIndex(emi))),
++          input(addZmmSrc(vIndex(emi))),
++          insertLow(addSrc(legacyXmm ? float_reg::xmmLow(rmIndex(emi)) :
++                                     aceVecRegClass[rmIndex(emi)])),
++          insertHigh(legacyXmm ? addSrc(float_reg::xmmHigh(rmIndex(emi))) : 0),
++          output(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++
++        constexpr unsigned LaneBytes = 16;
++        auto result = readZmm(xc, input);
++        auto *lane = result.data() + LaneBytes * (machInst.immediate & 3);
++        if (legacyXmm) {
++            const auto low = xc->getRegOperand(this, insertLow);
++            const auto high = xc->getRegOperand(this, insertHigh);
++            for (unsigned byte = 0; byte < sizeof(RegVal); ++byte) {
++                lane[byte] = low >> (byte * 8);
++                lane[byte + sizeof(RegVal)] = high >> (byte * 8);
++            }
++        } else {
++            Vector xmm;
++            xc->getRegOperand(this, insertLow, xmm.data());
++            std::copy_n(xmm.data(), LaneBytes, lane);
++        }
++        writeZmm(xc, output, result);
++        return NoFault;
++    }
++};
++
++class AceExtractI32x4 final : public AceO3Inst
++{
++  private:
++    const ZmmOperand source;
++    const ZmmOperand destination;
++
++  public:
++    AceExtractI32x4(const ExtMachInst &emi)
++        : AceO3Inst("vextracti32x4", emi, SimdAluOp),
++          source(addZmmSrc(regIndex(emi))),
++          destination(addZmmDest(rmIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++
++        constexpr unsigned LaneBytes = 16;
++        const auto value = readZmm(xc, source);
++        const auto first = value.data() + LaneBytes * (machInst.immediate & 3);
++        Vector result{};
++        std::copy_n(first, LaneBytes, result.data());
++        writeZmm(xc, destination, result);
++        return NoFault;
++    }
++};
++
++class AceZeroUpper final : public AceO3Inst
++{
++  private:
++    std::array<unsigned, 16> upperRegs;
++
++  public:
++    AceZeroUpper(const ExtMachInst &emi)
++        : AceO3Inst("vzeroupper", emi, SimdAluOp)
++    {
++        flags[IsVector] = true;
++        // The legacy XMM halves retain their values and rename mappings.
++        for (unsigned i = 0; i < upperRegs.size(); ++i)
++            upperRegs[i] = addDest(aceVecRegClass[i]);
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, AvxMask))
++            return fault;
++        const Vector zero{};
++        for (const auto dst : upperRegs)
++            xc->setRegOperand(this, dst, zero.data());
++        return NoFault;
++    }
++};
++
++StaticInstPtr
++decodeVexCompute(const ExtMachInst &emi)
++{
++    if (!emi.vex.present)
++        return nullptr;
++    const unsigned op = emi.opcode.op;
++    const unsigned pp = prefix(emi);
++    if (emi.opcode.type == TwoByteOpcode) {
++        if (op == 0x57 && pp <= 1 && emi.modRM.mod == 3)
++            return new AceVectorXor(emi);
++        if (op == 0x77 && pp == 0 && !emi.vex.l && vIndex(emi) == 0)
++            return new AceZeroUpper(emi);
++        return nullptr;
++    }
++    if (emi.opcode.type != ThreeByte0F38Opcode || op != 0x49 || emi.vex.l ||
++        emi.modRM.mod != 3 || emi.rex.w || vIndex(emi) != 0 || rmIndex(emi) != 0 ||
++        regIndex(emi) >= 8) {
++        return nullptr;
++    }
++    if (pp == 3)
++        return new AceTileControl(emi, false);
++    if (pp == 0 && regIndex(emi) == 0)
++        return new AceTileControl(emi, true);
++    return nullptr;
++}
++
++StaticInstPtr
++decodeTop(const ExtMachInst &emi)
++{
++    using ace::Top;
++    if (emi.rex.w || regIndex(emi) >= 8)
++        return nullptr;
++    const unsigned map = emi.evexMap();
++    const unsigned op = emi.opcode.op;
++    const unsigned pp = prefix(emi);
++    if (map == 2 && op == 0x5c && pp == 2)
++        return new AceTopInst("top2bf16ps", emi, Top::Bf16);
++    if (map == 2 && op == 0x5e) {
++        static constexpr const char *names[] = {
++            "top4buud", "top4busd", "top4bsud", "top4bssd",
++        };
++        static constexpr Top ops[] = {
++            Top::IntUU, Top::IntUS, Top::IntSU, Top::IntSS,
++        };
++        return new AceTopInst(names[pp], emi, ops[pp]);
++    }
++    if (map == 3 && op == 0x8d) {
++        static constexpr const char *names[] = {
++            "top4mxbf8ps", "top4mxhf8ps", "top4mxhbf8ps", "top4mxbhf8ps",
++        };
++        static constexpr Top ops[] = {
++            Top::MxBf8Bf8, Top::MxHf8Hf8, Top::MxHf8Bf8, Top::MxBf8Hf8,
++        };
++        return new AceTopInst(names[pp], emi, ops[pp], true);
++    }
++    if (map == 3 && op == 0x8f && pp == 3)
++        return new AceTopInst("top4mxbssps", emi, Top::MxInt8, true);
++    return nullptr;
++}
++
++} // anonymous namespace
++
++StaticInstPtr
++decodeAceO3Compute(const ExtMachInst &emi)
++{
++    using namespace ace_o3;
++    if (!emi.hasEvex())
++        return decodeVexCompute(emi);
++    // The tile forms and supported insertion form are unmasked EVEX.512.
++    if (!(evexP1(emi) & 4) || (evexP2(emi) & 0xf7) != 0x40 ||
++        emi.modRM.mod != 3) {
++        return nullptr;
++    }
++    if (emi.evexMap() == 3 && emi.opcode.op == 0x38 && prefix(emi) == 1 &&
++        !emi.rex.w) {
++        return new AceInsertI32x4(emi);
++    }
++    if (emi.evexMap() == 3 && emi.opcode.op == 0x39 && prefix(emi) == 1 &&
++        !emi.rex.w && vIndex(emi) == 0) {
++        return new AceExtractI32x4(emi);
++    }
++    if (auto top = decodeTop(emi))
++        return top;
++
++    const unsigned map = emi.evexMap();
++    const unsigned op = emi.opcode.op;
++    const bool immediate = map == 3;
++    const bool write = emi.rex.w;
++    if (!((map == 2 && op == 0x4a) || (immediate && op == 0x07)) ||
++        prefix(emi) != 1 || (immediate ? vIndex(emi) != 0 : vIndex(emi) >= 16) ||
++        (write ? regIndex(emi) >= 8 : rmIndex(emi) >= 8)) {
++        return nullptr;
++    }
++    return new AceRowInst(emi, write, immediate);
++}
++
++} // namespace gem5::X86ISA
+diff --git a/src/arch/x86/insts/ace_o3_compute.hh b/src/arch/x86/insts/ace_o3_compute.hh
+new file mode 100644
+index 0000000000..70dbd11632
+--- /dev/null
++++ b/src/arch/x86/insts/ace_o3_compute.hh
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#ifndef __ARCH_X86_INSTS_ACE_O3_COMPUTE_HH__
++#define __ARCH_X86_INSTS_ACE_O3_COMPUTE_HH__
++
++#include "arch/x86/types.hh"
++#include "cpu/static_inst.hh"
++
++namespace gem5::X86ISA
++{
++
++StaticInstPtr decodeAceO3Compute(const ExtMachInst &emi);
++
++} // namespace gem5::X86ISA
++
++#endif // __ARCH_X86_INSTS_ACE_O3_COMPUTE_HH__
+diff --git a/src/arch/x86/insts/ace_o3_memory.cc b/src/arch/x86/insts/ace_o3_memory.cc
+new file mode 100644
+index 0000000000..3adb966e86
+--- /dev/null
++++ b/src/arch/x86/insts/ace_o3_memory.cc
+@@ -0,0 +1,283 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "arch/x86/insts/ace_o3.hh"
++
++#include <vector>
++
++#include "arch/x86/ldstflags.hh"
++#include "arch/x86/regs/segment.hh"
++#include "mem/packet.hh"
++
++namespace gem5::X86ISA
++{
++
++namespace
++{
++
++using namespace ace_o3;
++
++class O3VectorCopy final : public AceO3Inst
++{
++    const ZmmOperand input;
++    const ZmmOperand output;
++    const unsigned bytes;
++
++  public:
++    O3VectorCopy(const char *name, const ExtMachInst &emi,
++                 unsigned src, unsigned dst)
++        : AceO3Inst(name, emi, SimdAluOp), input(addZmmSrc(src)),
++          output(addZmmDest(dst)), bytes(vectorLength(emi))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        const uint64_t mask = machInst.hasEvex() ?
++            ace::XStateAvx512Mask : 0x6;
++        if (auto fault = checkState(xc, mask))
++            return fault;
++        auto value = readZmm(xc, input);
++        std::fill(value.begin() + bytes, value.end(), 0);
++        writeZmm(xc, output, value);
++        return NoFault;
++    }
++};
++
++enum class MemoryOp { VecLoad, VecStore, ConfigLoad, ConfigStore };
++
++class O3AceMemory final : public AceO3Inst
++{
++    const MemoryOp operation;
++    const unsigned bytes;
++    const bool aligned;
++    const bool ripRelative;
++    Addr displacement;
++    unsigned segment = segment_idx::Ds;
++    int base = -1;
++    int index = -1;
++    ZmmOperand vector;
++    unsigned cfg = 0;
++    std::array<unsigned, ace_reg::NumTmm> tiles{};
++    unsigned scaleLow = 0;
++    unsigned scaleHigh = 0;
++
++    bool isConfig() const
++    {
++        return operation == MemoryOp::ConfigLoad ||
++               operation == MemoryOp::ConfigStore;
++    }
++
++    void addBase(unsigned reg)
++    {
++        base = addSrc(intRegClass[reg]);
++        if ((reg & 7) == 4 || (reg & 7) == 5)
++            segment = segment_idx::Ss;
++    }
++
++    Addr address(ExecContext *xc) const
++    {
++        Addr offset = displacement;
++        if (ripRelative)
++            offset += xc->pcState().as<PCState>().npc();
++        if (base >= 0)
++            offset += xc->getRegOperand(this, base);
++        if (index >= 0)
++            offset += xc->getRegOperand(this, index) << machInst.sib.scale;
++        if (machInst.addrSize == 4)
++            offset = uint32_t(offset);
++        return offset + xc->readMiscReg(misc_reg::SegEffBaseBase + segment);
++    }
++
++    Fault writeConfig(ExecContext *xc, const Vector &value) const
++    {
++        const unsigned palette = value[0];
++        const auto enabled = xc->readMiscReg(misc_reg::Xcr0);
++        if ((palette != 0 && palette != 2) ||
++            (palette == 2 && (enabled & ace::XStateAceMask) !=
++                              ace::XStateAceMask) ||
++            std::any_of(value.begin() + 1, value.end(),
++                        [](uint8_t byte) { return byte != 0; })) {
++            return std::make_shared<GeneralProtection>(0);
++        }
++        writeCfg(xc, cfg, palette);
++        const Tile zero{};
++        for (unsigned dest : tiles)
++            xc->setRegOperand(this, dest, zero.data());
++        Vector scale;
++        scale.fill(0x7f);
++        xc->setRegOperand(this, scaleLow, scale.data());
++        xc->setRegOperand(this, scaleHigh, scale.data());
++        return NoFault;
++    }
++
++  public:
++    O3AceMemory(const char *name, const ExtMachInst &emi,
++                MemoryOp op, bool alignment = false)
++        : AceO3Inst(name, emi, (op == MemoryOp::VecLoad ||
++                              op == MemoryOp::ConfigLoad) ?
++                              MemReadOp : MemWriteOp),
++          operation(op),
++          bytes(isConfig() ? ace::ZmmBytes : vectorLength(emi)),
++          aligned(alignment),
++          ripRelative(emi.modRM.mod == 0 && emi.modRM.rm == 5),
++          displacement(emi.displacement)
++    {
++        flags[IsLoad] = operation == MemoryOp::VecLoad ||
++                        operation == MemoryOp::ConfigLoad;
++        flags[IsStore] = !isLoad();
++        flags[IsMatrix] = isConfig();
++        flags[IsVector] = !isConfig();
++
++        if (emi.hasEvex() && emi.modRM.mod == 1)
++            displacement *= bytes;
++        const unsigned rm = emi.modRM.rm;
++        if (rm == 4) {
++            if (emi.modRM.mod != 0 || emi.sib.base != 5)
++                addBase(emi.sib.base + 8 * emi.rex.b);
++            if (emi.sib.index != 4 || emi.rex.x)
++                index = addSrc(intRegClass[emi.sib.index + 8 * emi.rex.x]);
++        } else if (!ripRelative) {
++            addBase(rm + 8 * emi.rex.b);
++        }
++        if (emi.legacy.seg == FSOverride)
++            segment = segment_idx::Fs;
++        else if (emi.legacy.seg == GSOverride)
++            segment = segment_idx::Gs;
++
++        if (operation == MemoryOp::ConfigLoad) {
++            cfg = addDest(acePredRegClass[ace_reg::TileCfg]);
++            for (unsigned i = 0; i < tiles.size(); ++i)
++                tiles[i] = addDest(aceTileRegClass[i]);
++            scaleLow = addDest(aceVecRegClass[ace_reg::BsrLow]);
++            scaleHigh = addDest(aceVecRegClass[ace_reg::BsrHigh]);
++        } else if (operation == MemoryOp::ConfigStore) {
++            cfg = addSrc(acePredRegClass[ace_reg::TileCfg]);
++        } else if (operation == MemoryOp::VecLoad) {
++            vector = addZmmDest(regIndex(emi));
++        } else {
++            vector = addZmmSrc(regIndex(emi));
++        }
++    }
++
++    Fault execute(ExecContext *, trace::InstRecord *) const override
++    {
++        // This decoder profile uses timing memory only.
++        return std::make_shared<InvalidOpcode>();
++    }
++
++    Fault initiateAcc(ExecContext *xc, trace::InstRecord *) const override
++    {
++        const uint64_t mask = isConfig() ? ace::XStateTileMask :
++            (machInst.hasEvex() ? ace::XStateAvx512Mask : 0x6);
++        if (auto fault = checkState(xc, mask, !isConfig()))
++            return fault;
++
++        const Addr ea = address(xc);
++        if (aligned && ea % bytes)
++            return std::make_shared<GeneralProtection>(0);
++        const unsigned address_log = machInst.addrSize == 4 ? 2 : 3;
++        const Request::Flags req_flags =
++            segment | (address_log << AddrSizeFlagShift);
++        const std::vector<bool> enabled(bytes, true);
++
++        if (isLoad())
++            return xc->initiateMemRead(ea, bytes, req_flags, enabled);
++        Vector value{};
++        if (operation == MemoryOp::ConfigStore)
++            value[0] = readCfg(xc, cfg);
++        else
++            value = readZmm(xc, vector);
++        return xc->writeMem(value.data(), bytes, ea, req_flags,
++                            nullptr, enabled);
++    }
++
++    Fault completeAcc(PacketPtr pkt, ExecContext *xc,
++                      trace::InstRecord *) const override
++    {
++        if (isStore())
++            return NoFault;
++
++        assert(pkt && pkt->getSize() == bytes);
++        Vector value{};
++        std::copy_n(pkt->getConstPtr<uint8_t>(), bytes, value.begin());
++        if (operation == MemoryOp::ConfigLoad)
++            return writeConfig(xc, value);
++        writeZmm(xc, vector, value);
++        return NoFault;
++    }
++};
++
++StaticInstPtr
++decodeMove(const ExtMachInst &emi)
++{
++    const bool evex = emi.hasEvex();
++    const unsigned pp = prefix(emi);
++    const bool w = emi.rex.w;
++    const unsigned op = emi.opcode.op;
++    const bool store = op == 0x11 || op == 0x29 || op == 0x7f;
++    const char *mnemonic = nullptr;
++    bool aligned = false;
++
++    if (vIndex(emi) != 0)
++        return nullptr;
++    if (evex && ((evexP2(emi) & 0x97) ||
++                 ((evexP2(emi) >> 5) & 3) == 3)) {
++        return nullptr;
++    }
++    if ((op == 0x10 || op == 0x11) && (evex ? pp == unsigned(w) : pp <= 1))
++        mnemonic = pp ? "vmovupd" : "vmovups";
++    if ((op == 0x28 || op == 0x29) && (evex ? pp == unsigned(w) : pp <= 1)) {
++        mnemonic = pp ? "vmovapd" : "vmovaps";
++        aligned = true;
++    }
++    if (op == 0x6f || op == 0x7f) {
++        if (pp == 1) {
++            mnemonic = evex ? (w ? "vmovdqa64" : "vmovdqa32") : "vmovdqa";
++            aligned = true;
++        } else if (pp == 2) {
++            mnemonic = evex ? (w ? "vmovdqu64" : "vmovdqu32") : "vmovdqu";
++        } else if (pp == 3 && evex) {
++            mnemonic = w ? "vmovdqu16" : "vmovdqu8";
++        }
++    }
++    if (!mnemonic)
++        return nullptr;
++    if (emi.modRM.mod == 3) {
++        const unsigned reg = regIndex(emi), rm = rmIndex(emi);
++        return new O3VectorCopy(mnemonic, emi, store ? reg : rm,
++                                store ? rm : reg);
++    }
++    return new O3AceMemory(mnemonic, emi, store ?
++            MemoryOp::VecStore : MemoryOp::VecLoad, aligned);
++}
++
++} // anonymous namespace
++
++StaticInstPtr
++decodeAceO3Memory(const ExtMachInst &emi)
++{
++    if (emi.mode.submode != SixtyFourBitMode)
++        return nullptr;
++    if (emi.hasEvex()) {
++        if (!emi.invalidEvex() && emi.evexMap() == 1)
++            return decodeMove(emi);
++        return nullptr;
++    }
++    if (!emi.vex.present)
++        return nullptr;
++    if (emi.opcode.type == TwoByteOpcode)
++        return decodeMove(emi);
++    if (emi.opcode.type != ThreeByte0F38Opcode || emi.opcode.op != 0x49 ||
++        emi.rex.w || emi.vex.l || vIndex(emi) || regIndex(emi) ||
++        emi.modRM.mod == 3) {
++        return nullptr;
++    }
++    if (prefix(emi) == 0)
++        return new O3AceMemory("ldtilecfg", emi, MemoryOp::ConfigLoad);
++    if (prefix(emi) == 1)
++        return new O3AceMemory("sttilecfg", emi, MemoryOp::ConfigStore);
++    return nullptr;
++}
++
++} // namespace gem5::X86ISA
+diff --git a/src/arch/x86/isa.cc b/src/arch/x86/isa.cc
+index 65618dc857..fb91595364 100644
+--- a/src/arch/x86/isa.cc
++++ b/src/arch/x86/isa.cc
+@@ -28,8 +28,11 @@
+ 
+ #include "arch/x86/isa.hh"
+ 
++#include <cstring>
++
+ #include "arch/x86/decoder.hh"
+ #include "arch/x86/mmu.hh"
++#include "arch/x86/regs/ace.hh"
+ #include "arch/x86/regs/ccr.hh"
+ #include "arch/x86/regs/float.hh"
+ #include "arch/x86/regs/int.hh"
+@@ -40,6 +43,7 @@
+ #include "debug/MatRegs.hh"
+ #include "debug/X86.hh"
+ #include "params/X86ISA.hh"
++#include "sim/byteswap.hh"
+ #include "sim/serialize.hh"
+ 
+ namespace gem5
+@@ -112,6 +116,9 @@ ISA::updateHandyM5Reg(Efer efer, CR0 cr0,
+ void
+ ISA::clear()
+ {
++    aceRegisters = {};
++    if (tc)
++        initAceO3Regs(tc);
+     // Blank everything. 0 might not be an appropriate value for some things,
+     // but it is for most.
+     memset(regVal, 0, misc_reg::NumRegs * sizeof(RegVal));
+@@ -150,14 +157,76 @@ namespace
+ /* Not applicable to X86 */
+ RegClass vecRegClass(VecRegClass, VecRegClassName, 1, debug::IntRegs);
+ RegClass vecElemClass(VecElemClass, VecElemClassName, 2, debug::IntRegs);
++RegClass aceEmptyVecElemClass(VecElemClass, VecElemClassName, 0,
++                             debug::VecRegs);
+ RegClass vecPredRegClass(VecPredRegClass, VecPredRegClassName, 1,
+         debug::IntRegs);
+ RegClass matRegClass(MatRegClass, MatRegClassName, 0, debug::MatRegs);
+ 
++void
++installAceO3State(ThreadContext *context, const ace::State &state)
++{
++    for (unsigned i = 0; i < ace_reg::NumZmm; ++i) {
++        context->setReg(aceVecRegClass[i],
++                        state.vectors.data() + i * ace::ZmmBytes);
++    }
++    for (unsigned i = 0; i < ace_reg::NumTmm; ++i) {
++        context->setReg(aceTileRegClass[i],
++                        state.tiles.data() + i * ace::TileBytes);
++    }
++    for (unsigned i = 0; i < ace_reg::NumK; ++i)
++        context->setReg(acePredRegClass[i], &state.masks[i]);
++    const RegVal palette = state.palette;
++    context->setReg(acePredRegClass[ace_reg::TileCfg], &palette);
++    context->setReg(aceVecRegClass[ace_reg::BsrLow], state.scales.data());
++    context->setReg(aceVecRegClass[ace_reg::BsrHigh],
++                    state.scales.data() + ace::ZmmBytes);
++}
++
++void
++captureAceO3State(const ThreadContext *context, ace::State &state)
++{
++    for (unsigned i = 0; i < ace_reg::NumZmm; ++i)
++        context->getReg(aceVecRegClass[i], state.vector(i));
++    for (unsigned i = 0; i < ace_reg::NumTmm; ++i)
++        context->getReg(aceTileRegClass[i], state.tile(i));
++    for (unsigned i = 0; i < ace_reg::NumK; ++i)
++        context->getReg(acePredRegClass[i], &state.masks[i]);
++    RegVal palette = 0;
++    context->getReg(acePredRegClass[ace_reg::TileCfg], &palette);
++    state.palette = palette;
++    context->getReg(aceVecRegClass[ace_reg::BsrLow], state.scales.data());
++    context->getReg(aceVecRegClass[ace_reg::BsrHigh],
++                    state.scales.data() + ace::ZmmBytes);
++}
++
+ } // anonymous namespace
+ 
++std::string
++AceRegClassOps::regName(const RegId &id) const
++{
++    const auto index = id.index();
++    switch (id.classValue()) {
++      case VecRegClass:
++        if (index == ace_reg::BsrLow)
++            return "bsr0.low";
++        if (index == ace_reg::BsrHigh)
++            return "bsr0.high";
++        return csprintf("zmm%d", index);
++      case MatRegClass:
++        return csprintf("tmm%d", index);
++      case VecPredRegClass:
++        if (index == ace_reg::TileCfg)
++            return "tilecfg";
++        return csprintf("k%d", index);
++      default:
++        return RegClassOps::regName(id);
++    }
++}
++
+ ISA::ISA(const X86ISAParams &p)
+-    : BaseISA(p, "x86"), cpuid(new X86CPUID(p.vendor_string, p.name_string))
++    : BaseISA(p, "x86"), aceO3Profile(p.enable_ace_o3),
++      cpuid(new X86CPUID(p.vendor_string, p.name_string))
+ {
+     cpuid->addStandardFunc(FamilyModelStepping, p.FamilyModelStepping);
+     cpuid->addStandardFunc(CacheParams, p.CacheParams);
+@@ -173,16 +242,23 @@ ISA::ISA(const X86ISAParams &p)
+ 
+     _regClasses.push_back(&flatIntRegClass);
+     _regClasses.push_back(&flatFloatRegClass);
+-    _regClasses.push_back(&vecRegClass);
+-    _regClasses.push_back(&vecElemClass);
+-    _regClasses.push_back(&vecPredRegClass);
+-    _regClasses.push_back(&matRegClass);
++    _regClasses.push_back(aceO3Profile ? &aceVecRegClass : &vecRegClass);
++    _regClasses.push_back(aceO3Profile ? &aceEmptyVecElemClass : &vecElemClass);
++    _regClasses.push_back(aceO3Profile ? &acePredRegClass : &vecPredRegClass);
++    _regClasses.push_back(aceO3Profile ? &aceTileRegClass : &matRegClass);
+     _regClasses.push_back(&ccRegClass);
+     _regClasses.push_back(&miscRegClass);
+ 
+     clear();
+ }
+ 
++void
++ISA::initAceO3Regs(ThreadContext *context) const
++{
++    if (aceO3Profile)
++        installAceO3State(context, {});
++}
++
+ static void
+ copyMiscRegs(ThreadContext *src, ThreadContext *dest)
+ {
+@@ -215,6 +291,23 @@ ISA::copyRegsFrom(ThreadContext *src)
+     //copy condition-code regs
+     for (auto &id: ccRegClass)
+         tc->setReg(id, src->getReg(id));
++    const auto &source_isa = *static_cast<ISA *>(src->getIsaPtr());
++    aceRegisters = source_isa.aceRegisters;
++    if (source_isa.aceO3Profile)
++        captureAceO3State(src, aceRegisters);
++
++    if (source_isa.aceO3Profile || aceO3Profile) {
++        // The legacy SSE register file owns the lower 128 bits of ZMM0–15.
++        for (unsigned i = 0; i < NumXMMRegs; ++i) {
++            const RegVal words[] = {
++                htole(src->getReg(float_reg::xmmLow(i))),
++                htole(src->getReg(float_reg::xmmHigh(i))),
++            };
++            std::memcpy(aceRegisters.vector(i), words, sizeof(words));
++        }
++    }
++    if (aceO3Profile)
++        installAceO3State(tc, aceRegisters);
+     copyMiscRegs(src, tc);
+     tc->pcState(src->pcState());
+ }
+@@ -508,12 +601,32 @@ ISA::serialize(CheckpointOut &cp) const
+     BaseISA::serialize(cp);
+ 
+     SERIALIZE_ARRAY(regVal, misc_reg::NumRegs);
++    paramOut(cp, "acePalette", aceRegisters.palette);
++    arrayParamOut(cp, "aceTiles", aceRegisters.tiles);
++    arrayParamOut(cp, "aceVectors", aceRegisters.vectors);
++    arrayParamOut(cp, "aceScales", aceRegisters.scales);
++    arrayParamOut(cp, "aceMasks", aceRegisters.masks);
++    paramOut(cp, "aceXfd", aceRegisters.xfd);
++    paramOut(cp, "aceXfdErr", aceRegisters.xfdErr);
+ }
+ 
+ void
+ ISA::unserialize(CheckpointIn &cp)
+ {
+     UNSERIALIZE_ARRAY(regVal, misc_reg::NumRegs);
++    aceRegisters = {};
++    if (optParamIn(cp, "acePalette", aceRegisters.palette, false)) {
++        arrayParamIn(cp, "aceTiles", aceRegisters.tiles.data(),
++                     aceRegisters.tiles.size());
++        arrayParamIn(cp, "aceVectors", aceRegisters.vectors.data(),
++                     aceRegisters.vectors.size());
++        arrayParamIn(cp, "aceScales", aceRegisters.scales.data(),
++                     aceRegisters.scales.size());
++        arrayParamIn(cp, "aceMasks", aceRegisters.masks.data(),
++                     aceRegisters.masks.size());
++        optParamIn(cp, "aceXfd", aceRegisters.xfd, false);
++        optParamIn(cp, "aceXfdErr", aceRegisters.xfdErr, false);
++    }
+     updateHandyM5Reg(regVal[misc_reg::Efer],
+                      regVal[misc_reg::Cr0],
+                      regVal[misc_reg::CsAttr],
+diff --git a/src/arch/x86/isa.hh b/src/arch/x86/isa.hh
+index 9c6dcf0921..ae712ea006 100644
+--- a/src/arch/x86/isa.hh
++++ b/src/arch/x86/isa.hh
+@@ -34,6 +34,7 @@
+ 
+ #include "arch/generic/isa.hh"
+ #include "arch/x86/cpuid.hh"
++#include "arch/x86/insts/ace.hh"
+ #include "arch/x86/pcstate.hh"
+ #include "arch/x86/regs/ccr.hh"
+ #include "arch/x86/regs/float.hh"
+@@ -55,6 +56,8 @@ class ISA : public BaseISA
+ {
+   private:
+     RegVal regVal[misc_reg::NumRegs];
++    ace::State aceRegisters;
++    const bool aceO3Profile;
+     void updateHandyM5Reg(Efer efer, CR0 cr0,
+             SegAttr csAttr, SegAttr ssAttr, RFLAGS rflags);
+ 
+@@ -62,6 +65,9 @@ class ISA : public BaseISA
+ 
+   public:
+     void clear() override;
++    ace::State &aceState() { return aceRegisters; }
++    bool aceO3Enabled() const { return aceO3Profile; }
++    void initAceO3Regs(ThreadContext *context) const;
+ 
+     PCStateBase *
+     newPCState(Addr new_inst_addr=0) const override
+diff --git a/src/arch/x86/process.cc b/src/arch/x86/process.cc
+index 74f95bffb3..49debb748e 100644
+--- a/src/arch/x86/process.cc
++++ b/src/arch/x86/process.cc
+@@ -44,7 +44,10 @@
+ #include <string>
+ #include <vector>
+ 
++#include "arch/x86/ace_xstate.hh"
++#include "arch/x86/decoder.hh"
+ #include "arch/x86/fs_workload.hh"
++#include "arch/x86/isa.hh"
+ #include "arch/x86/page_size.hh"
+ #include "arch/x86/regs/int.hh"
+ #include "arch/x86/regs/misc.hh"
+@@ -631,7 +634,20 @@ X86_64Process::initState()
+             CR4 cr4 = tc->readMiscRegNoEffect(misc_reg::Cr4);
+             cr4.pcide = 1;
+             cr4.fsgsbase = 1; // Enable FSGSBASE instructions
++            auto &decoder = tc->getDecoderPtr()->as<Decoder>();
++            const auto *isa = static_cast<const ISA *>(tc->getIsaPtr());
++            const bool ace_o3 = decoder.aceO3Enabled();
++            fatal_if(ace_o3 != isa->aceO3Enabled() ||
++                    (ace_o3 && (!system->isTimingMode() ||
++                               decoder.aceEnabled())),
++                "ACE O3 requires the matching timing ISA and decoder profile");
++            if (ace_o3 || (system->isAtomicMode() && decoder.aceEnabled())) {
++                cr4.osxsave = 1;
++                tc->setMiscReg(misc_reg::Xcr0, ace::XStateSupported);
++            }
+             tc->setMiscReg(misc_reg::Cr4, cr4);
++            if (ace_o3)
++                isa->initAceO3Regs(tc);
+         }
+     }
+ }
+diff --git a/src/arch/x86/regs/ace.hh b/src/arch/x86/regs/ace.hh
+new file mode 100644
+index 0000000000..1a618f5237
+--- /dev/null
++++ b/src/arch/x86/regs/ace.hh
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#ifndef __ARCH_X86_REGS_ACE_HH__
++#define __ARCH_X86_REGS_ACE_HH__
++
++#include <array>
++#include <cstdint>
++
++#include "arch/x86/ace_top.hh"
++#include "arch/x86/x86_traits.hh"
++#include "cpu/reg_class.hh"
++#include "debug/MatRegs.hh"
++#include "debug/VecPredRegs.hh"
++#include "debug/VecRegs.hh"
++
++namespace gem5::X86ISA
++{
++
++namespace ace_reg
++{
++
++using Zmm = std::array<uint8_t, ace::ZmmBytes>;
++using Tile = std::array<uint8_t, ace::TileBytes>;
++
++inline constexpr unsigned NumZmm = 32;
++inline constexpr unsigned NumTmm = 8;
++inline constexpr unsigned NumK = 8;
++inline constexpr unsigned BsrLow = NumZmm;
++inline constexpr unsigned BsrHigh = BsrLow + 1;
++inline constexpr unsigned TileCfg = NumK;
++
++// Legacy SSE uops name the low 128 bits through the x86 float register file.
++inline constexpr bool
++hasLegacyXmm(unsigned index)
++{
++    return index < NumXMMRegs;
++}
++
++} // namespace ace_reg
++
++class AceRegClassOps final : public RegClassOps
++{
++  public:
++    std::string regName(const RegId &id) const override;
++};
++
++inline const AceRegClassOps aceRegClassOps;
++inline constexpr char AceVecRegClassName[] = "ace_vector";
++inline constexpr char AceTileRegClassName[] = "ace_tile";
++inline constexpr char AcePredRegClassName[] = "ace_predicate";
++
++inline constexpr RegClass aceVecRegClass =
++    RegClass(VecRegClass, AceVecRegClassName, ace_reg::BsrHigh + 1,
++             debug::VecRegs).ops(aceRegClassOps).regType<ace_reg::Zmm>();
++inline constexpr RegClass aceTileRegClass =
++    RegClass(MatRegClass, AceTileRegClassName, ace_reg::NumTmm, debug::MatRegs).
++    ops(aceRegClassOps).regType<ace_reg::Tile>();
++inline constexpr RegClass acePredRegClass =
++    RegClass(VecPredRegClass, AcePredRegClassName, ace_reg::TileCfg + 1,
++             debug::VecPredRegs).ops(aceRegClassOps).regType<RegVal>();
++
++} // namespace gem5::X86ISA
++
++#endif // __ARCH_X86_REGS_ACE_HH__
+diff --git a/src/arch/x86/types.cc b/src/arch/x86/types.cc
+index 258f902063..ec0733e25e 100644
+--- a/src/arch/x86/types.cc
++++ b/src/arch/x86/types.cc
+@@ -44,6 +44,7 @@ paramOut(CheckpointOut &cp, const std::string &name,
+     paramOut(cp, name + ".legacy", (uint8_t)machInst.legacy);
+     paramOut(cp, name + ".rex", (uint8_t)machInst.rex);
+     paramOut(cp, name + ".vex", (uint32_t)machInst.vex);
++    paramOut(cp, name + ".evex", machInst.evex);
+ 
+     // Opcode
+     paramOut(cp, name + ".opcode.type", (uint8_t)machInst.opcode.type);
+@@ -81,6 +82,8 @@ paramIn(CheckpointIn &cp, const std::string &name, ExtMachInst &machInst)
+     uint32_t temp32;
+     paramIn(cp, name + ".vex", temp32);
+     machInst.vex = temp32;
++    machInst.evex = 0;
++    optParamIn(cp, name + ".evex", machInst.evex);
+ 
+     // Opcode
+     paramIn(cp, name + ".opcode.type", temp8);
+diff --git a/src/arch/x86/types.hh b/src/arch/x86/types.hh
+index f3778061f9..69d590a5c1 100644
+--- a/src/arch/x86/types.hh
++++ b/src/arch/x86/types.hh
+@@ -217,6 +217,17 @@ struct ExtMachInst
+     LegacyPrefixVector legacy;
+     Rex rex;
+     VexInfo vex;
++    // Three literal bytes following 0x62; the high bits carry decode flags.
++    static constexpr uint32_t EvexPresent = 1U << 24;
++    static constexpr uint32_t EvexInvalid = 1U << 25;
++    uint32_t evex = 0;
++
++    bool hasEvex() const { return evex & EvexPresent; }
++    bool invalidEvex() const { return evex & EvexInvalid; }
++    uint8_t evexP0() const { return evex; }
++    uint8_t evexP1() const { return evex >> 8; }
++    uint8_t evexP2() const { return evex >> 16; }
++    unsigned evexMap() const { return evexP0() & 7; }
+ 
+     //This holds all of the bytes of the opcode
+     struct
+@@ -249,13 +260,13 @@ inline static std::ostream &
+ operator << (std::ostream &os, const ExtMachInst &emi)
+ {
+     ccprintf(os, "\n{\n\tleg = %#x,\n\trex = %#x,\n\t"
+-                 "vex/xop = %#x,\n\t"
++                 "vex/xop = %#x,\n\tevex = %#x,\n\t"
+                  "op = {\n\t\ttype = %s,\n\t\top = %#x,\n\t\t},\n\t"
+                  "modRM = %#x,\n\tsib = %#x,\n\t"
+                  "immediate = %#x,\n\tdisplacement = %#x\n\t"
+                  "dispSize = %d}\n",
+                  (uint8_t)emi.legacy, (uint8_t)emi.rex,
+-                 (uint8_t)emi.vex,
++                 (uint8_t)emi.vex, emi.evex,
+                  opcodeTypeToStr(emi.opcode.type), (uint8_t)emi.opcode.op,
+                  (uint8_t)emi.modRM, (uint8_t)emi.sib,
+                  emi.immediate, emi.displacement, emi.dispSize);
+@@ -271,6 +282,8 @@ operator == (const ExtMachInst &emi1, const ExtMachInst &emi2)
+         return false;
+     if (emi1.vex != emi2.vex)
+         return false;
++    if (emi1.evex != emi2.evex)
++        return false;
+     if (emi1.opcode.type != emi2.opcode.type)
+         return false;
+     if (emi1.opcode.op != emi2.opcode.op)
+@@ -325,6 +338,7 @@ struct hash<gem5::X86ISA::ExtMachInst>
+                 ((uint64_t)emi.sib << 16) |
+                 ((uint64_t)emi.opcode.type << 8) |
+                 ((uint64_t)emi.opcode.op)) ^
++                (static_cast<uint64_t>(emi.evex) << 16) ^
+                 emi.immediate ^ emi.displacement ^
+                 emi.mode ^
+                 emi.opSize ^ emi.addrSize ^
+diff --git a/src/cpu/FuncUnit.py b/src/cpu/FuncUnit.py
+index 704b3b3e15..b2448274c2 100644
+--- a/src/cpu/FuncUnit.py
++++ b/src/cpu/FuncUnit.py
+@@ -143,10 +143,10 @@ class OpDesc(SimObject):
+ 
+     opClass = Param.OpClass("type of operation")
+     opLat = Param.Cycles(1, "cycles until result is available")
++    issueLat = Param.Cycles(1, "minimum cycles between issues on this unit")
+     pipelined = Param.Bool(
+         True,
+-        "set to true when the functional unit for"
+-        "this op is fully pipelined. False means not pipelined at all.",
++        "Allow a new issue before the previous result is available.",
+     )
+ 
+ 
+diff --git a/src/cpu/func_unit.cc b/src/cpu/func_unit.cc
+index fd25e04108..c3a60dd4e5 100644
+--- a/src/cpu/func_unit.cc
++++ b/src/cpu/func_unit.cc
+@@ -42,6 +42,7 @@ namespace gem5
+ FuncUnit::FuncUnit()
+ {
+     opLatencies.fill(0);
++    issueLatencies.fill(Cycles(1));
+     pipelined.fill(false);
+     capabilityList.reset();
+ }
+@@ -53,6 +54,7 @@ FuncUnit::FuncUnit(const FuncUnit &fu)
+ 
+     for (int i = 0; i < Num_OpClasses; ++i) {
+         opLatencies[i] = fu.opLatencies[i];
++        issueLatencies[i] = fu.issueLatencies[i];
+         pipelined[i] = fu.pipelined[i];
+     }
+ 
+@@ -61,14 +63,17 @@ FuncUnit::FuncUnit(const FuncUnit &fu)
+ 
+ 
+ void
+-FuncUnit::addCapability(OpClass cap, unsigned oplat, bool pipeline)
++FuncUnit::addCapability(OpClass cap, unsigned oplat, bool pipeline,
++                        Cycles issue_lat)
+ {
+     if (oplat == 0)
+         panic("FuncUnit:  you don't really want a zero-cycle latency do you?");
+ 
+     capabilityList.set(cap);
+ 
++    fatal_if(issue_lat == Cycles(0), "FuncUnit issue interval must be positive");
+     opLatencies[cap] = oplat;
++    issueLatencies[cap] = issue_lat;
+     pipelined[cap] = pipeline;
+ }
+ 
+diff --git a/src/cpu/func_unit.hh b/src/cpu/func_unit.hh
+index 10ee01af00..43b92fe5bc 100644
+--- a/src/cpu/func_unit.hh
++++ b/src/cpu/func_unit.hh
+@@ -70,11 +70,12 @@ class OpDesc : public SimObject
+   public:
+     OpClass opClass;
+     Cycles opLat;
++    Cycles issueLat;
+     bool pipelined;
+ 
+     OpDesc(const OpDescParams &p)
+         : SimObject(p), opClass(p.opClass), opLat(p.opLat),
+-          pipelined(p.pipelined) {};
++          issueLat(p.issueLat), pipelined(p.pipelined) {};
+ };
+ 
+ class FUDesc : public SimObject
+@@ -100,6 +101,7 @@ class FuncUnit
+ {
+   private:
+     std::array<unsigned, Num_OpClasses> opLatencies;
++    std::array<Cycles, Num_OpClasses> issueLatencies;
+     std::array<bool, Num_OpClasses> pipelined;
+     std::bitset<Num_OpClasses> capabilityList;
+ 
+@@ -109,7 +111,9 @@ class FuncUnit
+ 
+     std::string name;
+ 
+-    void addCapability(OpClass cap, unsigned oplat, bool pipelined);
++    void addCapability(OpClass cap, unsigned oplat, bool pipelined,
++                       Cycles issue_lat = Cycles(1));
++    Cycles issueLatency(OpClass cap) const { return issueLatencies[cap]; }
+ 
+     bool provides(OpClass capability);
+     std::bitset<Num_OpClasses> capabilities();
+diff --git a/src/cpu/o3/fu_pool.cc b/src/cpu/o3/fu_pool.cc
+index e56c55d6b5..973ae867bc 100644
+--- a/src/cpu/o3/fu_pool.cc
++++ b/src/cpu/o3/fu_pool.cc
+@@ -119,7 +119,8 @@ FUPool::FUPool(const Params &p)
+                     fuPerCapList[j->opClass].addFU(numFU + k);
+ 
+                 // indicate that this FU has the capability
+-                fu->addCapability(j->opClass, j->opLat, j->pipelined);
++                fu->addCapability(j->opClass, j->opLat, j->pipelined,
++                                  j->issueLat);
+ 
+                 if (j->opLat > maxOpLatencies[j->opClass])
+                     maxOpLatencies[j->opClass] = j->opLat;
+@@ -147,6 +148,7 @@ FUPool::FUPool(const Params &p)
+     }
+ 
+     unitBusy.resize(numFU);
++    nextIssueCycle.resize(numFU, Cycles(0));
+ 
+     for (int i = 0; i < numFU; i++) {
+         unitBusy[i] = false;
+@@ -162,7 +164,7 @@ FUPool::isCapable(OpClass capability)
+ }
+ 
+ int
+-FUPool::getUnit(OpClass capability)
++FUPool::getUnit(OpClass capability, Cycles now)
+ {
+     //  If this pool doesn't have the specified capability,
+     //  return this information to the caller
+@@ -174,7 +176,7 @@ FUPool::getUnit(OpClass capability)
+ 
+     // Iterate through the circular queue if needed, stopping if we've reached
+     // the first element again.
+-    while (unitBusy[fu_idx]) {
++    while (unitBusy[fu_idx] || now < nextIssueCycle[fu_idx]) {
+         fu_idx = fuPerCapList[capability].getFU();
+         if (fu_idx == start_idx) {
+             // No FU available
+@@ -185,6 +187,8 @@ FUPool::getUnit(OpClass capability)
+     assert(fu_idx < numFU);
+ 
+     unitBusy[fu_idx] = true;
++    nextIssueCycle[fu_idx] = now +
++        funcUnits[fu_idx]->issueLatency(capability);
+ 
+     return fu_idx;
+ }
+diff --git a/src/cpu/o3/fu_pool.hh b/src/cpu/o3/fu_pool.hh
+index 45aaf311f2..322f9a9fe4 100644
+--- a/src/cpu/o3/fu_pool.hh
++++ b/src/cpu/o3/fu_pool.hh
+@@ -85,6 +85,7 @@ class FUPool : public SimObject
+ 
+     /** Bitvector listing which FUs are busy. */
+     std::vector<bool> unitBusy;
++    std::vector<Cycles> nextIssueCycle;
+ 
+     /** List of units to be freed at the end of this cycle. */
+     std::vector<int> unitsToBeFreed;
+@@ -171,11 +172,12 @@ class FUPool : public SimObject
+      * stage.
+      *
+      * @param capability The capability requested.
++     * @param now Current cycle in the issuing core.
+      * @return Returns NoCapableFU if the FU pool does not have the
+      * capability, NoFreeFU if there is no free FU, and the FU's index
+      * otherwise.
+      */
+-    int getUnit(OpClass capability);
++    int getUnit(OpClass capability, Cycles now);
+ 
+     /** Frees a FU at the end of this cycle. */
+     void freeUnitNextCycle(int fu_idx);
+diff --git a/src/cpu/o3/inst_queue.cc b/src/cpu/o3/inst_queue.cc
+index 7ce1067b99..e9debc6efd 100644
+--- a/src/cpu/o3/inst_queue.cc
++++ b/src/cpu/o3/inst_queue.cc
+@@ -997,7 +997,7 @@ InstructionQueue::scheduleReadyInsts()
+         assert(iq);
+         auto fu_pool = iq->fuPool();
+         if (op_class != No_OpClass) {
+-            idx = fu_pool->getUnit(op_class);
++            idx = fu_pool->getUnit(op_class, cpu->curCycle());
+             if (issuing_inst->isFloating()) {
+                 iqIOStats.fpAluAccesses++;
+             } else if (issuing_inst->isVector()) {
+-- 
+2.53.0
+
