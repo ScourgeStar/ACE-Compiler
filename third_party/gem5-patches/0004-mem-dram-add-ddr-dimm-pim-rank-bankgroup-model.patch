@@ -1,0 +1,464 @@
+From 12ae239f308a682fe1f270446f3e008639a1b953 Mon Sep 17 00:00:00 2001
+From: ScourgeStar <scourgestar@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:06:40 +0800
+Subject: [PATCH] mem-dram: add DDR DIMM-PIM rank/bank-group timing and
+ shared-DDR contention model
+
+---
+ src/mem/DRAMInterface.py  |  30 +++++
+ src/mem/dram_interface.cc | 258 +++++++++++++++++++++++++++++++++++++-
+ src/mem/dram_interface.hh |  64 +++++++++-
+ 3 files changed, 350 insertions(+), 2 deletions(-)
+
+diff --git a/src/mem/DRAMInterface.py b/src/mem/DRAMInterface.py
+index 01bb9a1752..1c81b5f012 100644
+--- a/src/mem/DRAMInterface.py
++++ b/src/mem/DRAMInterface.py
+@@ -42,6 +42,7 @@ from m5.objects.MemCtrl import MemCtrl
+ from m5.objects.MemInterface import MemInterface
+ from m5.params import *
+ from m5.proxy import Self
++from m5.SimObject import PyBindMethod
+ 
+ 
+ # Enum for the page policy, either open, open_adaptive, close, or
+@@ -55,6 +56,35 @@ class DRAMInterface(MemInterface):
+     cxx_header = "mem/dram_interface.hh"
+     cxx_class = "gem5::memory::DRAMInterface"
+ 
++    cxx_exports = [
++        PyBindMethod("submitPimGemv"),
++        PyBindMethod("getPimCompleteTick"),
++        PyBindMethod("isPimIdle"),
++    ]
++
++    # DDR DIMM-level PIM parameters (rank / bank-group / all-bank)
++    enable_ddr_dimm_pim = Param.Bool(
++        False, "Enable DDR DIMM-level PIM execution and shared-DDR contention"
++    )
++    pim_granularity = Param.String(
++        "rank", "DDR DIMM-PIM granularity: rank, bank_group, or all_bank"
++    )
++    pim_internal_bw_mult = Param.Float(
++        4.0, "Effective internal PIM bandwidth multiplier over external channel BW"
++    )
++    pim_gflops_per_rank = Param.Float(
++        128.0, "Peak PIM arithmetic throughput per rank (GFLOP/s)"
++    )
++    pim_cmd_launch_lat = Param.Latency(
++        "150ns", "Command setup latency to initiate a DDR DIMM-PIM operator"
++    )
++    pim_sync_reduce_lat = Param.Latency(
++        "120ns", "Completion and reduction sync latency for a DDR DIMM-PIM operator"
++    )
++    pim_dual_row_buffer = Param.Bool(
++        False, "Model dual row buffers (NeuPIMs upper bound without same-rank host blocking)"
++    )
++
+     # scheduler page policy
+     page_policy = Param.PageManage("open_adaptive", "Page management policy")
+ 
+diff --git a/src/mem/dram_interface.cc b/src/mem/dram_interface.cc
+index da384d0c71..b5bc1d68f5 100644
+--- a/src/mem/dram_interface.cc
++++ b/src/mem/dram_interface.cc
+@@ -658,6 +658,13 @@ DRAMInterface::DRAMInterface(const DRAMInterfaceParams &_p)
+       maxAccessesPerRow(_p.max_accesses_per_row),
+       timeStampOffset(0), activeRank(0),
+       enableDRAMPowerdown(_p.enable_dram_powerdown),
++      enableDdrDimmPim(_p.enable_ddr_dimm_pim),
++      pimGranularity(_p.pim_granularity),
++      pimInternalBwMult(_p.pim_internal_bw_mult),
++      pimGflopsPerRank(_p.pim_gflops_per_rank),
++      pimCmdLaunchLat(_p.pim_cmd_launch_lat),
++      pimSyncReduceLat(_p.pim_sync_reduce_lat),
++      pimDualRowBuffer(_p.pim_dual_row_buffer),
+       lastStatsResetTick(0),
+       stats(*this)
+ {
+@@ -833,6 +840,9 @@ DRAMInterface::isBusy(bool read_queue_empty, bool all_writes_nvm)
+                     // continue with selection for other ranks
+                 }
+             }
++        } else if (enableDdrDimmPim && !pimDualRowBuffer &&
++                   !r->inPimIdleState()) {
++            busy_ranks++;
+         }
+     }
+     return (busy_ranks == ranksPerChannel);
+@@ -1131,6 +1141,11 @@ DRAMInterface::Rank::Rank(const DRAMInterfaceParams &_p,
+       readEntries(0), writeEntries(0), outstandingEvents(0),
+       wakeUpAllowedAt(0), power(_p, false), banks(_p.banks_per_rank),
+       numBanksActive(0), actTicks(_p.activation_limit, 0), lastBurstTick(0),
++      pimState(PIM_IDLE), pimBusyUntil(0), pimCompleteTick(0),
++      pimChunksRemaining(0), pimChunkDuration(0), pimInterChunkGap(0),
++      pimChunkMacs(0), pimChunkMatrixBytes(0),
++      pimChunkInputBytes(0), pimChunkOutputBytes(0), pimChunkCaCmds(0),
++      pimEvent([this]{ processPimEvent(); }, name()),
+       writeDoneEvent([this]{ processWriteDoneEvent(); }, name()),
+       activateEvent([this]{ processActivateEvent(); }, name()),
+       prechargeEvent([this]{ processPrechargeEvent(); }, name()),
+@@ -1293,6 +1308,13 @@ DRAMInterface::Rank::processWriteDoneEvent()
+ void
+ DRAMInterface::Rank::processRefreshEvent()
+ {
++    // Avoid colliding a periodic refresh mid-quantum with active DDR DIMM-PIM execution
++    if ((refreshState == REF_IDLE) && !inPimIdleState()) {
++        Tick defer_to = std::max(curTick() + dram.tCK, pimBusyUntil);
++        schedule(refreshEvent, defer_to);
++        return;
++    }
++
+     // when first preparing the refresh, remember when it was due
+     if ((refreshState == REF_IDLE) || (refreshState == REF_SREF_EXIT)) {
+         // remember when the refresh is due
+@@ -1921,7 +1943,28 @@ DRAMInterface::DRAMStats::DRAMStats(DRAMInterface &_dram)
+                "Data bus utilization in percentage for writes"),
+ 
+       ADD_STAT(pageHitRate, statistics::units::Ratio::get(),
+-               "Row buffer hit rate, read and write combined")
++               "Row buffer hit rate, read and write combined"),
++
++      ADD_STAT(pimOpsSubmitted, statistics::units::Count::get(),
++               "Number of DDR DIMM-PIM GEMV operators submitted"),
++      ADD_STAT(pimChunksCompleted, statistics::units::Count::get(),
++               "Number of non-preemptible DDR DIMM-PIM quanta completed"),
++      ADD_STAT(pimMacOps, statistics::units::Count::get(),
++               "Total MAC operations executed inside DDR DIMM-PIM"),
++      ADD_STAT(pimMatrixBytes, statistics::units::Byte::get(),
++               "Total matrix/KV bytes scanned internally by DDR DIMM-PIM"),
++      ADD_STAT(pimBusyTicks, statistics::units::Tick::get(),
++               "Total ticks spent by ranks in DDR DIMM-PIM execution"),
++      ADD_STAT(pimWaitHostTicks, statistics::units::Tick::get(),
++               "Total ticks PIM commands waited for in-flight host/refresh"),
++      ADD_STAT(pimRowConflictsCaused, statistics::units::Count::get(),
++               "Open host DRAM rows evicted by DDR DIMM-PIM activation"),
++      ADD_STAT(hostPktsBlockedByPim, statistics::units::Count::get(),
++               "Host DRAM packet scheduling checks blocked by PIM-busy rank"),
++      ADD_STAT(pimCaBusCmds, statistics::units::Count::get(),
++               "DDR Command/Address bus slots consumed by PIM commands"),
++      ADD_STAT(pimDqTransferBytes, statistics::units::Byte::get(),
++               "Shared DDR DQ bus bytes used for PIM input broadcast and output return")
+ 
+ {
+ }
+@@ -2042,5 +2085,218 @@ DRAMInterface::RankStats::preDumpStats()
+     rank.computeStats();
+ }
+ 
++
++void
++DRAMInterface::Rank::processPimEvent()
++{
++    if (pimState == PIM_IDLE) {
++        if (pimChunksRemaining == 0) {
++            return;
++        }
++        // Respect ongoing refresh or pending precharge on this rank
++        if (!inRefIdleState() || prechargeEvent.scheduled()) {
++            Tick defer = std::max(dram.tRP, dram.tCK);
++            dram.stats.pimWaitHostTicks += defer;
++            schedule(pimEvent, curTick() + defer);
++            return;
++        }
++        // Wait for any in-flight host burst on this rank to finish
++        Tick host_done = lastBurstTick + dram.tBURST + dram.tRTP;
++        if (host_done > curTick()) {
++            dram.stats.pimWaitHostTicks += (host_done - curTick());
++            schedule(pimEvent, host_done);
++            return;
++        }
++
++        Tick start_at = curTick();
++
++        // Single row buffer: evict open host rows before PIM activates internal rows
++        if (!dram.pimDualRowBuffer && numBanksActive != 0) {
++            Tick pre_at = curTick();
++            for (auto &b : banks) {
++                if (b.openRow != Bank::NO_ROW) {
++                    pre_at = std::max(pre_at, b.preAllowedAt);
++                }
++            }
++            for (auto &b : banks) {
++                if (b.openRow != Bank::NO_ROW) {
++                    dram.prechargeBank(*this, b, pre_at, true, false);
++                    dram.stats.pimRowConflictsCaused++;
++                } else {
++                    b.actAllowedAt = std::max(b.actAllowedAt, pre_at + dram.tRP);
++                }
++            }
++            start_at = std::max(start_at, pre_at + dram.tRP);
++        }
++
++        // Shared DDR Command/Address bus slot reservation
++        Tick ca_tick = start_at;
++        for (uint32_t c = 0; c < pimChunkCaCmds; ++c) {
++            ca_tick = dram.ctrl->verifySingleCmd(
++                ca_tick, dram.maxCommandsPerWindow, false);
++            ca_tick += dram.tCK;
++        }
++        dram.stats.pimCaBusCmds += pimChunkCaCmds;
++
++        // Shared DDR DQ bus transfer for PIM input vector broadcast & output return
++        uint64_t dq_bytes = pimChunkInputBytes + pimChunkOutputBytes;
++        if (dq_bytes > 0) {
++            uint64_t dq_bursts = divCeil(dq_bytes, (uint64_t)dram.burstSize);
++            Tick dq_end = std::max(dram.nextBurstAt, start_at) +
++                          dq_bursts * dram.tBURST + dram.rankToRankDelay();
++            dram.nextBurstAt = std::max(dram.nextBurstAt, dq_end);
++            for (auto *other_rank : dram.ranks) {
++                for (auto &b : other_rank->banks) {
++                    b.rdAllowedAt = std::max(b.rdAllowedAt, dq_end);
++                    b.wrAllowedAt = std::max(b.wrAllowedAt, dq_end);
++                }
++            }
++            dram.stats.pimDqTransferBytes += dq_bytes;
++        }
++
++        pimState = PIM_EXEC;
++        pimBusyUntil = start_at + pimChunkDuration;
++        dram.stats.pimBusyTicks += pimChunkDuration;
++        dram.stats.pimMacOps += pimChunkMacs;
++        dram.stats.pimMatrixBytes += pimChunkMatrixBytes;
++        schedule(pimEvent, pimBusyUntil);
++    } else {
++        // Exit PIM_EXEC quantum
++        pimState = PIM_IDLE;
++        pimCompleteTick = curTick();
++        if (pimChunksRemaining > 0) {
++            --pimChunksRemaining;
++        }
++        dram.stats.pimChunksCompleted++;
++
++        if (!dram.pimDualRowBuffer) {
++            for (auto &b : banks) {
++                b.actAllowedAt = std::max(b.actAllowedAt, curTick() + dram.tRP);
++            }
++        }
++
++        // Wake up host memory controller if it stalled while rank was busy
++        if (!(dram.ctrl->requestEventScheduled(dram.pseudoChannel))) {
++            dram.ctrl->restartScheduler(curTick(), dram.pseudoChannel);
++        }
++
++        if (pimChunksRemaining > 0) {
++            schedule(pimEvent, curTick() + pimInterChunkGap);
++        }
++    }
++}
++
++void
++DRAMInterface::submitPimGemv(uint32_t rank_mask, uint64_t total_macs,
++                             uint64_t total_matrix_bytes, uint64_t input_bytes,
++                             uint64_t output_bytes, uint32_t num_chunks,
++                             Tick inter_chunk_gap_ticks, Tick start_delay_ticks)
++{
++    if (!enableDdrDimmPim) {
++        return;
++    }
++    uint32_t valid_mask = rank_mask & ((1u << ranksPerChannel) - 1u);
++    if (valid_mask == 0) {
++        return;
++    }
++    uint32_t active_ranks = 0;
++    for (uint32_t r = 0; r < ranksPerChannel; ++r) {
++        if (valid_mask & (1u << r)) {
++            ++active_ranks;
++        }
++    }
++    if (num_chunks == 0) {
++        num_chunks = 1;
++    }
++
++    // Channel peak external bandwidth in bytes/tick
++    double ext_bw_bpt = (double)burstSize / (double)tBURST;
++    double eff_internal_bw = ext_bw_bpt * std::max(pimInternalBwMult, 0.5);
++
++    uint64_t per_rank_bytes = divCeil(total_matrix_bytes, (uint64_t)active_ranks);
++    uint64_t per_rank_macs = divCeil(total_macs, (uint64_t)active_ranks);
++
++    // Parallel row-buffer width inside rank depends on DDR DIMM-PIM granularity
++    uint32_t parallel_row_units = 1;
++    if (pimGranularity == "all_bank") {
++        parallel_row_units = std::max<uint32_t>(1, banksPerRank);
++    } else if (pimGranularity == "bank_group") {
++        parallel_row_units = std::max<uint32_t>(1, bankGroupsPerRank);
++    } else {
++        parallel_row_units = std::max<uint32_t>(1, bankGroupsPerRank);
++    }
++
++    uint64_t row_switches = divCeil(
++        per_rank_bytes, (uint64_t)rowBufferSize * (uint64_t)parallel_row_units);
++    Tick internal_mem_ticks = (Tick)((double)per_rank_bytes / eff_internal_bw) +
++                              row_switches * (tRP + tRCD_RD);
++
++    double ticks_per_flop =
++        (double)sim_clock::Frequency / (std::max(pimGflopsPerRank, 1.0) * 1e9);
++    Tick internal_comp_ticks = (Tick)(2.0 * (double)per_rank_macs * ticks_per_flop);
++
++    uint64_t per_rank_dq_bytes =
++        input_bytes + divCeil(output_bytes, (uint64_t)active_ranks);
++    Tick dq_ticks = divCeil(per_rank_dq_bytes, (uint64_t)burstSize) * tBURST;
++
++    Tick total_rank_ticks =
++        pimCmdLaunchLat + dq_ticks +
++        std::max(internal_mem_ticks, internal_comp_ticks) + pimSyncReduceLat;
++
++    Tick chunk_dur = std::max<Tick>(tRP + tRCD_RD + tBURST,
++                                    divCeil(total_rank_ticks, (Tick)num_chunks));
++    uint64_t chunk_macs = divCeil(per_rank_macs, (uint64_t)num_chunks);
++    uint64_t chunk_bytes = divCeil(per_rank_bytes, (uint64_t)num_chunks);
++    uint64_t chunk_in = divCeil(input_bytes, (uint64_t)num_chunks);
++    uint64_t chunk_out = divCeil(divCeil(output_bytes, (uint64_t)active_ranks),
++                                 (uint64_t)num_chunks);
++    uint32_t chunk_ca_cmds = std::max<uint32_t>(
++        2u, (uint32_t)std::min<uint64_t>(16u, divCeil(row_switches, (uint64_t)num_chunks) * 2u));
++
++    stats.pimOpsSubmitted++;
++
++    for (uint32_t r = 0; r < ranksPerChannel; ++r) {
++        if (!(valid_mask & (1u << r))) {
++            continue;
++        }
++        Rank *rk = ranks[r];
++        rk->pimChunksRemaining += num_chunks;
++        rk->pimChunkDuration = chunk_dur;
++        rk->pimInterChunkGap = inter_chunk_gap_ticks;
++        rk->pimChunkMacs = chunk_macs;
++        rk->pimChunkMatrixBytes = chunk_bytes;
++        rk->pimChunkInputBytes = chunk_in;
++        rk->pimChunkOutputBytes = chunk_out;
++        rk->pimChunkCaCmds = chunk_ca_cmds;
++        if (!rk->pimEvent.scheduled()) {
++            schedule(rk->pimEvent, curTick() + start_delay_ticks);
++        }
++    }
++}
++
++Tick
++DRAMInterface::getPimCompleteTick() const
++{
++    Tick latest = 0;
++    for (const auto *rk : ranks) {
++        if (rk->pimCompleteTick > latest) {
++            latest = rk->pimCompleteTick;
++        }
++    }
++    return latest;
++}
++
++bool
++DRAMInterface::isPimIdle() const
++{
++    for (const auto *rk : ranks) {
++        if (!rk->inPimIdleState() || rk->pimChunksRemaining > 0 ||
++            rk->pimEvent.scheduled()) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ } // namespace memory
+ } // namespace gem5
+diff --git a/src/mem/dram_interface.hh b/src/mem/dram_interface.hh
+index f7a8f8bd2d..ae25c95993 100644
+--- a/src/mem/dram_interface.hh
++++ b/src/mem/dram_interface.hh
+@@ -378,6 +378,27 @@ class DRAMInterface : public MemInterface
+          */
+         bool inRefIdleState() const { return refreshState == REF_IDLE; }
+ 
++        enum PimState
++        {
++            PIM_IDLE,
++            PIM_EXEC
++        };
++
++        PimState pimState;
++        Tick pimBusyUntil;
++        Tick pimCompleteTick;
++        uint32_t pimChunksRemaining;
++        Tick pimChunkDuration;
++        Tick pimInterChunkGap;
++        uint64_t pimChunkMacs;
++        uint64_t pimChunkMatrixBytes;
++        uint64_t pimChunkInputBytes;
++        uint64_t pimChunkOutputBytes;
++        uint32_t pimChunkCaCmds;
++        EventFunctionWrapper pimEvent;
++        void processPimEvent();
++        bool inPimIdleState() const { return pimState == PIM_IDLE; }
++
+         /**
+          * Check if the current rank has all banks closed and is not
+          * in a low power state
+@@ -549,6 +570,15 @@ class DRAMInterface : public MemInterface
+     /** Enable or disable DRAM powerdown states. */
+     bool enableDRAMPowerdown;
+ 
++    /** DDR DIMM-level PIM configuration */
++    const bool enableDdrDimmPim;
++    const std::string pimGranularity;
++    const double pimInternalBwMult;
++    const double pimGflopsPerRank;
++    const Tick pimCmdLaunchLat;
++    const Tick pimSyncReduceLat;
++    const bool pimDualRowBuffer;
++
+     /** The time when stats were last reset used to calculate average power */
+     Tick lastStatsResetTick;
+ 
+@@ -627,6 +657,18 @@ class DRAMInterface : public MemInterface
+         statistics::Formula busUtilRead;
+         statistics::Formula busUtilWrite;
+         statistics::Formula pageHitRate;
++
++        // DDR DIMM-PIM execution and shared-DDR contention stats
++        statistics::Scalar pimOpsSubmitted;
++        statistics::Scalar pimChunksCompleted;
++        statistics::Scalar pimMacOps;
++        statistics::Scalar pimMatrixBytes;
++        statistics::Scalar pimBusyTicks;
++        statistics::Scalar pimWaitHostTicks;
++        statistics::Scalar pimRowConflictsCaused;
++        statistics::Scalar hostPktsBlockedByPim;
++        statistics::Scalar pimCaBusCmds;
++        statistics::Scalar pimDqTransferBytes;
+     };
+ 
+     DRAMStats stats;
+@@ -759,9 +801,29 @@ class DRAMInterface : public MemInterface
+     bool
+     burstReady(MemPacket* pkt) const override
+     {
+-        return ranks[pkt->rank]->inRefIdleState();
++        if (!ranks[pkt->rank]->inRefIdleState()) {
++            return false;
++        }
++        if (enableDdrDimmPim && !pimDualRowBuffer &&
++            !ranks[pkt->rank]->inPimIdleState()) {
++            const_cast<DRAMStats&>(stats).hostPktsBlockedByPim++;
++            return false;
++        }
++        return true;
+     }
+ 
++    /** Submit a DDR DIMM-PIM Decode GEMV operator on the specified rank mask. */
++    void submitPimGemv(uint32_t rank_mask, uint64_t total_macs,
++                       uint64_t total_matrix_bytes, uint64_t input_bytes,
++                       uint64_t output_bytes, uint32_t num_chunks,
++                       Tick inter_chunk_gap_ticks, Tick start_delay_ticks);
++
++    /** Return latest PIM completion tick across all ranks on this channel. */
++    Tick getPimCompleteTick() const;
++
++    /** Return true if all ranks on this channel have finished PIM work. */
++    bool isPimIdle() const;
++
+     /**
+      * This function checks if ranks are actively refreshing and
+      * therefore busy. The function also checks if ranks are in
+-- 
+2.53.0
+

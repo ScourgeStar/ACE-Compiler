@@ -23,11 +23,13 @@ scons setconfig build/X86 RUBY=n
 taskset -c 16-31 scons -j12 build/X86/gem5.fast
 ```
 
-## 2. Planned DDR DIMM-PIM & Shared-Controller Extension (`0004-*`)
+## 2. Validated DDR DIMM-PIM & Shared-Controller Extension (`ace-v1-ddr-pim` branch)
 
-Next simulator work extends the DDR4/DDR5 memory subsystem (`src/mem/mem_ctrl.*`, `src/mem/dram_interface.*`, and multi-channel `configs/ace/`) or couples with calibrated Ramulator2 DDR-PIM timing to model:
-- Rank / bank-group DDR DIMM-PIM GEMV commands sharing DDR channels and controllers with host CPU ACE Prefill streams;
-- Same-rank/bank exclusion vs cross-rank/channel interleaving, row-buffer conflicts, and non-preemptible PIM windows;
-- KV publication writeback (`CLWB`) and visibility handshake latencies.
+On `ssh 13950hx`, branch `ace-v1-ddr-pim` (forked cleanly from `ace-v1-o3`) adds patch #4:
+
+4. `0004-mem-dram-add-ddr-dimm-pim-rank-bankgroup-model.patch`
+   - Extends `DRAMInterface` (`src/mem/DRAMInterface.py`, `src/mem/dram_interface.{hh,cc}`) with a cycle-accurate JEDEC DDR4/DDR5 DIMM-level PIM engine (`rank` / `bank_group` / `all_bank` granularity) sharing host DDR channels, ranks, row buffers, Command/Address (CA) bus (`verifySingleCmd`), and DQ data bus.
+   - Models single-row-buffer rank exclusion & open-row precharge eviction (`pimRowConflictsCaused`, `hostPktsBlockedByPim`), non-preemptible PIM quanta with host wake-up (`restartScheduler`), periodic refresh deferral safety, and optional dual-row-buffer upper bound (`pim_dual_row_buffer=True`).
+   - Exposes PyBind APIs (`submitPimGemv`, `getPimCompleteTick`, `isPimIdle`) and 10 native `DRAMStats` counters for closed-loop x86 ACE O3 + DDR DIMM-PIM co-simulation.
 
 *(Earlier `AceSGPrefetcher` skeleton from the legacy sparse-prefetch direction is archived under `archive/legacy-moe-sparse-prefetch/`.)*

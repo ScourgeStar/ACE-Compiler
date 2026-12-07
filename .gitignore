@@ -19,3 +19,6 @@ __pycache__/
 *.bin
 .DS_Store
 .vscode/
+
+# Raw gem5 m5out per-case dumps (keep aggregated reports/CSVs/JSONs)
+experiments/*/results/*/*/
