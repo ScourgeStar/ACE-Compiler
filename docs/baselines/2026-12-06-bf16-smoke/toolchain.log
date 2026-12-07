@@ -1,0 +1,51 @@
+ACE-Compiler base: aef0319f639116e1a3fc4c4afde3c98688ecf796
+gem5 config repository HEAD: 9ec280322e7fb74e86587ca7ae269068f893f668
+gem5 config tracked state:
+
+LLVM llc: /home/scourgestar/workspace/ace_six_baselines_20261124/llvm/build/bin/llc
+LLVM (http://llvm.org/):
+  LLVM version 24.0.0git
+  DEBUG build.
+  Default target: x86_64-unknown-linux-gnu
+  Host CPU: raptorlake
+
+  Registered Targets:
+    x86    - 32-bit X86: Pentium-Pro and above
+    x86-64 - 64-bit X86: EM64T and AMD64
+LLVM source HEAD: unavailable in the installed source snapshot
+
+Intel SDE: /home/scourgestar/workspace/ace_six_baselines_20261124/tools/sde/sde64
+Intel(R) Software Development Emulator.  Version:  10.13.1 external (0)
+Copyright (C) 2008-2026, Intel Corporation. All rights reserved.
+
+
+gem5 executable selected by the runner: /home/scourgestar/workspace/gem5_ace_bf16_o3/build/X86/gem5.fast
+Version and build date from the simulator startup banner:
+gem5 version 26.0.0.0
+gem5 compiled Nov 29 2026 21:06:05
+
+Host C compiler: /usr/bin/gcc
+gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+Copyright (C) 2025 Free Software Foundation, Inc.
+This is free software; see the source for copying conditions.  There is NO
+warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+
+SHA-256 of source snapshot, executables, config and outputs
+8fd9de4d22a1c1635fb4589351dbd52ed0c27f2305ee82b66dc993a2ba730ae7  source.patch
+f535ff0669235307fbbda13138c135af3898dddbe42e6f038badde7545e7e0a9  README.md
+3dca2ba64f7aeff05299175fced1ceb8189a9906e01d8590ceab5acdb5131f96  scripts/env_13950hx.sh
+bac64b44ddcecaa72ad679ea47e85620542963b84e1e0804eb53fdc23ab6110c  scripts/run_smoke_sde_gem5.sh
+9c494a0b1ddf885c9f914566e8011bc3fddebf47dfb64c169c106975a9479575  tests/smoke/ace_sms_bf16_smoke.ll
+deac9a8c7a62fe281639d14be3e63620ac270c7e09d77a5232b8076c9a90b849  tests/smoke/smoke_driver.c
+9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928  /home/scourgestar/workspace/ace_six_baselines_20261124/llvm/build/bin/llc
+257872adf7e5cb0855c6774539590587238302bdcd90ddfccca074e9c4c4a3f5  /home/scourgestar/workspace/ace_six_baselines_20261124/tools/sde/sde64
+8c49d5c2dbed7be9907ec15adcca482c244abeab39f7c35b117623452c895066  /home/scourgestar/workspace/gem5_ace_bf16_o3/build/X86/gem5.fast
+2b469a67af95580917a4d17d2ef6a461300062dad654456daefa76b2aa8e3791  /home/scourgestar/workspace/gem5/configs/ace/se_o3.py
+7f093fa6c8fd1c39064b33bdcc6460ada5a62c49c546fa88cb9382ddecaf5099  build/smoke/ace_smoke_elf
+9f5c24886b0a65968e92d7c7127c5f3e0032bea1d12c4ae1c7da27dec98a2970  build/smoke/ace_smoke_static.elf
+7f31bde9780e16da5bad1ef5119ed78662dcff3eb0ff35edc59e689e3b8725c2  build/smoke/m5out/config.ini
+ba5f2f1cbf565a3576cba16672584839a6e071f2c73814ee90c2ce970e7f6947  build/smoke/m5out/guest.bin
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  build/smoke/m5out/guest.stderr
+05cbba83e9817cf1ab82801453c7ac322dc7df56120c7a6a4b39800ecf7ebcab  smoke.log
+d482ddcce51cd86cac8698afb31a265b80e726173834cc19f87d33040c0e0b79  interval.json

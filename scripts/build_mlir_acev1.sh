@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build MLIR + LLVM 24 (PR #208408 ACEv1) from local cached source tree on 13950hx_Tailscale.
+# Build MLIR + LLVM 24 (PR #208408 ACEv1) from local cached source tree on `ssh 13950hx`.
 # Note: GCC 15.2.0 has an internal compiler error on two files at -O3; -O2 is fast and safe.
 set -euo pipefail
 source "$(dirname "$0")/env_13950hx.sh"

@@ -3,39 +3,36 @@
 
 include "mlir/Pass/PassBase.td"
 
-def ACELinalgFusion : Pass<"ace-linalg-fusion", "mlir::func::FuncOp"> {
-  let summary = "Fuse RMSNorm/RoPE/SwiGLU/Residual epilogues into ACE tile register lifespans";
-}
-
-def ACEBSRSparsifyAndPack : Pass<"ace-bsr-pack", "mlir::ModuleOp"> {
-  let summary = "Convert structured block-sparse weights into 64-Byte (16x2 BF16) ACE-BSR sub-blocks";
-}
-
-def ACEMultiTileBlocking : Pass<"ace-multi-tile-blocking", "mlir::func::FuncOp"> {
-  let summary = "Dynamic M-aware register blocking across architectural tiles T0..T7";
+def ACEPrefillTileBlocking : Pass<"ace-prefill-tile-blocking", "mlir::func::FuncOp"> {
+  let summary = "AMX-inspired multi-tile (4x2/2x4) register blocking across T0..T7 and tilecfg hoisting";
   let options = [
-    Option<"maxTiles", "max-tiles", "unsigned", "8", "Maximum architectural TMM registers (1..8)">
+    Option<"maxTiles", "max-tiles", "unsigned", "8", "Maximum architectural TMM registers (1..8)">,
+    Option<"tileMBlocks", "tile-m-blocks", "unsigned", "4", "Number of 16-row M blocks in register tile">,
+    Option<"tileNBlocks", "tile-n-blocks", "unsigned", "2", "Number of 16-col N blocks in register tile">
   ];
 }
 
-def ACESwingModuloPipelining : Pass<"ace-sms-pipelining", "mlir::func::FuncOp"> {
-  let summary = "4-stage Swing Modulo Scheduling (ACE-SMS) over non-zero 64B sub-blocks";
+def ACEKVLayoutEpilogueFusion : Pass<"ace-kv-layout-fusion", "mlir::func::FuncOp"> {
+  let summary = "Fuse DDR DIMM-PIM bank-balanced KV layout formatting into ACE TILEMOVROW epilogues";
   let options = [
-    Option<"topLatency", "top-latency", "unsigned", "8", "TOP2BF16PS execution latency in cycles">,
-    Option<"topIssueInterval", "top-issue-interval", "unsigned", "2", "Minimum cycles between TOP issues">
+    Option<"numChannels", "num-channels", "unsigned", "2", "Number of host DDR channels">,
+    Option<"pimGranularity", "pim-granularity", "unsigned", "1", "0=channel, 1=rank, 2=bank-group">
   ];
 }
 
-def ACESGPrefetchInsertion : Pass<"ace-sg-prefetch", "mlir::func::FuncOp"> {
-  let summary = "Insert descriptor-driven Scatter-Gather Cache Prefetcher configurations";
+def ACEDDRPIMPartition : Pass<"ace-ddr-pim-partition", "mlir::func::FuncOp"> {
+  let summary = "Cost-model-driven operator partitioning between CPU ACE Prefill and DDR DIMM-PIM Decode";
   let options = [
-    Option<"dramLatencyCycles", "dram-latency", "unsigned", "160", "Target memory latency in core cycles">,
-    Option<"l1dMshrWatermark", "l1d-mshr-watermark", "unsigned", "10", "L1D MSHR occupancy threshold out of 16">
+    Option<"effectiveMBreakeven", "m-breakeven", "unsigned", "8", "Effective token rows threshold below which GEMV prefers DDR-PIM">,
+    Option<"pipelineMode", "pipeline-mode", "unsigned", "0", "0=auto, 1=cross-request, 2=subbatch, 3=single-prompt-chunked">
   ];
 }
 
-def ACEOptionalPIMPartition : Pass<"ace-optional-pim-partition", "mlir::func::FuncOp"> {
-  let summary = "Optional extension: partition low-batch MoE cold experts to DRAM-PIM regions";
+def ACEAccessProfileEmission : Pass<"ace-emit-access-profile", "mlir::func::FuncOp"> {
+  let summary = "Emit per-chunk memory access profiles, KV publication boundaries, and preemption points";
+  let options = [
+    Option<"chunkTokens", "chunk-tokens", "unsigned", "64", "Target Prefill chunk size in tokens">
+  ];
 }
 
 #endif // ACE_TRANSFORMS_PASSES_TD

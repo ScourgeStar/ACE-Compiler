@@ -57,7 +57,7 @@ def ACE_TileMovRowOp : ACE_Op<"tilemovrow", [Pure]> {
 }
 
 def ACE_TCvtRowPS2BF16Op : ACE_Op<"tcvtrowps2bf16", [Pure]> {
-  let summary = "Convert two FP32 tile rows or high/low halves into packed BF16 ZMM (TCVTROWPS2BF16[H,L])";
+  let summary = "Convert FP32 tile rows into packed BF16 ZMM vector (TCVTROWPS2BF16[H,L])";
   let arguments = (ins
     I16Attr:$rows,
     I16Attr:$col_bytes,
@@ -68,27 +68,60 @@ def ACE_TCvtRowPS2BF16Op : ACE_Op<"tcvtrowps2bf16", [Pure]> {
   let results = (outs VectorOfLengthAndType<[32], [BF16]>:$bf16_vec);
 }
 
-def ACE_SGPrefetchConfigOp : ACE_Op<"sg_prefetch_config", []> {
-  let summary = "Configure microarchitectural Scatter-Gather Cache Prefetcher stream descriptor";
+def ACE_KVPublishOp : ACE_Op<"kv_publish", []> {
+  let summary = "Publish a completed Prefill chunk KV block into DDR DIMM-PIM layout";
   let description = [{
-    Emitted by `ACESGPrefetchInsertionPass` prior to a sparse BSR k-reduction loop
-    or MoE token-gather loop. Lowers to the lightweight `ace_sg_desc_t` descriptor
-    write recognized by `AceSGPrefetcher` in gem5.
+    Marks the completion and visibility boundary of a Prefill chunk's K/V cache
+    written directly in a DDR DIMM-PIM bank-balanced layout by the fused ACE
+    TILEMOVROW/TCVTROWPS2BF16 epilogue.
   }];
   let arguments = (ins
-    I32Attr:$stream_id,
-    AnyMemRef:$data_base,
-    AnyMemRef:$index_base,
-    I32:$num_entries,
-    I32Attr:$subblock_bytes,
-    I32Attr:$lead_distance,
-    I32Attr:$mshr_watermark
+    AnyMemRef:$kv_buffer,
+    I32Attr:$layer_id,
+    I32Attr:$kv_head_begin,
+    I32Attr:$kv_head_count,
+    I32:$token_begin,
+    I32:$token_count,
+    I32Attr:$pim_layout_kind
   );
 }
 
-def ACE_PIMOffloadRegionOp : ACE_Op<"pim_offload_region", [SingleBlockImplicitTerminator<"YieldOp">]> {
-  let summary = "Optional extension hook marking memory-bound cold-expert GEMV for DRAM-PIM";
-  let arguments = (ins I32Attr:$min_batch_threshold);
+def ACE_DDRPIMGEMVOp : ACE_Op<"ddr_pim_gemv", []> {
+  let summary = "Offload a memory-bound Decode GEMV operator to DDR DIMM-level PIM";
+  let description = [{
+    Represents a bank-group or rank-local GEMV executed in DDR DIMM-PIM
+    (e.g., Decode KV-cache Attention QK^T / SV or low-M linear projection).
+    Lowers to a runtime `ace_ddr_pim_gemv_desc_t` submission descriptor.
+  }];
+  let arguments = (ins
+    AnyMemRef:$input_vec,
+    AnyMemRef:$weight_or_kv,
+    AnyMemRef:$output_vec,
+    I32Attr:$m_eff,
+    I32Attr:$n_dim,
+    I32Attr:$k_dim,
+    I32Attr:$partition_mode
+  );
+}
+
+def ACE_AccessProfileOp : ACE_Op<"access_profile", []> {
+  let summary = "Attach compiler-extracted chunk memory access profile for heterogeneous scheduling";
+  let arguments = (ins
+    I32Attr:$chunk_id,
+    I64Attr:$flops,
+    I64Attr:$dram_read_bytes,
+    I64Attr:$dram_write_bytes,
+    I64Attr:$kv_publish_bytes,
+    BoolAttr:$preemptible_boundary
+  );
+}
+
+def ACE_HeteroStageOp : ACE_Op<"hetero_stage", [SingleBlockImplicitTerminator<"YieldOp">]> {
+  let summary = "Structured region marking a Prefill or Decode stage in the ACE/DDR-PIM pipeline";
+  let arguments = (ins
+    I32Attr:$stage_kind,
+    I32Attr:$pipeline_mode
+  );
   let regions = (region SizedRegion<1>:$body);
 }
 

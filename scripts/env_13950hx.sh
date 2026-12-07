@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Standard environment paths on ssh `13950hx_Tailscale` (/home/scourgestar/workspace)
+# Standard environment paths on `ssh 13950hx` (/home/scourgestar/workspace)
 
 export ACE_WORKSPACE="${ACE_WORKSPACE:-/home/scourgestar/workspace}"
 export ACE_LLVM_ROOT="${ACE_WORKSPACE}/ace_six_baselines_20261124/llvm"

@@ -1,0 +1,169 @@
+diff --git a/README.md b/README.md
+index d091de1c397757af85fa992a7b964cfda4864de1..748c94304eb832555634c41cdef85fb57d5f87d7 100644
+--- a/README.md
++++ b/README.md
+@@ -35,14 +35,14 @@ ACE-Compiler/
+ ├── python/ace_compiler/             # Thin Python frontend & 64B ACE-BSR weight packer
+ ├── third_party/gem5-patches/        # Clean `gem5 v26.0` patches (`ace-v1-o3` branch) + `AceSGPrefetcher` skeleton
+ ├── scripts/                         # Toolchain setup, MLIR+ACEv1 builder, and SDE+gem5 smoke runner
+-└── tests/smoke/                     # Day-0 verified 4-tile ACE-BSR sparse BF16 kernel (`llc` + SDE + gem5 O3)
++└── tests/smoke/                     # ACE-BSR sparse BF16 smoke kernel with four output panels
+ ```
+ 
+ ## Quickstart Verification (on `13950hx_Tailscale`)
+ 
+ ```bash
+-# 1. Run Day-0 functional + timing smoke verification (LLVM 24 ACEv1 -> Intel SDE -> gem5 O3)
+-bash scripts/run_smoke_sde_gem5.sh
++# 1. Run the BF16 functional smoke test with LLVM 24 ACEv1, Intel SDE, and gem5 O3
++bash scripts/run_smoke_sde_gem5.sh --with-gem5
+ 
+ # 2. Build MLIR + LLVM 24 ACEv1 toolchain (if not yet built in build-mlir-acev1)
+ bash scripts/build_mlir_acev1.sh
+diff --git a/scripts/run_smoke_sde_gem5.sh b/scripts/run_smoke_sde_gem5.sh
+index ab97cfd6fe8985d81ba405d9ccbcd08a9dcfb28b..f6cb1ab8df5f631625da84c65cb468d839a1fb24 100755
+--- a/scripts/run_smoke_sde_gem5.sh
++++ b/scripts/run_smoke_sde_gem5.sh
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env bash
+ # Compile the Day-0 ACE-BSR sparse BF16 smoke kernel with LLVM 24 ACEv1 (`llc`)
+-# and verify bit-accurate execution under Intel SDE (-future-ag) (and gem5 with --with-gem5).
++# and check FP32 results under Intel SDE (-future-ag) and optionally gem5.
+ set -euo pipefail
+ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ source "${REPO_ROOT}/scripts/env_13950hx.sh"
+@@ -45,11 +45,14 @@ if [[ "${1:-}" == "--with-gem5" ]]; then
+     fi
+   done
+ 
+-  if [ -n "$GEM5_BIN" ]; then
+-    echo "=== 2. gem5 ACE O3 Timing Verification (${GEM5_BIN}) ==="
+-    "$GEM5_BIN" -d "${BUILD_DIR}/m5out" \
+-      "${ACE_GEM5_ROOT}/configs/ace/se_o3.py" --scope whole --cpu o3 \
+-      "${BUILD_DIR}/ace_smoke_static.elf"
+-    cat "${BUILD_DIR}/m5out/guest.bin"
++  if [ -z "$GEM5_BIN" ]; then
++    echo "gem5 requested but no executable was found in the configured paths." >&2
++    exit 1
+   fi
++
++  echo "=== 2. gem5 ACE O3 Functional Verification (${GEM5_BIN}) ==="
++  "$GEM5_BIN" -d "${BUILD_DIR}/m5out" \
++    "${ACE_GEM5_ROOT}/configs/ace/se_o3.py" --scope whole --cpu o3 \
++    "${BUILD_DIR}/ace_smoke_static.elf"
++  cat "${BUILD_DIR}/m5out/guest.bin"
+ fi
+diff --git a/tests/smoke/ace_sms_bf16_smoke.ll b/tests/smoke/ace_sms_bf16_smoke.ll
+index 2971ffa4c0a9e47536f24b6f649140f1616dd463..eb25534a01253c20d806606a6a8a85d99c2b382c 100644
+--- a/tests/smoke/ace_sms_bf16_smoke.ll
++++ b/tests/smoke/ace_sms_bf16_smoke.ll
+@@ -1,4 +1,4 @@
+-; Day-0 Smoke Kernel: 4-Tile (T0..T3, M=16 x N=64) ACE-BSR Structured-Sparse BF16 GEMM
++; ACE-BSR BF16 GEMM smoke kernel (M=16 x N=64), with four output panels processed serially.
+ ; Uses exact LLVM 24 (PR #208408) ACEv1 intrinsics (`top2bf16ps` + `tilemovrow`).
+ ; Computes C[16, 64] = A_dense[16, K] * W_bsr[64, K]^T over non-zero 64-Byte (16x2) sub-blocks.
+ 
+diff --git a/tests/smoke/smoke_driver.c b/tests/smoke/smoke_driver.c
+index 784ef227e957fc770e7eda380b700face3bf047c..5fd279947d303df6e9f254271d915c1242263d62 100644
+--- a/tests/smoke/smoke_driver.c
++++ b/tests/smoke/smoke_driver.c
+@@ -6,7 +6,6 @@
+ #include <string.h>
+ 
+ #include "ace/Runtime/ace_bsr.h"
+-#include "ace/Runtime/ace_sg_prefetch_abi.h"
+ 
+ extern void ace_bsr_1x4_bf16_kernel(
+     const uint16_t *a_pairs,
+@@ -38,7 +37,8 @@ int main(void) {
+     for (uint32_t m = 0; m < M; ++m) {
+         for (uint32_t kp = 0; kp < K_PAIRS; ++kp) {
+             for (uint32_t p = 0; p < 2; ++p) {
+-                float val = 0.05f * (float)(((m * 7u + kp * 3u + p) % 13u) - 6);
++                int sample = (int)((m * 7u + kp * 3u + p) % 13u) - 6;
++                float val = 0.05f * (float)sample;
+                 a_pairs[kp * 32u + m * 2u + p] = ace_fp32_to_bf16_rne(val);
+             }
+         }
+@@ -60,7 +60,8 @@ int main(void) {
+                     for (uint32_t p = 0; p < 2; ++p) {
+                         uint32_t n = nb * 16u + lane;
+                         uint32_t k = kp * 2u + p;
+-                        float wv = 0.03125f * (float)(((n * 5u + k * 11u) % 17u) - 8);
++                        int sample = (int)((n * 5u + k * 11u) % 17u) - 8;
++                        float wv = 0.03125f * (float)sample;
+                         uint16_t bits = ace_fp32_to_bf16_rne(wv);
+                         w_dense[n * K + k] = bits;
+                         w_values[nnzb * 32u + lane * 2u + p] = bits;
+@@ -75,19 +76,10 @@ int main(void) {
+     float *c_ace = (float *)alloc_aligned64(M * N * sizeof(float));
+     float *c_ref = (float *)alloc_aligned64(M * N * sizeof(float));
+ 
+-    ace_sg_desc_t desc = {
+-        .magic = ACE_SG_DESC_MAGIC,
+-        .data_base_va = (uint64_t)(uintptr_t)a_pairs,
+-        .index_base_va = (uint64_t)(uintptr_t)k_pair_idx,
+-        .num_indices = nnzb,
+-        .elem_stride_bytes = 64,
+-        .stream_id = 0,
+-        .index_bytes = 2,
+-        .l1d_mshr_watermark = 10,
+-        .lead_distance = 16,
+-        .target_hint = ACE_SG_HINT_L1D_ADAPTIVE,
+-    };
+-    ace_sg_prefetch_arm(&desc);
++    /* A missing output store must fail even when the expected value is zero. */
++    for (uint32_t i = 0; i < M * N; ++i) {
++        c_ace[i] = NAN;
++    }
+ 
+     ace_bsr_1x4_bf16_kernel(a_pairs, block_ptr, k_pair_idx, w_values, c_ace, N);
+ 
+@@ -95,20 +87,33 @@ int main(void) {
+         for (uint32_t n = 0; n < N; ++n) {
+             float acc = 0.0f;
+             for (uint32_t kp = 0; kp < K_PAIRS; ++kp) {
+-                for (uint32_t p = 0; p < 2; ++p) {
+-                    float av = ace_bf16_to_fp32(a_pairs[kp * 32u + m * 2u + p]);
+-                    float wv = ace_bf16_to_fp32(w_dense[n * K + kp * 2u + p]);
+-                    acc += av * wv;
+-                }
++                const uint16_t *a = a_pairs + kp * 32u + m * 2u;
++                const uint16_t *w = w_dense + n * K + kp * 2u;
++                /* TOP2BF16PS adds the two products before updating the tile. */
++                float pair = ace_bf16_to_fp32(a[0]) * ace_bf16_to_fp32(w[0])
++                           + ace_bf16_to_fp32(a[1]) * ace_bf16_to_fp32(w[1]);
++                acc += pair;
+             }
+             c_ref[m * N + n] = acc;
+         }
+     }
+ 
++    const float abs_tolerance = 1e-5f;
+     float max_diff = 0.0f;
+     for (uint32_t i = 0; i < M * N; ++i) {
+-        float d = fabsf(c_ace[i] - c_ref[i]);
+-        if (d > max_diff) max_diff = d;
++        float actual = c_ace[i];
++        float expected = c_ref[i];
++        float diff = fabsf(actual - expected);
++        if (!isfinite(actual) || !isfinite(expected) || diff > abs_tolerance) {
++            fprintf(stderr,
++                    "[ACE-Smoke] mismatch at row %u, column %u: got %.9g, expected %.9g "
++                    "(absolute difference %.9g, tolerance %.9g)\n",
++                    i / N, i % N, actual, expected, diff, abs_tolerance);
++            return EXIT_FAILURE;
++        }
++        if (diff > max_diff) {
++            max_diff = diff;
++        }
+     }
+ 
+     printf("[ACE-Smoke] M=%u N=%u K=%u nnz_64B_blocks=%u/%u (sparsity=%.1f%%) max_abs_diff=%.8f\n",
+@@ -116,5 +121,5 @@ int main(void) {
+            100.0 * (1.0 - (double)nnzb / (double)(N_BLOCKS * K_PAIRS)),
+            max_diff);
+ 
+-    return (max_diff <= 1e-5f) ? 0 : 1;
++    return EXIT_SUCCESS;
+ }

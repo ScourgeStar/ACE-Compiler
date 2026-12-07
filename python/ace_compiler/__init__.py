@@ -1,3 +1,21 @@
-"""ACE-Compiler Python frontend & ACE-BSR weight packing utilities."""
+"""ACE-Compiler Python analytical cost model and experiment tooling."""
 
-__version__ = "0.1.0"
+from .cost_model import (
+    DDRDIMMPIMConfig,
+    ACEHostConfig,
+    kv_cache_bytes,
+    linear_arithmetic_intensity,
+    estimate_ace_linear_ns,
+    estimate_ddr_pim_gemv_ns,
+    evaluate_overlap_benefit,
+)
+
+__all__ = [
+    "DDRDIMMPIMConfig",
+    "ACEHostConfig",
+    "kv_cache_bytes",
+    "linear_arithmetic_intensity",
+    "estimate_ace_linear_ns",
+    "estimate_ddr_pim_gemv_ns",
+    "evaluate_overlap_benefit",
+]

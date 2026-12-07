@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ACE_ENABLE_MLIR "Build out-of-tree MLIR ACE dialect and passes" ON)
-option(ACE_ENABLE_PIM_EXT "Build optional DRAM-PIM partition pass hooks" OFF)
+option(ACE_ENABLE_DDR_PIM "Enable DDR DIMM-PIM heterogeneous partition and profile passes" ON)
 
 include_directories(${PROJECT_SOURCE_DIR}/include)
 
@@ -25,6 +25,9 @@ if(ACE_ENABLE_MLIR)
   include_directories(${LLVM_INCLUDE_DIRS} ${MLIR_INCLUDE_DIRS})
   include_directories(${PROJECT_BINARY_DIR}/include)
   add_definitions(${LLVM_DEFINITIONS})
+  if(ACE_ENABLE_DDR_PIM)
+    add_definitions(-DACE_ENABLE_DDR_PIM=1)
+  endif()
 
   add_subdirectory(include/ace)
   add_subdirectory(lib)

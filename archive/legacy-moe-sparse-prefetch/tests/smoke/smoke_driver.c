@@ -6,7 +6,6 @@
 #include <string.h>
 
 #include "ace/Runtime/ace_bsr.h"
-#include "ace/Runtime/ace_sg_prefetch_abi.h"
 
 extern void ace_bsr_1x4_bf16_kernel(
     const uint16_t *a_pairs,
@@ -38,7 +37,8 @@ int main(void) {
     for (uint32_t m = 0; m < M; ++m) {
         for (uint32_t kp = 0; kp < K_PAIRS; ++kp) {
             for (uint32_t p = 0; p < 2; ++p) {
-                float val = 0.05f * (float)(((m * 7u + kp * 3u + p) % 13u) - 6);
+                int sample = (int)((m * 7u + kp * 3u + p) % 13u) - 6;
+                float val = 0.05f * (float)sample;
                 a_pairs[kp * 32u + m * 2u + p] = ace_fp32_to_bf16_rne(val);
             }
         }
@@ -60,7 +60,8 @@ int main(void) {
                     for (uint32_t p = 0; p < 2; ++p) {
                         uint32_t n = nb * 16u + lane;
                         uint32_t k = kp * 2u + p;
-                        float wv = 0.03125f * (float)(((n * 5u + k * 11u) % 17u) - 8);
+                        int sample = (int)((n * 5u + k * 11u) % 17u) - 8;
+                        float wv = 0.03125f * (float)sample;
                         uint16_t bits = ace_fp32_to_bf16_rne(wv);
                         w_dense[n * K + k] = bits;
                         w_values[nnzb * 32u + lane * 2u + p] = bits;
@@ -75,19 +76,10 @@ int main(void) {
     float *c_ace = (float *)alloc_aligned64(M * N * sizeof(float));
     float *c_ref = (float *)alloc_aligned64(M * N * sizeof(float));
 
-    ace_sg_desc_t desc = {
-        .magic = ACE_SG_DESC_MAGIC,
-        .data_base_va = (uint64_t)(uintptr_t)a_pairs,
-        .index_base_va = (uint64_t)(uintptr_t)k_pair_idx,
-        .num_indices = nnzb,
-        .elem_stride_bytes = 64,
-        .stream_id = 0,
-        .index_bytes = 2,
-        .l1d_mshr_watermark = 10,
-        .lead_distance = 16,
-        .target_hint = ACE_SG_HINT_L1D_ADAPTIVE,
-    };
-    ace_sg_prefetch_arm(&desc);
+    /* A missing output store must fail even when the expected value is zero. */
+    for (uint32_t i = 0; i < M * N; ++i) {
+        c_ace[i] = NAN;
+    }
 
     ace_bsr_1x4_bf16_kernel(a_pairs, block_ptr, k_pair_idx, w_values, c_ace, N);
 
@@ -95,20 +87,33 @@ int main(void) {
         for (uint32_t n = 0; n < N; ++n) {
             float acc = 0.0f;
             for (uint32_t kp = 0; kp < K_PAIRS; ++kp) {
-                for (uint32_t p = 0; p < 2; ++p) {
-                    float av = ace_bf16_to_fp32(a_pairs[kp * 32u + m * 2u + p]);
-                    float wv = ace_bf16_to_fp32(w_dense[n * K + kp * 2u + p]);
-                    acc += av * wv;
-                }
+                const uint16_t *a = a_pairs + kp * 32u + m * 2u;
+                const uint16_t *w = w_dense + n * K + kp * 2u;
+                /* TOP2BF16PS adds the two products before updating the tile. */
+                float pair = ace_bf16_to_fp32(a[0]) * ace_bf16_to_fp32(w[0])
+                           + ace_bf16_to_fp32(a[1]) * ace_bf16_to_fp32(w[1]);
+                acc += pair;
             }
             c_ref[m * N + n] = acc;
         }
     }
 
+    const float abs_tolerance = 1e-5f;
     float max_diff = 0.0f;
     for (uint32_t i = 0; i < M * N; ++i) {
-        float d = fabsf(c_ace[i] - c_ref[i]);
-        if (d > max_diff) max_diff = d;
+        float actual = c_ace[i];
+        float expected = c_ref[i];
+        float diff = fabsf(actual - expected);
+        if (!isfinite(actual) || !isfinite(expected) || diff > abs_tolerance) {
+            fprintf(stderr,
+                    "[ACE-Smoke] mismatch at row %u, column %u: got %.9g, expected %.9g "
+                    "(absolute difference %.9g, tolerance %.9g)\n",
+                    i / N, i % N, actual, expected, diff, abs_tolerance);
+            return EXIT_FAILURE;
+        }
+        if (diff > max_diff) {
+            max_diff = diff;
+        }
     }
 
     printf("[ACE-Smoke] M=%u N=%u K=%u nnz_64B_blocks=%u/%u (sparsity=%.1f%%) max_abs_diff=%.8f\n",
@@ -116,5 +121,5 @@ int main(void) {
            100.0 * (1.0 - (double)nnzb / (double)(N_BLOCKS * K_PAIRS)),
            max_diff);
 
-    return (max_diff <= 1e-5f) ? 0 : 1;
+    return EXIT_SUCCESS;
 }

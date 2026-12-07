@@ -1,0 +1,17 @@
+{
+  "settings": {
+    "scope": "whole",
+    "cpu": "o3",
+    "ace_top_latency": 8,
+    "ace_top_issue_interval": 2,
+    "num_ace_units": 1,
+    "ace_move_latency": 1,
+    "num_ace_move_units": 1,
+    "physical_tile_registers": 64,
+    "max_ticks": 5000000000
+  },
+  "events": [],
+  "exit_tick": 890486000,
+  "exit_cause": "exiting with last active thread context",
+  "exit_code": 0
+}

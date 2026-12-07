@@ -1,0 +1,125 @@
+#ifndef ACE_RUNTIME_DDR_PIM_ABI_H
+#define ACE_RUNTIME_DDR_PIM_ABI_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Shared Compiler <-> Runtime ABI for Heterogeneous x86 ACE Prefill + DDR DIMM-PIM Decode
+ *
+ * Architectural assumptions (matching DDR4/DDR5 x86 server platform):
+ *   - Prefill GEMM executes on host CPU ACE v1.15 Palette 2 outer-product engine
+ *     (T0..T7, ZMM inputs, TILEMOVROW / TCVTROWPS2BF16 epilogues).
+ *   - Decode GEMV executes on DDR DIMM-level PIM units (channel / rank / bank-group
+ *     granularity) sharing host DDR memory controllers and physical address space.
+ *   - Pipeline parallelism mode is parameterized for controlled experimental selection.
+ */
+
+typedef enum ace_pipeline_mode {
+    ACE_PIPE_SERIAL                = 0, /* Serial heterogeneous baseline (no overlap) */
+    ACE_PIPE_CROSS_REQUEST         = 1, /* Mode A: Req A PIM-Decode || Req B ACE-Prefill */
+    ACE_PIPE_SUBBATCH_INTERLEAVE   = 2, /* Mode B: Sub-batch 1 PIM || Sub-batch 2 ACE */
+    ACE_PIPE_SINGLE_PROMPT_CHUNKED = 3  /* Mode C: Chunked single-prompt + online KV handoff */
+} ace_pipeline_mode_t;
+
+typedef enum ace_ddr_pim_granularity {
+    ACE_PIM_GRAN_CHANNEL    = 0,
+    ACE_PIM_GRAN_RANK       = 1,
+    ACE_PIM_GRAN_BANK_GROUP = 2,
+    ACE_PIM_GRAN_ALL_BANK   = 3
+} ace_ddr_pim_granularity_t;
+
+typedef enum ace_kv_layout_kind {
+    ACE_KV_LAYOUT_ROW_MAJOR_CPU   = 0, /* Standard CPU layout (requires host repack for PIM) */
+    ACE_KV_LAYOUT_DDR_PIM_BALANCED = 1 /* Fused epilogue write in PIM bank-balanced layout */
+} ace_kv_layout_kind_t;
+
+typedef enum ace_dtype_kind {
+    ACE_DTYPE_BF16 = 0,
+    ACE_DTYPE_FP16 = 1,
+    ACE_DTYPE_INT8 = 2
+} ace_dtype_kind_t;
+
+/*
+ * Compiler-emitted memory access profile for a candidate Prefill chunk.
+ * Used by the heterogeneous scheduler to estimate shared-DDR contention before
+ * admitting a Prefill chunk concurrently with ready DDR DIMM-PIM Decode ops.
+ */
+typedef struct __attribute__((aligned(64))) ace_chunk_profile {
+    uint32_t request_id;
+    uint32_t layer_id;
+    uint32_t chunk_id;
+    uint32_t token_count;         /* Effective M for Prefill chunk */
+    uint64_t flops;               /* Total FLOPs (2 * M * K * N) */
+    uint64_t dram_read_bytes;     /* Estimated host DRAM read volume */
+    uint64_t dram_write_bytes;    /* Estimated host DRAM write volume */
+    uint64_t kv_publish_bytes;    /* Bytes of K+V published by this chunk */
+    uint64_t est_cpu_cycles;      /* Calibrated ACE kernel cycle estimate */
+    uint64_t weight_base_va;      /* Virtual base of weight tensor slice */
+    uint64_t kv_base_va;          /* Virtual base of KV target slice */
+    uint32_t preemptible_boundary;/* 1 if chunk boundary is safe to pause/yield */
+    uint32_t reserved;
+} ace_chunk_profile_t;
+
+/*
+ * KV cache handoff descriptor tracking ownership and visibility between
+ * CPU ACE Prefill producer and DDR DIMM-PIM Decode consumer.
+ */
+typedef struct __attribute__((aligned(64))) ace_kv_handoff_desc {
+    uint32_t request_id;
+    uint32_t layer_id;
+    uint32_t kv_head_begin;
+    uint32_t kv_head_count;
+    uint32_t token_begin;
+    uint32_t token_count;
+    uint32_t layout_kind;         /* enum ace_kv_layout_kind */
+    uint32_t dtype;               /* enum ace_dtype_kind */
+    uint64_t k_base_va;
+    uint64_t v_base_va;
+    uint64_t version;             /* Monotonic publication sequence number */
+    uint32_t ddr_channel_mask;    /* Bitmask of touched DDR channels */
+    uint32_t ddr_rank_mask;       /* Bitmask of touched DDR ranks */
+} ace_kv_handoff_desc_t;
+
+/*
+ * DDR DIMM-PIM Decode GEMV offload command descriptor.
+ */
+typedef struct __attribute__((aligned(64))) ace_ddr_pim_gemv_desc {
+    uint32_t request_id;
+    uint32_t layer_id;
+    uint32_t m_eff;               /* Effective token rows (typically 1..8) */
+    uint32_t n_dim;               /* Output dimension (or sequence length S for QK^T) */
+    uint32_t k_dim;               /* Reduction dimension */
+    uint32_t dtype;               /* enum ace_dtype_kind */
+    uint32_t granularity;         /* enum ace_ddr_pim_granularity */
+    uint32_t ddr_channel_mask;    /* Target DDR channels */
+    uint32_t ddr_rank_mask;       /* Target DDR ranks */
+    uint32_t non_preempt_ns;      /* Non-preemptible PIM command window (ns) */
+    uint64_t input_va;
+    uint64_t matrix_or_kv_va;
+    uint64_t output_va;
+    uint64_t dep_kv_version;      /* Required KV publication version before launch */
+} ace_ddr_pim_gemv_desc_t;
+
+static inline float ace_bf16_to_fp32(uint16_t b) {
+    union { uint32_t u; float f; } v;
+    v.u = ((uint32_t)b) << 16;
+    return v.f;
+}
+
+static inline uint16_t ace_fp32_to_bf16_rne(float x) {
+    union { float f; uint32_t u; } v;
+    v.f = x;
+    uint32_t rounding_bias = 0x00007FFFu + ((v.u >> 16) & 1u);
+    return (uint16_t)((v.u + rounding_bias) >> 16);
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ACE_RUNTIME_DDR_PIM_ABI_H */

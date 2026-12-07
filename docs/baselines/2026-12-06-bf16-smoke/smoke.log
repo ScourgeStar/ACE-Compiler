@@ -1,0 +1,35 @@
+source_base_commit=aef0319f639116e1a3fc4c4afde3c98688ecf796
+started_at=2026-12-06T14:57:29+08:00
+command=bash scripts/run_smoke_sde_gem5.sh --with-gem5
+run_dir=/tmp/ace-bf16-baseline.ft8kgm
+=== 1. Intel SDE (-future-ag) Functional Verification ===
+[ACE-Smoke] M=16 N=64 K=128 nnz_64B_blocks=128/256 (sparsity=50.0%) max_abs_diff=0.00000000
+=== 2. gem5 ACE O3 Functional Verification (/home/scourgestar/workspace/gem5_ace_bf16_o3/build/X86/gem5.fast) ===
+warn: Max ticks has already been set prior to setting it through the run call. In these cases the max ticks set through the `run` function is used
+Global frequency set at 1000000000000 ticks per second
+warn: No dot file generated. Please install pydot to generate the dot file and pdf.
+src/mem/dram_interface.cc:691: warn: DRAM device capacity (16384 Mbytes) does not match the address range assigned (512 Mbytes)
+src/base/statistics.hh:279: warn: One of the stats is a legacy stat. Legacy stat is a stat that does not belong to any statistics::Group. Legacy stat is deprecated.
+src/base/stats/storage.hh:278: warn: Bucket size (4) does not divide range [1:32] into equal-sized buckets. Rounding up.
+src/base/stats/storage.hh:278: warn: Bucket size (4) does not divide range [1:8] into equal-sized buckets. Rounding up.
+src/base/remote_gdb.cc:418: warn: Sockets disabled, not accepting gdb connections
+gem5 Simulator System.  https://www.gem5.org
+gem5 is copyrighted software; use the --copyright option for details.
+
+gem5 version 26.0.0.0
+gem5 compiled Nov 29 2026 21:06:05
+gem5 started Dec  6 2026 14:57:30
+gem5 executing on 13950hx, pid 955803
+command line: /home/scourgestar/workspace/gem5_ace_bf16_o3/build/X86/gem5.fast -d /tmp/ace-bf16-baseline.ft8kgm/build/smoke/m5out /home/scourgestar/workspace/gem5/configs/ace/se_o3.py --scope whole --cpu o3 /tmp/ace-bf16-baseline.ft8kgm/build/smoke/ace_smoke_static.elf
+
+info: Standard input is not a terminal, disabling listeners.
+src/sim/syscall_emul.cc:86: warn: ignoring syscall set_robust_list(...)
+src/sim/syscall_emul.cc:86: warn: ignoring syscall rseq(...)
+src/sim/mem_state.cc:443: info: Increasing stack size by one page.
+src/sim/syscall_emul.hh:1123: warn: readlink() called on '/proc/self/exe' may yield unexpected results in various settings.
+      Returning '/tmp/ace-bf16-baseline.ft8kgm/build/smoke/ace_smoke_static.elf'
+src/sim/syscall_emul.cc:86: warn: ignoring syscall mprotect(...)
+Guest exited cleanly at tick 890486000
+[ACE-Smoke] M=16 N=64 K=128 nnz_64B_blocks=128/256 (sparsity=50.0%) max_abs_diff=0.00000000
+runner_exit=0
+finished_at=2026-12-06T14:57:37+08:00

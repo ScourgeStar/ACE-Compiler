@@ -1,4 +1,4 @@
-; Day-0 Smoke Kernel: 4-Tile (T0..T3, M=16 x N=64) ACE-BSR Structured-Sparse BF16 GEMM
+; ACE-BSR BF16 GEMM smoke kernel (M=16 x N=64), with four output panels processed serially.
 ; Uses exact LLVM 24 (PR #208408) ACEv1 intrinsics (`top2bf16ps` + `tilemovrow`).
 ; Computes C[16, 64] = A_dense[16, K] * W_bsr[64, K]^T over non-zero 64-Byte (16x2) sub-blocks.
 

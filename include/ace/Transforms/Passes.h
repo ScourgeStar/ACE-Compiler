@@ -5,12 +5,10 @@
 
 namespace mlir::ace {
 
-std::unique_ptr<Pass> createACELinalgFusionPass();
-std::unique_ptr<Pass> createACEBSRSparsifyAndPackPass();
-std::unique_ptr<Pass> createACEMultiTileBlockingPass();
-std::unique_ptr<Pass> createACESwingModuloPipeliningPass();
-std::unique_ptr<Pass> createACESGPrefetchInsertionPass();
-std::unique_ptr<Pass> createACEOptionalPIMPartitionPass();
+std::unique_ptr<Pass> createACEPrefillTileBlockingPass();
+std::unique_ptr<Pass> createACEKVLayoutEpilogueFusionPass();
+std::unique_ptr<Pass> createACEDDRPIMPartitionPass();
+std::unique_ptr<Pass> createACEAccessProfileEmissionPass();
 
 #define GEN_PASS_REGISTRATION
 #include "ace/Transforms/Passes.h.inc"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compile the Day-0 ACE-BSR sparse BF16 smoke kernel with LLVM 24 ACEv1 (`llc`)
-# and verify bit-accurate execution under Intel SDE (-future-ag) (and gem5 with --with-gem5).
+# and check FP32 results under Intel SDE (-future-ag) and optionally gem5.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "${REPO_ROOT}/scripts/env_13950hx.sh"
@@ -45,11 +45,14 @@ if [[ "${1:-}" == "--with-gem5" ]]; then
     fi
   done
 
-  if [ -n "$GEM5_BIN" ]; then
-    echo "=== 2. gem5 ACE O3 Timing Verification (${GEM5_BIN}) ==="
-    "$GEM5_BIN" -d "${BUILD_DIR}/m5out" \
-      "${ACE_GEM5_ROOT}/configs/ace/se_o3.py" --scope whole --cpu o3 \
-      "${BUILD_DIR}/ace_smoke_static.elf"
-    cat "${BUILD_DIR}/m5out/guest.bin"
+  if [ -z "$GEM5_BIN" ]; then
+    echo "gem5 requested but no executable was found in the configured paths." >&2
+    exit 1
   fi
+
+  echo "=== 2. gem5 ACE O3 Functional Verification (${GEM5_BIN}) ==="
+  "$GEM5_BIN" -d "${BUILD_DIR}/m5out" \
+    "${ACE_GEM5_ROOT}/configs/ace/se_o3.py" --scope whole --cpu o3 \
+    "${BUILD_DIR}/ace_smoke_static.elf"
+  cat "${BUILD_DIR}/m5out/guest.bin"
 fi

@@ -5,14 +5,15 @@ include "mlir/IR/OpBase.td"
 
 def ACE_Dialect : Dialect {
   let name = "ace";
-  let summary = "x86 AI Compute Extensions (ACE v1.15) compiler & microarchitecture co-design dialect";
+  let summary = "x86 ACE v1.15 Prefill and DDR DIMM-PIM Decode heterogeneous co-design dialect";
   let description = [{
-    Models x86 ACE v1.15 Palette 2 outer-product hardware semantics:
+    Models heterogeneous LLM inference across an x86 CPU with ACE v1.15 Palette 2
+    matrix extensions (Prefill GEMM) and shared DDR DIMM-level PIM units (Decode GEMV):
     - 8 architectural Tile registers (T0..T7), each 16x16xFP32/INT32 (1 KiB).
     - ZMM-fed outer-product compute (NO TILELOADD / TILESTORED under Palette 2).
-    - 64-Byte (16x2 BF16 or 16x4 INT8) structured non-zero sub-blocks (ACE-BSR).
-    - Compiler-emitted Scatter-Gather Cache Prefetcher descriptors (SG-Prefetcher).
-    - Optional heterogeneous DRAM-PIM offload region attributes.
+    - Fused KV-cache epilogue layout emission for DDR DIMM-PIM consumption.
+    - First-class DDR DIMM-PIM GEMV offload ops and chunk memory access profiles
+      for latency-aware heterogeneous pipeline scheduling.
   }];
   let cppNamespace = "::mlir::ace";
   let useDefaultTypePrinterParser = 1;

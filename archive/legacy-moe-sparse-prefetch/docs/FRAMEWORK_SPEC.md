@@ -1,5 +1,7 @@
 # ACE-Compiler：面向主流大语言模型推理的 x86 ACE 编译器—微架构协同优化研究与 Agent 实操框架规范
 
+> **历史方案。** 本页保存早期 ACE 稀疏编译与缓存预取设计。当前项目以 CPU 矩阵引擎 Prefill、DRAM-PIM Decode 和共享内存协同为主线，现行研究目标、优先级和验收见 [CPU–DRAM-PIM 研究方案](RESEARCH_PLAN.md)。
+
 > **版本**：v1.0（已对齐课题组导师创新建议、前期实验复盘与 `13950hx_Tailscale` 实测环境）  
 > **目标截稿窗口**：不晚于 **2027 年 5 月 31 日**（适配 CCF 体系结构/微架构类顶会与期刊：**MICRO 2027**、**ASPLOS 2028**、**PACT 2027**、**IEEE TC**、**ACM TACO**）  
 > **代码仓库**：`https://github.com/ScourgeStar/ACE-Compiler.git`  
