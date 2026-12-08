@@ -20,8 +20,9 @@
 
 **核心研究问题（Research Questions）**：
 - **RQ1（分工边界）**：在共享 DDR DIMM 通道、控制器与命令/数据总线的约束下，CPU ACE 与 DDR DIMM-PIM 的精确盈亏边界如何由有效 token 批大小 $M$、上下文长度 $S$、KV 布局交接开销与 bank/总线竞争决定？
-- **RQ2（最优流水线并行模式）**：面向不同 Prompt 长度、请求批大小与到达率，哪种异构流水线并行模式（跨请求块级流水、子批层级交错流水、单 Prompt 分块与在线 KV 布局递交流水）在因果依赖合法前提下实现最优的延迟/吞吐折中？
-- **RQ3（AMX 启发式编译协同增益）**：借鉴 Intel AMX 编译器与异构 PIM 编译框架思想，从 MLIR/LLVM ACE 编译后端自动提取**访存轮廓（Memory Access Profile）**、在 `TILEMOVROW` 向量尾声直接生成 **DDR DIMM-PIM 均衡布局 KV**、并向运行时暴露 **KV 发布点与可抢占切分边界**，相比仅观测队列状态的无提示调度，能否显著降低共享 DDR 冲突并提升双阶段 SLO（TTFT/TPOT）下的有效吞吐率？
+- **RQ2（ACE 专属编译融合与指令级调度）**：面向 x86 ACE v1.15 Palette 2（8 个 2D 累加 Tile + ZMM 直接供数、无 `TILELOADD/TILESTORED`）的微架构特性，从高级语言/MLIR 映射到 x86-64 汇编时，如何结合 **ACE 专属算子融合替代**（如 `TCVTROWPS2BF16L/H+VORPS`、寄存器内 Linear+Bias/Residual/Activation 融合与 AVX10 向量化按需打包）以及 **显式指令顺序重排与软件流水线**（双缓冲 ZMM 交错、距离感知预取、Cache-Set 避冲突填充与蛇形遍历），最大化单核流水线发射效率（IPC）与 L1/L2 Cache 命中率？
+- **RQ3（最优流水线并行模式）**：面向不同 Prompt 长度、请求批大小与到达率，哪种异构流水线并行模式（跨请求块级流水、子批层级交错流水、单 Prompt 分块与在线 KV 布局递交流水）在因果依赖合法前提下实现最优的延迟/吞吐折中？
+- **RQ4（AMX 启发式异构编译协同增益）**：借鉴 Intel AMX 编译器与异构 PIM 编译框架思想，从 MLIR/LLVM ACE 编译后端自动提取**访存轮廓（Memory Access Profile）**、分配互补物理 DDR 通道掩码、在 `TCVTROWPS2BF16`/`TILEMOVROW` 向量尾声直接生成 **DDR DIMM-PIM 均衡布局 KV**、并向运行时暴露 **KV 发布点与可抢占切分边界**，相比仅观测队列状态的无提示调度，能否显著降低共享 DDR 冲突并提升双阶段 SLO（TTFT/TPOT）下的有效吞吐率？
 
 ---
 
@@ -52,18 +53,21 @@
 
 ```mermaid
 flowchart LR
-    subgraph Compiler["ACE-Compiler (MLIR / LLVM 24)"]
-        IR["LLM Graph (linalg)"] --> Part["Cost-Model Partitioner<br/>(ACE Prefill vs DDR DIMM-PIM Decode)"]
-        Part --> ACEPath["ACE Prefill Backend<br/>4x2 Tile Blocking + KV-Layout Epilogue Fusion"]
-        Part --> PIMPath["DDR DIMM-PIM Backend<br/>GEMV Command Descriptors + Bank Placement"]
-        Part --> Prof["Access Profile Emitter<br/>(Bytes, Page Ranges, KV Publish & Preemption Points)"]
+    subgraph Compiler["ACE-Compiler (MLIR / LLVM 24 Dual-Pillar Stack)"]
+        IR["LLM Graph (linalg)"] --> Part["ACEDDRPIMPartition<br/>(Roofline Split + Complementary DDR Channel Masks)"]
+        Part --> Block["ACEPrefillTileBlocking<br/>(4x2/2x4/1x8 + L2 K-Block + AVX10 VecPack + Padding)"]
+        Block --> Fuse["ACEEpilogueFusion<br/>(TCVTROWPS2BF16 KV-PIM & Bias/Act/Residual Fusion)"]
+        Fuse --> SchedPass["ACEScheduleAndPrefetch<br/>(K-Unroll SWP + Load/TOP Interleave + Prefetch)"]
+        Part --> PIMPath["DDR DIMM-PIM Backend<br/>(GEMV Command Descriptors + Bank Placement)"]
+        SchedPass --> Prof["ACEAccessProfileEmission<br/>(L2-Aware Traffic, Channel Mask, Overlap Gate)"]
+        PIMPath --> Prof
     end
     subgraph Runtime["Heterogeneous Pipeline Scheduler (Modes A / B / C)"]
         Sched["Latency-Aware Scheduler<br/>(Physical Channel/Rank/Bank Map + Queue State)"]
         Prof --> Sched
-        ACEPath --> CPU["x86 O3 + ACE Matrix Engine<br/>(Prefill GEMM)"]
+        SchedPass --> CPU["x86 O3 + ACE Matrix Engine<br/>(High-IPC / High-Cache-Hit Prefill)"]
         PIMPath --> PIM["DDR DIMM-PIM Units<br/>(Decode GEMV)"]
-        CPU -- "KV Publish (Fused PIM Layout)" --> DDR["Shared DDR4/DDR5 Channels<br/>& Memory Controller"]
+        CPU -- "Fused TCVTROWPS2BF16 KV Publish" --> DDR["Shared DDR4/DDR5 Channels<br/>& Memory Controller"]
         PIM <--> DDR
         Sched --> CPU
         Sched --> PIM
@@ -72,21 +76,30 @@ flowchart LR
 
 ---
 
-## 4. AMX 启发式编译器架构设计（MLIR + LLVM 24）
+## 4. 双支柱编译器架构设计（MLIR + LLVM 24）
 
-遵循导师“参考 AMX 相关论文思路”的建议，吸收 **Intel AMX MLIR/LLVM 代码生成**、**HiNa-MoE**（读写融合布局转换）、**KTransformers / SparAMX / InfAMAX**（按形状与访存压力选核限流）、**Cinm (ASPLOS'24)**（MLIR 异构 CIM/CNM 分层编译）与 **ComPASS (MICRO'25) / PIMnast (SC24-W)**（DDR 兼容 PIM 协议与 bank 均衡布局）的核心方法，在 `ACE-Compiler` 中实现四层编译流程：
+遵循导师“参考 AMX 相关论文思路”的建议，吸收 **Intel AMX MLIR/LLVM 代码生成**、**TileFlow (SC'26)**（细粒度按需打包与物理放置对齐）、**HiNa-MoE**（读写融合布局转换）、**KTransformers / SparAMX / InfAMAX**（按形状与访存压力选核限流）、**Cinm (ASPLOS'24)**（MLIR 异构 CIM/CNM 分层编译）与 **ComPASS (MICRO'25) / PIMnast (SC24-W)**（DDR 兼容 PIM 协议与 bank 均衡布局）的核心方法，在 `ACE-Compiler` 中构建**双支柱、五层 Pass 编译流程**：
 
-1. **`ACEPrefillTileBlocking`（AMX/ACE 多 Tile 寄存器分块与配置外提）**
-   - 借鉴 AMX 论文将 `LDTILECFG`/`TILERELEASE` 提升至最外层循环外，避免热循环状态重配开销。
-   - 针对 ACE Palette 2 的 8 个 Tile 寄存器（`T0..T7`）与 512-bit ZMM 供数特性，按有效行数 $M$ 自动选择 `4×2`（`64×32` 输出块，仅 `0.75` ZMM 加载/外积）、`2×4` 或 `1×4` 分块核，并通过 8 条独立累加链隐藏 `TOP2BF16PS` 8 周期流水延迟。
-2. **`ACEKVLayoutEpilogueFusion`（面向 DDR DIMM-PIM 的 KV 尾声布局融合）**
-   - 借鉴 **HiNa-MoE** 将布局重排并入存储尾声的思想，在 Prefill K/V 投影的 `TILEMOVROW` / `TCVTROWPS2BF16` 向量尾声中，直接将数据按 **PIMnast** 的多 Channel / Rank / Bank-Group 均衡格式写出，避免共享 DDR 内产生 $2 Q_{KV}$ 字节的额外搬运与重排。
-   - 与“标准行主序写出 + 独立重排内核”形成严格消融对照。
-3. **`ACEDDRPIMPartition`（基于代价模型的算子划分与模式选择）**
-   - 编译期结合有效 $M$、上下文长度 $S$ 与模型层形参，生成 CPU ACE 与 DDR DIMM-PIM 双路径候选代码（GEMM 走 `@llvm.x86.acev1.*`，GEMV 走 `ace_ddr_pim_gemv_desc_t` 描述符）。
-4. **`ACEAccessProfileEmission`（访存轮廓与 KV 发布点导出）**
-   - 为每个候选 Prefill chunk 静态导出 `ace_chunk_profile_t`（计算量、预计执行周期、读写字节、逻辑张量页偏移、KV 发布边界与可切分点）。
-   - 运行时将其映射至真实物理 DDR Channel / Rank / Bank-Group，并结合内存控制器队列状态与 TTFT/TPOT 剩余预算做出准入、切块或 CPU 回退决策。
+### 支柱一：面向 ACE 指令集特性的深度代码生成、专属算子融合与指令调度
+1. **`ACEPrefillTileBlocking`（多 Tile 寄存器分块、L2 K-Blocking 与 AVX10 向量化按需打包）**
+   - 借鉴 AMX 论文将 `LDTILECFG`/`TILERELEASE` 提升至最外层循环外，避免热循环状态重配开销与 Tile 寄存器溢出（0 spill）。
+   - 针对 ACE Palette 2 的 8 个 Tile 寄存器（`T0..T7`）与 512-bit ZMM 供数特性，按有效行数 $M$ 自动选择 `4×2`（`64×32` 输出块，仅 `0.75` ZMM 加载/外积）、`2×4` 或 `1×8` 分块核，并结合 L2 驻留 K 维分块（`K_blk = 512/1024`）削减 DRAM 读流量。
+   - 吸收 **TileFlow (SC'26)** 思想并针对 ACE 深度向量化：用 **AVX10 512-bit 向量打包微核**替代标量打包循环，在 L2 热区按需生成 VNNI-2 切片，同时对打包缓冲施加 **Cache-Set 避冲突填充（Anti-Aliasing Padding）** 与 **蛇形（Snake）Tile 遍历顺序**以提升 L1/L2 命中率。
+2. **`ACEEpilogueFusion`（面向 ACE 专属指令集的算子融合替代，含 KV-PIM 与通用尾声融合）**
+   - **KV-PIM 尾声融合**：在 Prefill K/V 投影尾声自动改写为 **`TCVTROWPS2BF16L/H + VORPS`**，直接在 ZMM 寄存器内完成 FP32→BF16 舍入与 VNNI-2 交错打包并按 **PIMnast** 多 Bank 均衡布局直写 DDR，彻底省去 FP32 写出与独立重排（消除 $2 Q_{KV}$ 搬运并实现“负 KV 开销”）。
+   - **通用 Linear/FFN 尾声融合**：将 `MatMul + Bias + Residual Add + Activation (ReLU/SiLU) + BF16 输出` 直接融合进 `TILEMOVROW` / `TCVTROWPS2BF16` ZMM 寄存器尾声，用 ACE/AVX10 专属向量指令在寄存器驻留期原地完成逐元素融合与精度转换，避免中间激活写回 L2/DRAM；后续扩展至 Prefill Attention `Q×K^T → Online Softmax → P×V` 融合与 `TOP4BSSD`（INT8）量化尾声融合。
+3. **`ACEScheduleAndPrefetch`（面向流水线效率与 Cache 命中率的指令顺序优化与软件流水线）**
+   - **K 维展开与双缓冲软件流水线（Software Pipelining）**：将内层 K 规约循环按 2×/4× 展开并软件流水化，把下一拍 `kp+1` 的 `A`/`W` ZMM 加载与当前拍 `kp` 的 `TOP2BF16PS` 外积按端口配比交错发射，打破“批量 Load → 批量 Compute”的发射突发瓶颈。
+   - **8-Tile 发射序与 ZMM 活跃期压缩**：针对 `TOP2BF16PS` 8 周期流水延迟与 2 周期发射间隔，重排 8 个独立 Tile 累加链的发射顺序（矩阵端口与加载端口交替均衡），压缩同时活跃的 ZMM 寄存器数量以消除 O3 ROB/RS 阻塞与 ZMM spill。
+   - **距离感知软件预取（Distance-Aware Prefetching）**：按 K 迭代步长和 L1/L2 缺失延迟在计算缝隙插入 `PREFETCHT0`/`PREFETCHT1`（下一拍 `A`/`W` 缓存行与下一 `N`-panel 权重），并衔接 LLVM 后端目标调度策略，同步推高 IPC 与 L1D/L2 命中率。
+
+### 支柱二：Prefill (ACE) + Decode (DDR DIMM-PIM) 异构异步流水线与协同调度
+4. **`ACEDDRPIMPartition`（基于代价模型的算子划分与物理 DDR 通道隔离）**
+   - 编译期结合 Exp 1 标定的 Roofline 盈亏边界与有效 $M$ / 上下文长度 $S$，自动将计算密集型 Prefill 映射至 `@llvm.x86.acev1.*`，将带宽受限型 Decode GEMV 下放为 `ace_ddr_pim_gemv_desc_t` 描述符。
+   - 将 TileFlow 的物理放置对齐推广至共享 DDR 通道层，为并发 Prefill 与 Decode 阶段分配互补物理 DDR 通道掩码（如 DDR5-4ch 下的 `0x3` vs `0xC`），零硬件修改消除同通道/同 Rank 行缓冲冲突。
+5. **`ACEAccessProfileEmission`（访存轮廓、通道掩码与重叠准入导出）**
+   - 为每个候选 Prefill chunk 静态导出 `ace_chunk_profile_t`（计算量、K-blocking 后精确 L2 感知读写字节、互补 DDR 通道掩码、KV 发布边界与 Exp 1B 并发重叠准入标记）。
+   - 运行时结合真实物理 Channel / Rank / Bank-Group 映射、内存控制器队列状态与 TTFT/TPOT 剩余预算做出异步准入、切块或 CPU 回退决策；且支柱一削减的 Prefill DRAM 流量直接降低通道隔离的带宽折半代价，放大支柱二的异构并行收益。
 
 ---
 
@@ -113,7 +126,7 @@ $$T_{\text{serial}} - T_{\text{ideal}} > T_{\text{shared}} - T_{\text{ideal}}$$
 
 | 阶段 | 实验内容与交付 | 核心观测指标 |
 | :--- | :--- | :--- |
-| **Exp 1：单侧与双侧最小核校准** | Qwen2.5-7B 真实 QKV / FFN / 单层 GQA 形状，扫 $M \in \{1,4,16,32,64\}$、$S \in \{128,1024,4096,16384\}$。在 `13950hx` 上用 LLVM 24 + Intel SDE + gem5 O3（DDR4/DDR5）实测稠密 ACE Prefill 核，并对标 LIBXSMM 2.0 / oneDNN 3.14；同步校准 DDR DIMM-PIM Decode GEMV 与同/异 Rank/Bank 共享 DDR 干扰。 | 数值精度、ROI 周期、Tile 利用率、DDR 读写字节、行缓冲命中率、命令/数据总线占用。 |
+| **Exp 1：单侧与双侧最小核校准 + ACE 编译优化消融** | Qwen2.5-7B 真实 QKV / FFN / 单层 GQA 形状，扫 $M \in \{1,4,16,32,64\}$、$S \in \{128,1024,4096,16384\}$。在 `13950hx` 上用 MLIR/LLVM 24 + Intel SDE + gem5 O3（DDR4/DDR5）实测稠密 ACE Prefill 核并对标 LIBXSMM 2.0 / oneDNN 3.14；同步完成 **ACE 编译深度优化消融**（标量打包 vs AVX10 向量打包+防冲突填充、突发发射 vs `ACEScheduleAndPrefetch` 软件流水重排+预取、独立算子 vs `ACEEpilogueFusion` 专属指令融合），以及 DDR DIMM-PIM Decode 与共享 DDR 通道隔离标定。 | 数值精度、ROI 周期、**IPC、L1D/L2 命中率**、Tile/ZMM 零溢出、DDR 读写字节、行缓冲命中率、命令/数据总线占用。 |
 | **Exp 2：候选流水线模式 A/B/C 横向对比** | 在相同 DDR DIMM 硬件预算、相同模型精度与相同请求流下，对比 **Mode A（跨请求）**、**Mode B（子批交错）**、**Mode C（单 Prompt 分块交接）** 以及串行异构、优化 CPU-only（Chunked Prefill + Continuous Batching）、理想独立资源上界。 | 端到端延迟、TTFT、TPOT/ITL、双引擎利用率（ACE vs PIM）、不同 $(S, B, \lambda)$ 下的最优模式相图。 |
 | **Exp 3：编译器机制四组消融** | 在最优流水线模式下，交叉验证 `[常规 KV + 重排 vs ACE 尾声融合写 PIM 布局]` × `[无提示队列调度 vs 编译器访存轮廓引导调度]` 四组消融。 | Bank/Rank 冲突率、队列等待、KV 交接延迟、预测残差覆盖率、尾延迟（p95/p99）。 |
 | **Exp 4：7B 稠密全图 + 规模化 Trace + MoE 泛化** | 跑通 Qwen2.5-7B 全图功能核验与 Azure LLM Inference Trace 开放式回放（计划 $\ge 10{,}000$ 请求，校准窗与测试窗分离），并补充 Mixtral-8x7B MoE 泛化与 DDR4/DDR5/通道数敏感性分析。 | SLO Goodput（达标请求/s）、tokens/s、回退率、CPU-only 占优与并发退化边界。 |

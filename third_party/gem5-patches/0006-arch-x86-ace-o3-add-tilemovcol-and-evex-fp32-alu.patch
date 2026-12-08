@@ -1,0 +1,336 @@
+From 5e35f041b37e57bf7d59571cccdc4a67582748ff Mon Sep 17 00:00:00 2001
+From: ScourgeStar <scourgestar@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 22:03:15 +0800
+Subject: [PATCH] arch-x86,ace-o3: add TILEMOVCOL and EVEX.512 FP32
+ ALU/load-ALU for hardware transpose packing and epilogue fusion
+
+---
+ src/arch/x86/decoder.cc              |   6 +-
+ src/arch/x86/insts/ace_o3_compute.cc | 107 +++++++++++++++++++++
+ src/arch/x86/insts/ace_o3_memory.cc  | 133 ++++++++++++++++++++++++++-
+ 3 files changed, 242 insertions(+), 4 deletions(-)
+
+diff --git a/src/arch/x86/decoder.cc b/src/arch/x86/decoder.cc
+index a902479bc7..64eaca5952 100644
+--- a/src/arch/x86/decoder.cc
++++ b/src/arch/x86/decoder.cc
+@@ -465,8 +465,9 @@ Decoder::doEvexOpcodeState(uint8_t nextByte)
+       case 1:
+         if (nextByte == 0x10 || nextByte == 0x11 || nextByte == 0x28 ||
+                 nextByte == 0x29 || nextByte == 0x56 || nextByte == 0x57 ||
+-                nextByte == 0x6f || nextByte == 0x7f || nextByte == 0xeb ||
+-                nextByte == 0xef)
++                nextByte == 0x58 || nextByte == 0x59 || nextByte == 0x5c ||
++                nextByte == 0x5d || nextByte == 0x5f || nextByte == 0x6f ||
++                nextByte == 0x7f || nextByte == 0xeb || nextByte == 0xef)
+             return processOpcode(true, 0);
+         break;
+       case 2:
+@@ -480,6 +481,7 @@ Decoder::doEvexOpcodeState(uint8_t nextByte)
+         break;
+       case 3:
+         if (nextByte == 0x07 || nextByte == 0x2f || nextByte == 0x38 || nextByte == 0x39 ||
++                nextByte == 0x52 ||
+                 nextByte == 0x3d ||
+                 nextByte == 0x77 || nextByte == 0x8d || nextByte == 0x8f)
+             return processOpcode(true, 1);
+diff --git a/src/arch/x86/insts/ace_o3_compute.cc b/src/arch/x86/insts/ace_o3_compute.cc
+index 682e905fde..2d451778bf 100644
+--- a/src/arch/x86/insts/ace_o3_compute.cc
++++ b/src/arch/x86/insts/ace_o3_compute.cc
+@@ -3,6 +3,7 @@
+ #include "arch/x86/insts/ace_o3_compute.hh"
+ 
+ #include <algorithm>
++#include <cstring>
+ #include <array>
+ #include <cstdint>
+ 
+@@ -126,6 +127,96 @@ class AceRowInst final : public AceO3Inst
+     }
+ };
+ 
++class AceColInst final : public AceO3Inst
++{
++  private:
++    const bool immediateCol;
++    const unsigned cfg;
++    const unsigned colReg;
++    const unsigned inputTile;
++    const unsigned outputTile;
++    const ZmmOperand vector;
++
++  public:
++    AceColInst(const ExtMachInst &emi, bool immediate)
++        : AceO3Inst("tilemovcol", emi, MatrixMovOp),
++          immediateCol(immediate),
++          cfg(addSrc(acePredRegClass[ace_reg::TileCfg])),
++          colReg(immediate ? 0 : addSrc(intRegClass[vIndex(emi)])),
++          inputTile(addSrc(aceTileRegClass[regIndex(emi)])),
++          outputTile(addDest(aceTileRegClass[regIndex(emi)])),
++          vector(addZmmSrc(rmIndex(emi)))
++    {
++        flags[IsMatrix] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, AceVectorMask))
++            return fault;
++        if (readCfg(xc, cfg) != 2)
++            return std::make_shared<InvalidOpcode>();
++
++        Tile tile;
++        xc->getRegOperand(this, inputTile, tile.data());
++        const unsigned col = (immediateCol ? machInst.immediate :
++                              xc->getRegOperand(this, colReg)) & 15;
++        const auto value = readZmm(xc, vector);
++        for (unsigned row = 0; row < ace::TileRows; ++row) {
++            std::copy_n(value.begin() + 4 * row, 4,
++                        tile.data() + row * ace::TileRowBytes + 4 * col);
++        }
++        xc->setRegOperand(this, outputTile, tile.data());
++        return NoFault;
++    }
++};
++
++enum class Fp32AluOp { Add, Mul, Sub, Min, Max };
++
++class AceVectorFp32Alu final : public AceO3Inst
++{
++  private:
++    const Fp32AluOp opKind;
++    const ZmmOperand src1;
++    const ZmmOperand src2;
++    const ZmmOperand dest;
++
++  public:
++    AceVectorFp32Alu(const char *name, const ExtMachInst &emi, Fp32AluOp op)
++        : AceO3Inst(name, emi, SimdFloatAddOp),
++          opKind(op),
++          src1(addZmmSrc(vIndex(emi))),
++          src2(addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++        const auto a = readZmm(xc, src1);
++        const auto b = readZmm(xc, src2);
++        Vector out{};
++        for (unsigned i = 0; i < 16; ++i) {
++            float fa = 0.0f, fb = 0.0f, fr = 0.0f;
++            std::memcpy(&fa, a.data() + 4 * i, 4);
++            std::memcpy(&fb, b.data() + 4 * i, 4);
++            switch (opKind) {
++              case Fp32AluOp::Add: fr = fa + fb; break;
++              case Fp32AluOp::Mul: fr = fa * fb; break;
++              case Fp32AluOp::Sub: fr = fa - fb; break;
++              case Fp32AluOp::Min: fr = (fa < fb) ? fa : fb; break;
++              case Fp32AluOp::Max: fr = (fa > fb) ? fa : fb; break;
++            }
++            std::memcpy(out.data() + 4 * i, &fr, 4);
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
+ 
+ uint32_t
+ roundShiftBf16(uint32_t value, unsigned shift)
+@@ -506,6 +597,18 @@ decodeAceO3Compute(const ExtMachInst &emi)
+     if (map == 1 && ((pp == 1 && op == 0xeb) || (pp == 0 && op == 0x56))) {
+         return new AceVectorOr(emi);
+     }
++    if (map == 1 && pp == 0 && !emi.rex.w) {
++        if (op == 0x58) return new AceVectorFp32Alu("vaddps", emi, Fp32AluOp::Add);
++        if (op == 0x59) return new AceVectorFp32Alu("vmulps", emi, Fp32AluOp::Mul);
++        if (op == 0x5c) return new AceVectorFp32Alu("vsubps", emi, Fp32AluOp::Sub);
++        if (op == 0x5d) return new AceVectorFp32Alu("vminps", emi, Fp32AluOp::Min);
++        if (op == 0x5f) return new AceVectorFp32Alu("vmaxps", emi, Fp32AluOp::Max);
++    }
++    if (map == 3 && pp == 1 && !emi.rex.w && op == 0x52) {
++        const bool isMax = (emi.immediate & 0x1) != 0;
++        return new AceVectorFp32Alu("vminmaxps", emi,
++                                    isMax ? Fp32AluOp::Max : Fp32AluOp::Min);
++    }
+     const bool immediate = map == 3;
+     const bool write = emi.rex.w;
+     if (immediate ? vIndex(emi) != 0 : vIndex(emi) >= 16) {
+@@ -519,6 +622,10 @@ decodeAceO3Compute(const ExtMachInst &emi)
+             return new AceCvtRowBf16Inst(emi, false, immediate);
+         }
+     }
++    if (write && pp == 1 && regIndex(emi) < 8 &&
++        ((map == 2 && op == 0x4b) || (immediate && op == 0x2f))) {
++        return new AceColInst(emi, immediate);
++    }
+     if (!((map == 2 && op == 0x4a) || (immediate && op == 0x07)) ||
+         pp != 1 || (write ? regIndex(emi) >= 8 : rmIndex(emi) >= 8)) {
+         return nullptr;
+diff --git a/src/arch/x86/insts/ace_o3_memory.cc b/src/arch/x86/insts/ace_o3_memory.cc
+index 3adb966e86..22751b47e8 100644
+--- a/src/arch/x86/insts/ace_o3_memory.cc
++++ b/src/arch/x86/insts/ace_o3_memory.cc
+@@ -2,6 +2,7 @@
+ 
+ #include "arch/x86/insts/ace_o3.hh"
+ 
++#include <cstring>
+ #include <vector>
+ 
+ #include "arch/x86/ldstflags.hh"
+@@ -208,6 +209,131 @@ class O3AceMemory final : public AceO3Inst
+     }
+ };
+ 
++enum class MemFp32AluOp { Add, Mul, Sub, Min, Max };
++
++class O3VectorFp32LoadAlu final : public AceO3Inst
++{
++    const MemFp32AluOp opKind;
++    const bool broadcast;
++    const unsigned bytes;
++    const bool ripRelative;
++    Addr displacement;
++    unsigned segment = segment_idx::Ds;
++    int base = -1;
++    int index = -1;
++    const ZmmOperand src1;
++    const ZmmOperand dest;
++
++    void addBase(unsigned reg)
++    {
++        base = addSrc(intRegClass[reg]);
++        if ((reg & 7) == 4 || (reg & 7) == 5)
++            segment = segment_idx::Ss;
++    }
++
++    Addr address(ExecContext *xc) const
++    {
++        Addr offset = displacement;
++        if (ripRelative)
++            offset += xc->pcState().as<PCState>().npc();
++        if (base >= 0)
++            offset += xc->getRegOperand(this, base);
++        if (index >= 0)
++            offset += xc->getRegOperand(this, index) << machInst.sib.scale;
++        if (machInst.addrSize == 4)
++            offset = uint32_t(offset);
++        return offset + xc->readMiscReg(misc_reg::SegEffBaseBase + segment);
++    }
++
++  public:
++    O3VectorFp32LoadAlu(const char *name, const ExtMachInst &emi, MemFp32AluOp op,
++                       bool bcast)
++        : AceO3Inst(name, emi, MemReadOp), opKind(op), broadcast(bcast),
++          bytes(bcast ? 4 : 64),
++          ripRelative(emi.modRM.mod == 0 && emi.modRM.rm == 5),
++          displacement(emi.displacement),
++          src1(addZmmSrc(vIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsLoad] = true;
++        flags[IsVector] = true;
++        if (emi.hasEvex() && emi.modRM.mod == 1)
++            displacement *= bytes;
++        const unsigned rm = emi.modRM.rm;
++        if (rm == 4) {
++            if (emi.modRM.mod != 0 || emi.sib.base != 5)
++                addBase(emi.sib.base + 8 * emi.rex.b);
++            if (emi.sib.index != 4 || emi.rex.x)
++                index = addSrc(intRegClass[emi.sib.index + 8 * emi.rex.x]);
++        } else if (!ripRelative) {
++            addBase(rm + 8 * emi.rex.b);
++        }
++        if (emi.legacy.seg == FSOverride)
++            segment = segment_idx::Fs;
++        else if (emi.legacy.seg == GSOverride)
++            segment = segment_idx::Gs;
++    }
++
++    Fault execute(ExecContext *, trace::InstRecord *) const override
++    {
++        return std::make_shared<InvalidOpcode>();
++    }
++
++    Fault initiateAcc(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask, true))
++            return fault;
++        const Addr ea = address(xc);
++        const unsigned address_log = machInst.addrSize == 4 ? 2 : 3;
++        const Request::Flags req_flags =
++            segment | (address_log << AddrSizeFlagShift);
++        const std::vector<bool> enabled(bytes, true);
++        return xc->initiateMemRead(ea, bytes, req_flags, enabled);
++    }
++
++    Fault completeAcc(PacketPtr pkt, ExecContext *xc,
++                      trace::InstRecord *) const override
++    {
++        assert(pkt && pkt->getSize() == bytes);
++        const auto a = readZmm(xc, src1);
++        const uint8_t *mptr = pkt->getConstPtr<uint8_t>();
++        Vector out{};
++        for (unsigned i = 0; i < 16; ++i) {
++            float fa = 0.0f, fb = 0.0f, fr = 0.0f;
++            std::memcpy(&fa, a.data() + 4 * i, 4);
++            std::memcpy(&fb, mptr + (broadcast ? 0 : 4 * i), 4);
++            switch (opKind) {
++              case MemFp32AluOp::Add: fr = fa + fb; break;
++              case MemFp32AluOp::Mul: fr = fa * fb; break;
++              case MemFp32AluOp::Sub: fr = fa - fb; break;
++              case MemFp32AluOp::Min: fr = (fa < fb) ? fa : fb; break;
++              case MemFp32AluOp::Max: fr = (fa > fb) ? fa : fb; break;
++            }
++            std::memcpy(out.data() + 4 * i, &fr, 4);
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++StaticInstPtr
++decodeEvexFp32LoadAlu(const ExtMachInst &emi)
++{
++    if (emi.modRM.mod == 3 || emi.rex.w || prefix(emi) != 0)
++        return nullptr;
++    // Unmasked EVEX.512 (LL=10, z=0, aaa=0), b bit (0x10) allows {1to16} broadcast
++    if ((evexP2(emi) & 0x87) != 0 || ((evexP2(emi) >> 5) & 3) != 2)
++        return nullptr;
++    const bool bcast = (evexP2(emi) & 0x10) != 0;
++    const unsigned op = emi.opcode.op;
++    if (op == 0x58) return new O3VectorFp32LoadAlu("vaddps", emi, MemFp32AluOp::Add, bcast);
++    if (op == 0x59) return new O3VectorFp32LoadAlu("vmulps", emi, MemFp32AluOp::Mul, bcast);
++    if (op == 0x5c) return new O3VectorFp32LoadAlu("vsubps", emi, MemFp32AluOp::Sub, bcast);
++    if (op == 0x5d) return new O3VectorFp32LoadAlu("vminps", emi, MemFp32AluOp::Min, bcast);
++    if (op == 0x5f) return new O3VectorFp32LoadAlu("vmaxps", emi, MemFp32AluOp::Max, bcast);
++    return nullptr;
++}
++
+ StaticInstPtr
+ decodeMove(const ExtMachInst &emi)
+ {
+@@ -260,8 +386,11 @@ decodeAceO3Memory(const ExtMachInst &emi)
+     if (emi.mode.submode != SixtyFourBitMode)
+         return nullptr;
+     if (emi.hasEvex()) {
+-        if (!emi.invalidEvex() && emi.evexMap() == 1)
+-            return decodeMove(emi);
++        if (!emi.invalidEvex() && emi.evexMap() == 1) {
++            if (auto mv = decodeMove(emi))
++                return mv;
++            return decodeEvexFp32LoadAlu(emi);
++        }
+         return nullptr;
+     }
+     if (!emi.vex.present)
+-- 
+2.53.0
+

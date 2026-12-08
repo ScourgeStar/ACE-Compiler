@@ -69,6 +69,40 @@ def ACE_TileMovRowInsertOp : ACE_Op<"tilemovrow_insert", [Pure]> {
   let results = (outs ACE_TileType:$res);
 }
 
+def ACE_TileMovColInsertOp : ACE_Op<"tilemovcol_insert", [Pure]> {
+  let summary = "Insert one 64-byte ZMM vector into a column of an ACE tile (TILEMOVCOL write)";
+  let description = [{
+    Writes 16 32-bit lanes (16 BF16 pairs = 32 BF16 elements) from a 512-bit ZMM
+    into column `col_idx` of a 16x16 ACE tile. Combined with `ace.tilemovrow`,
+    repurposes the ACE tile register file as a hardware 16x16 32-bit transpose
+    engine for TileFlow-style fine-grained on-demand VNNI-2 packing (~47x fewer
+    instructions than scalar packing). Lowers to `@llvm.x86.acev1.tilemovcolinsert.internal`.
+  }];
+  let arguments = (ins
+    I16Attr:$rows,
+    I16Attr:$col_bytes,
+    ACE_TileType:$tile,
+    VectorOfLengthAndType<[16], [I32]>:$col_vec,
+    I32:$col_idx
+  );
+  let results = (outs ACE_TileType:$res);
+}
+
+def ACE_PrefetchOp : ACE_Op<"prefetch", []> {
+  let summary = "Distance-aware cache line prefetch for ACE K-loop streaming (PREFETCH_T0)";
+  let description = [{
+    Emits `@llvm.prefetch.p0(ptr, rw, locality, 1)` (locality=3 -> x86 `prefetcht0`,
+    natively supported in gem5 O3 and x86 CPUs) at `memref[indices]` to hide L1D/L2
+    latency for upcoming A/W ZMM loads inside scheduled K-reduction loops.
+  }];
+  let arguments = (ins
+    AnyMemRef:$memref,
+    Variadic<Index>:$indices,
+    I32Attr:$rw,
+    I32Attr:$locality
+  );
+}
+
 def ACE_TCvtRowPS2BF16Op : ACE_Op<"tcvtrowps2bf16", [Pure]> {
   let summary = "Convert FP32 tile rows into packed BF16 ZMM vector (TCVTROWPS2BF16[H,L])";
   let arguments = (ins

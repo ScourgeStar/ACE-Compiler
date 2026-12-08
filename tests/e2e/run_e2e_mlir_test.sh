@@ -11,21 +11,24 @@ mkdir -p "$OUT_DIR"
 
 INPUT_MLIR="${REPO_ROOT}/tests/e2e/qwen_hetero_prefill_decode.mlir"
 
-echo "=== [1/6] Running ACE-Compiler MLIR Pass Pipeline ==="
+echo "=== [1/6] Running ACE-Compiler Dual-Pillar 5-Pass MLIR Pipeline ==="
 "$ACE_OPT" "$INPUT_MLIR" \
   --ace-ddr-pim-partition="m-breakeven=8 ddr-channels=4 pim-bw-mult=4" \
-  --ace-prefill-tile-blocking="k-block=512 on-demand-pack=true" \
-  --ace-kv-layout-fusion="num-channels=4 num-banks=16 use-tcvtrow=true" \
+  --ace-prefill-tile-blocking="k-block=512 on-demand-pack=true tile-transpose-pack=true anti-alias-pad=true snake-order=true" \
+  --ace-kv-layout-fusion="num-channels=4 num-banks=16 use-tcvtrow=true fuse-linear-epilogue=true" \
+  --ace-schedule-prefetch="sw-pipeline=true interleave=true k-unroll=2 prefetch-dist=8" \
   --ace-emit-access-profile="ddr-channels=4 l2-bytes=524288" \
   -o "${OUT_DIR}/after_ace_passes.mlir"
 
 echo "Checking emitted high-level ACE dialect ops:"
-grep -c "ace.hetero_stage"  "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.hetero_stage:"
-grep -c "ace.top2bf16ps"    "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.top2bf16ps:"
-grep -c "ace.tcvtrowps2bf16" "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.tcvtrowps2bf16:"
-grep -c "ace.kv_publish"    "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.kv_publish:"
-grep -c "ace.ddr_pim_gemv"  "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.ddr_pim_gemv:"
-grep -c "ace.access_profile" "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.access_profile:"
+grep -c "ace.hetero_stage"     "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.hetero_stage:"
+grep -c "ace.tilemovcol_insert" "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.tilemovcol_insert:"
+grep -c "ace.top2bf16ps"       "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.top2bf16ps:"
+grep -c "ace.prefetch"         "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.prefetch:"
+grep -c "ace.tcvtrowps2bf16"   "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.tcvtrowps2bf16:"
+grep -c "ace.kv_publish"       "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.kv_publish:"
+grep -c "ace.ddr_pim_gemv"     "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.ddr_pim_gemv:"
+grep -c "ace.access_profile"   "${OUT_DIR}/after_ace_passes.mlir" | xargs echo "  ace.access_profile:"
 
 echo "=== [2/6] Lowering ACE + SCF + Vector + MemRef to MLIR LLVM Dialect ==="
 "$ACE_OPT" "${OUT_DIR}/after_ace_passes.mlir" \
@@ -49,10 +52,13 @@ echo "Verifying emitted x86-64 ACEv1 instructions in qwen_hetero.s:"
 TOP_CNT=$(grep -ic "top2bf16ps" "${OUT_DIR}/qwen_hetero.s")
 TCVT_CNT=$(grep -ic "tcvtrowps2bf16" "${OUT_DIR}/qwen_hetero.s")
 MOV_CNT=$(grep -ic "tilemovrow" "${OUT_DIR}/qwen_hetero.s")
+COL_CNT=$(grep -ic "tilemovcol" "${OUT_DIR}/qwen_hetero.s")
+PF_CNT=$(grep -ic "prefetcht0" "${OUT_DIR}/qwen_hetero.s")
 SPILL_CNT=$(grep -icE "tilestored|tileloadd" "${OUT_DIR}/qwen_hetero.s" || true)
-echo "  top2bf16ps=${TOP_CNT}  tcvtrowps2bf16=${TCVT_CNT}  tilemovrow=${MOV_CNT}  legacy_spills=${SPILL_CNT}"
-test "$TOP_CNT" -ge 16
+echo "  top2bf16ps=${TOP_CNT}  tcvtrowps2bf16=${TCVT_CNT}  tilemovrow=${MOV_CNT}  tilemovcol=${COL_CNT}  prefetcht0=${PF_CNT}  legacy_spills=${SPILL_CNT}"
+test "$TOP_CNT" -ge 32
 test "$TCVT_CNT" -ge 16
+test "$COL_CNT" -ge 2
 test "$SPILL_CNT" -eq 0
 
 echo "=== [5/6] Gate 1: Intel SDE (-future-ag) End-to-End Bit-Exact Verification ==="

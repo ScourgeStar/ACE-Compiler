@@ -10,16 +10,19 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/IRMapping.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <tuple>
 
 namespace mlir::ace {
 #define GEN_PASS_DEF_ACEPREFILLTILEBLOCKING
 #define GEN_PASS_DEF_ACEKVLAYOUTEPILOGUEFUSION
+#define GEN_PASS_DEF_ACESCHEDULEANDPREFETCH
 #define GEN_PASS_DEF_ACEDDRPIMPARTITION
 #define GEN_PASS_DEF_ACEACCESSPROFILEEMISSION
 #include "ace/Transforms/Passes.h.inc"
@@ -44,7 +47,7 @@ static std::optional<MatmulShape> extractStaticMatmul(Operation *op) {
     s.rhs = mt.getInputs()[1];
     s.out = mt.getOutputs()[0];
   } else if (auto mm = dyn_cast<linalg::MatmulOp>(op)) {
-    s.transposeB = false;
+    s.transposeB = op->hasAttr("ace.rhs_nk");
     s.lhs = mm.getInputs()[0];
     s.rhs = mm.getInputs()[1];
     s.out = mm.getOutputs()[0];
@@ -64,6 +67,14 @@ static std::optional<MatmulShape> extractStaticMatmul(Operation *op) {
   s.K = aTy.getDimSize(1);
   s.N = cTy.getDimSize(1);
   return s;
+}
+
+static Value findTaggedFuncArg(func::FuncOp func, StringRef attrName) {
+  for (unsigned i = 0; i < func.getNumArguments(); ++i) {
+    if (func.getArgAttr(i, attrName))
+      return func.getArgument(i);
+  }
+  return Value();
 }
 
 static double estimateAceNs(int64_t M, int64_t N, int64_t K,
@@ -91,6 +102,8 @@ static double estimateDdrPimNs(int64_t M, int64_t N, int64_t K,
   const double pimComp = std::max(double(ddrChannels) * 2.0 * 128.0, 1e-6);
   return 150.0 + std::max(matBytes / pimBw, flops / pimComp) + ioBytes / extBw + 120.0;
 }
+
+static bool isPowerOfTwo(unsigned v) { return v != 0 && (v & (v - 1)) == 0; }
 
 // ============================================================================
 // Pass 1: ACEDDRPIMPartitionPass
@@ -143,10 +156,10 @@ struct ACEDDRPIMPartitionPass
       stage->setAttr("ace.shape_k", builder.getI64IntegerAttr(s.K));
       stage->setAttr("ace.est_ace_ns", builder.getF64FloatAttr(tAceNs));
       stage->setAttr("ace.est_pim_ns", builder.getF64FloatAttr(tPimNs));
-      if (auto kvAttr = op->getAttr("ace.kv_proj"))
-        stage->setAttr("ace.kv_proj", kvAttr);
-      if (auto layerAttr = op->getAttr("ace.layer_id"))
-        stage->setAttr("ace.layer_id", layerAttr);
+      for (StringRef attrName : {"ace.kv_proj", "ace.layer_id", "ace.relu_epilogue", "ace.bf16_out"}) {
+        if (auto a = op->getAttr(attrName))
+          stage->setAttr(attrName, a);
+      }
 
       if (offloadToPim) {
         stage->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(decodeChMask));
@@ -160,7 +173,6 @@ struct ACEDDRPIMPartitionPass
         stageBuilder.create<ace::YieldOp>(loc, ValueRange{});
         op->erase();
       } else {
-        // M-aware 8-tile geometry selection (T0..T7)
         int32_t mb = 4, nb = 2;
         if (s.M <= 16 && (s.N % 128 == 0)) {
           mb = 1; nb = 8;
@@ -189,12 +201,82 @@ struct ACEDDRPIMPartitionPass
   }
 };
 
+// Emit ACE hardware 16x16 32-bit transpose VNNI-2 packing using TILEMOVCOL + TILEMOVROW:
+//   Packs `numBlocks` x 16 rows x `kBlk` BF16 elements from `src[baseRow .., kBase .. kBase+kBlk]`
+//   into `dst[0..kBlk/2, 0..numBlocks, 0..31]` using 64 instructions per 16x32 block (~47x fewer insns
+//   than scalar packing, zero tile spills since accumulators are dead during packing).
+static void emitAceTileTransposePack(OpBuilder &b, Location loc,
+                                     Value src, Value dst,
+                                     Value baseRow, Value kBase,
+                                     unsigned numBlocks, int64_t kBlk) {
+  Type bf16Ty = b.getBF16Type();
+  Type f32Ty = b.getF32Type();
+  Type i32Ty = b.getI32Type();
+  auto tileTy = ace::TileType::get(b.getContext(), 16, 64, f32Ty);
+  auto vec32Bf16Ty = VectorType::get({32}, bf16Ty);
+  auto vec16I32Ty = VectorType::get({16}, i32Ty);
+  auto vec16F32Ty = VectorType::get({16}, f32Ty);
+  auto i16Rows = b.getI16IntegerAttr(16);
+  auto i16ColBytes = b.getI16IntegerAttr(64);
+
+  Value c0 = b.create<arith::ConstantIndexOp>(loc, 0);
+  Value c1 = b.create<arith::ConstantIndexOp>(loc, 1);
+  Value c16 = b.create<arith::ConstantIndexOp>(loc, 16);
+  Value c32 = b.create<arith::ConstantIndexOp>(loc, 32);
+  Value cBlocks = b.create<arith::ConstantIndexOp>(loc, numBlocks);
+  Value cKChunks = b.create<arith::ConstantIndexOp>(loc, kBlk / 32);
+
+  auto blkLoop = b.create<scf::ForOp>(loc, c0, cBlocks, c1);
+  OpBuilder blkB = OpBuilder::atBlockBegin(blkLoop.getBody());
+  Value bIdx = blkLoop.getInductionVar();
+  Value rowBaseBlk = blkB.create<arith::AddIOp>(
+      loc, baseRow, blkB.create<arith::MulIOp>(loc, bIdx, c16));
+
+  auto kcLoop = blkB.create<scf::ForOp>(loc, c0, cKChunks, c1);
+  OpBuilder kcB = OpBuilder::atBlockBegin(kcLoop.getBody());
+  Value kc = kcLoop.getInductionVar();
+  Value kChunkOff = kcB.create<arith::AddIOp>(
+      loc, kBase, kcB.create<arith::MulIOp>(loc, kc, c32));
+  Value kpChunkBase = kcB.create<arith::MulIOp>(loc, kc, c16);
+
+  // Stage 1: Load 16 rows x 32 BF16 (= 16 x i32 pairs) and insert as columns 0..15 via TILEMOVCOL
+  Value tZero = kcB.create<ace::TileZeroOp>(loc, tileTy, i16Rows, i16ColBytes);
+  auto colLoop = kcB.create<scf::ForOp>(loc, c0, c16, c1, ValueRange{tZero});
+  {
+    OpBuilder cB = OpBuilder::atBlockBegin(colLoop.getBody());
+    Value r = colLoop.getInductionVar();
+    Value r32 = cB.create<arith::IndexCastOp>(loc, i32Ty, r);
+    Value srcRow = cB.create<arith::AddIOp>(loc, rowBaseBlk, r);
+    Value rowBf16 = cB.create<vector::LoadOp>(loc, vec32Bf16Ty, src, ValueRange{srcRow, kChunkOff});
+    Value rowI32 = cB.create<vector::BitCastOp>(loc, vec16I32Ty, rowBf16);
+    Value tUpd = cB.create<ace::TileMovColInsertOp>(
+        loc, tileTy, i16Rows, i16ColBytes, colLoop.getRegionIterArg(0), rowI32, r32);
+    cB.create<scf::YieldOp>(loc, ValueRange{tUpd});
+  }
+  Value tTransposed = colLoop.getResult(0);
+
+  // Stage 2: Extract rows 0..15 via TILEMOVROW -> exact VNNI-2 ZMMs stored directly to dst[kp, blk, 0]
+  auto rowLoop = kcB.create<scf::ForOp>(loc, c0, c16, c1);
+  {
+    OpBuilder rB = OpBuilder::atBlockBegin(rowLoop.getBody());
+    Value j = rowLoop.getInductionVar();
+    Value j32 = rB.create<arith::IndexCastOp>(loc, i32Ty, j);
+    Value kpIdx = rB.create<arith::AddIOp>(loc, kpChunkBase, j);
+    Value rowF32 = rB.create<ace::TileMovRowOp>(
+        loc, vec16F32Ty, i16Rows, i16ColBytes, tTransposed, j32);
+    Value rowBf16 = rB.create<vector::BitCastOp>(loc, vec32Bf16Ty, rowF32);
+    rB.create<vector::StoreOp>(loc, rowBf16, dst, ValueRange{kpIdx, bIdx, c0});
+  }
+}
+
 // ============================================================================
 // Pass 2: ACEPrefillTileBlockingPass
-//   - Lowers BF16->FP32 Prefill linalg.matmul_transpose_b / linalg.matmul into
-//     an executable 8-tile (T0..T7) L2 K-blocked ACE outer-product loop nest
-//   - Performs TileFlow-inspired fine-grained on-demand K-block packing into
-//     L2-resident stack buffers when inputs are plain row-major tensors
+//   - Lowers BF16->FP32 Prefill linalg.matmul into an executable 8-tile (T0..T7)
+//     L2 K-blocked ACE outer-product loop nest
+//   - ACE hardware TILEMOVCOL+TILEMOVROW 16x16 transpose on-demand VNNI-2 packing
+//   - Cache-set anti-aliasing scratchpad padding & snake N-panel traversal
+//   - Optional pre-packed VNNI-2 weight stream ({ace.weights_vnni2}) and
+//     in-tile Bias/Residual pre-seeding via TILEMOVROW insert
 // ============================================================================
 struct ACEPrefillTileBlockingPass
     : public impl::ACEPrefillTileBlockingBase<ACEPrefillTileBlockingPass> {
@@ -203,6 +285,12 @@ struct ACEPrefillTileBlockingPass
 
   void runOnOperation() override {
     func::FuncOp func = getOperation();
+
+    // Optional compiler-managed fusion / pre-packed weight operands on function boundary
+    Value wVnniArg = findTaggedFuncArg(func, "ace.weights_vnni2");
+    Value biasArg = findTaggedFuncArg(func, "ace.bias");
+    Value residualArg = findTaggedFuncArg(func, "ace.residual");
+
     SmallVector<Operation *> matmuls;
     func.walk([&](Operation *op) {
       if (isa<linalg::MatmulTransposeBOp, linalg::MatmulOp>(op))
@@ -234,7 +322,6 @@ struct ACEPrefillTileBlockingPass
         nbBlocks = 2;
       }
 
-      // Fall back to shape-compatible 8-tile geometry if M/N doesn't divide evenly
       int64_t mTile = static_cast<int64_t>(mbBlocks) * 16;
       int64_t nTile = static_cast<int64_t>(nbBlocks) * 16;
       if ((s.M % mTile) != 0 || (s.N % nTile) != 0) {
@@ -259,13 +346,58 @@ struct ACEPrefillTileBlockingPass
       if (kBlk <= 0 || kBlk > s.K || (s.K % kBlk) != 0 || (kBlk % 2) != 0)
         kBlk = s.K;
 
+      // Validate optional pre-packed VNNI-2 weight buffer: memref<nPanels x totalKPairs x nbBlocks x 32 x bf16>
+      bool usePrepackedW = false;
+      if (wVnniArg) {
+        if (auto wvTy = dyn_cast<MemRefType>(wVnniArg.getType())) {
+          if (wvTy.hasStaticShape() && wvTy.getRank() == 4 &&
+              wvTy.getElementType().isBF16() &&
+              wvTy.getDimSize(0) == (s.N / nTile) &&
+              wvTy.getDimSize(1) == (s.K / 2) &&
+              wvTy.getDimSize(2) == static_cast<int64_t>(nbBlocks) &&
+              wvTy.getDimSize(3) == 32) {
+            usePrepackedW = true;
+          }
+        }
+      }
+
+      bool hasBias = false;
+      if (biasArg) {
+        if (auto bt = dyn_cast<MemRefType>(biasArg.getType()))
+          hasBias = bt.hasStaticShape() && bt.getRank() == 1 &&
+                    bt.getElementType().isF32() && bt.getDimSize(0) == s.N;
+      }
+      bool hasResidual = false;
+      if (residualArg) {
+        if (auto rt = dyn_cast<MemRefType>(residualArg.getType()))
+          hasResidual = rt.hasStaticShape() && rt.getRank() == 2 &&
+                        rt.getElementType().isF32() &&
+                        rt.getDimSize(0) == s.M && rt.getDimSize(1) == s.N;
+      }
+
       const int64_t kPairsBlk = kBlk / 2;
       const int64_t numTiles = static_cast<int64_t>(mbBlocks * nbBlocks);
       const bool isKvProj = op->hasAttr("ace.kv_proj");
+      const bool hasReluEpilogue = op->hasAttr("ace.relu_epilogue");
+      const bool hasBf16Out = op->hasAttr("ace.bf16_out") ||
+                              static_cast<bool>(findTaggedFuncArg(func, "ace.bf16_out"));
       const int32_t layerId = op->hasAttr("ace.layer_id")
                                   ? static_cast<int32_t>(
                                         op->getAttrOfType<IntegerAttr>("ace.layer_id").getInt())
                                   : 0;
+      const bool useTilePack = enableTileTransposePack && ((kBlk % 32) == 0);
+      const bool useSnake = enableSnakeOrder && (kBlk < s.K) && ((s.N / nTile) > 1);
+
+      // Cache-set anti-aliasing padding: shift power-of-2 block strides (+1 ZMM = +64B)
+      // so consecutive K-pairs do not alias the same 8-way L1D/L2 4KiB cache sets!
+      const int64_t aPackCols =
+          (enableAntiAliasPad && isPowerOfTwo(mbBlocks))
+              ? static_cast<int64_t>(mbBlocks + 1)
+              : static_cast<int64_t>(mbBlocks);
+      const int64_t wPackCols =
+          (enableAntiAliasPad && isPowerOfTwo(nbBlocks))
+              ? static_cast<int64_t>(nbBlocks + 1)
+              : static_cast<int64_t>(nbBlocks);
 
       OpBuilder b(op);
       Location loc = op->getLoc();
@@ -288,18 +420,21 @@ struct ACEPrefillTileBlockingPass
       Value cK = b.create<arith::ConstantIndexOp>(loc, s.K);
       Value cMTile = b.create<arith::ConstantIndexOp>(loc, mTile);
       Value cNTile = b.create<arith::ConstantIndexOp>(loc, nTile);
+      Value cNLastStart = b.create<arith::ConstantIndexOp>(loc, s.N - nTile);
       Value cKBlk = b.create<arith::ConstantIndexOp>(loc, kBlk);
       Value cKPairs = b.create<arith::ConstantIndexOp>(loc, kPairsBlk);
       Value cKLastStart = b.create<arith::ConstantIndexOp>(loc, s.K - kBlk);
       Value cMbCnt = b.create<arith::ConstantIndexOp>(loc, mbBlocks);
       Value cNbCnt = b.create<arith::ConstantIndexOp>(loc, nbBlocks);
 
-      // L2-resident on-demand packed scratchpads (TileFlow fine-grained packing):
-      //   aPack[kp, mb, 32], wPack[kp, nb, 32]
-      auto aPackTy = MemRefType::get({kPairsBlk, static_cast<int64_t>(mbBlocks), 32}, bf16Ty);
-      auto wPackTy = MemRefType::get({kPairsBlk, static_cast<int64_t>(nbBlocks), 32}, bf16Ty);
+      // L2-resident on-demand packed scratchpads (TileFlow fine-grained packing + anti-alias pad)
+      auto aPackTy = MemRefType::get({kPairsBlk, aPackCols, 32}, bf16Ty);
       Value aPack = b.create<memref::AllocaOp>(loc, aPackTy);
-      Value wPack = b.create<memref::AllocaOp>(loc, wPackTy);
+      Value wPack;
+      if (!usePrepackedW) {
+        auto wPackTy = MemRefType::get({kPairsBlk, wPackCols, 32}, bf16Ty);
+        wPack = b.create<memref::AllocaOp>(loc, wPackTy);
+      }
 
       // Loop 1: mp over M in steps of mTile
       auto mpLoop = b.create<scf::ForOp>(loc, c0, cM, cMTile);
@@ -310,13 +445,22 @@ struct ACEPrefillTileBlockingPass
       auto kbLoop = mbB.create<scf::ForOp>(loc, c0, cK, cKBlk);
       OpBuilder kbB = OpBuilder::atBlockBegin(kbLoop.getBody());
       Value kBase = kbLoop.getInductionVar();
+      Value kPairBase = kbB.create<arith::DivUIOp>(loc, kBase, c2);
       Value isFirstKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, c0);
       Value isLastKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, cKLastStart);
+      Value isOddKb;
+      if (useSnake) {
+        Value kbIdx = kbB.create<arith::DivUIOp>(loc, kBase, cKBlk);
+        Value kbParity = kbB.create<arith::AndIOp>(loc, kbIdx, c1);
+        isOddKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ne, kbParity, c0);
+      }
 
-      // TileFlow fine-grained on-demand A-slice packing into L2-hot aPack:
-      //   for mb in 0..mbBlocks: for mr in 0..16: for kp in 0..kPairsBlk:
-      auto paMb = kbB.create<scf::ForOp>(loc, c0, cMbCnt, c1);
-      {
+      // Fine-grained on-demand A-slice packing into L2-hot aPack:
+      //   Prefer ACE hardware TILEMOVCOL+TILEMOVROW 16x16 transpose (~47x fewer insns)
+      if (useTilePack) {
+        emitAceTileTransposePack(kbB, loc, s.lhs, aPack, mBase, kBase, mbBlocks, kBlk);
+      } else {
+        auto paMb = kbB.create<scf::ForOp>(loc, c0, cMbCnt, c1);
         OpBuilder pB = OpBuilder::atBlockBegin(paMb.getBody());
         Value mbIdx = paMb.getInductionVar();
         Value mbRowOff = pB.create<arith::MulIOp>(loc, mbIdx, c16);
@@ -339,41 +483,58 @@ struct ACEPrefillTileBlockingPass
         pKpB.create<memref::StoreOp>(loc, v1, aPack, ValueRange{kpIdx, mbIdx, lane1});
       }
 
-      // Loop 3: np over N in steps of nTile
+      // Loop 3: np over N in steps of nTile (with optional snake traversal across K-blocks)
       auto npLoop = kbB.create<scf::ForOp>(loc, c0, cN, cNTile);
+      if (useSnake) {
+        npLoop->setAttr("ace.snake_order", b.getUnitAttr());
+        npLoop->setAttr("ace.n_last_start", b.getI64IntegerAttr(s.N - nTile));
+        npLoop->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
+      }
       OpBuilder npB = OpBuilder::atBlockBegin(npLoop.getBody());
-      Value nBase = npLoop.getInductionVar();
+      Value npRaw = npLoop.getInductionVar();
+      Value nBase = npRaw;
+      if (useSnake) {
+        Value nRev = npB.create<arith::SubIOp>(loc, cNLastStart, npRaw);
+        nBase = npB.create<arith::SelectOp>(loc, isOddKb, nRev, npRaw);
+      }
+      Value npIdx = npB.create<arith::DivUIOp>(loc, nBase, cNTile);
 
-      // Fine-grained on-demand W-slice packing into L1/L2-hot wPack
-      auto pwNb = npB.create<scf::ForOp>(loc, c0, cNbCnt, c1);
-      {
-        OpBuilder pB = OpBuilder::atBlockBegin(pwNb.getBody());
-        Value nbIdx = pwNb.getInductionVar();
-        Value nbColOff = pB.create<arith::MulIOp>(loc, nbIdx, c16);
-        auto pwNr = pB.create<scf::ForOp>(loc, c0, c16, c1);
-        OpBuilder pNrB = OpBuilder::atBlockBegin(pwNr.getBody());
-        Value nrIdx = pwNr.getInductionVar();
-        Value colOff = pNrB.create<arith::AddIOp>(loc, nbColOff, nrIdx);
-        Value nIdx = pNrB.create<arith::AddIOp>(loc, nBase, colOff);
-        Value lane0 = pNrB.create<arith::MulIOp>(loc, nrIdx, c2);
-        Value lane1 = pNrB.create<arith::AddIOp>(loc, lane0, c1);
-        auto pwKp = pNrB.create<scf::ForOp>(loc, c0, cKPairs, c1);
-        OpBuilder pKpB = OpBuilder::atBlockBegin(pwKp.getBody());
-        Value kpIdx = pwKp.getInductionVar();
-        Value kRel0 = pKpB.create<arith::MulIOp>(loc, kpIdx, c2);
-        Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, kRel0);
-        Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
-        Value v0 = s.transposeB
-                       ? pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{nIdx, k0})
-                       : pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{k0, nIdx});
-        Value v1 = s.transposeB
-                       ? pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{nIdx, k1})
-                       : pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{k1, nIdx});
-        pKpB.create<memref::StoreOp>(loc, v0, wPack, ValueRange{kpIdx, nbIdx, lane0});
-        pKpB.create<memref::StoreOp>(loc, v1, wPack, ValueRange{kpIdx, nbIdx, lane1});
+      // Fine-grained on-demand W-slice packing (skipped if offline VNNI-2 weights are bound!)
+      if (!usePrepackedW) {
+        if (useTilePack && s.transposeB) {
+          emitAceTileTransposePack(npB, loc, s.rhs, wPack, nBase, kBase, nbBlocks, kBlk);
+        } else {
+          auto pwNb = npB.create<scf::ForOp>(loc, c0, cNbCnt, c1);
+          OpBuilder pB = OpBuilder::atBlockBegin(pwNb.getBody());
+          Value nbIdx = pwNb.getInductionVar();
+          Value nbColOff = pB.create<arith::MulIOp>(loc, nbIdx, c16);
+          auto pwNr = pB.create<scf::ForOp>(loc, c0, c16, c1);
+          OpBuilder pNrB = OpBuilder::atBlockBegin(pwNr.getBody());
+          Value nrIdx = pwNr.getInductionVar();
+          Value colOff = pNrB.create<arith::AddIOp>(loc, nbColOff, nrIdx);
+          Value nIdx = pNrB.create<arith::AddIOp>(loc, nBase, colOff);
+          Value lane0 = pNrB.create<arith::MulIOp>(loc, nrIdx, c2);
+          Value lane1 = pNrB.create<arith::AddIOp>(loc, lane0, c1);
+          auto pwKp = pNrB.create<scf::ForOp>(loc, c0, cKPairs, c1);
+          OpBuilder pKpB = OpBuilder::atBlockBegin(pwKp.getBody());
+          Value kpIdx = pwKp.getInductionVar();
+          Value kRel0 = pKpB.create<arith::MulIOp>(loc, kpIdx, c2);
+          Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, kRel0);
+          Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
+          Value v0 = s.transposeB
+                         ? pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{nIdx, k0})
+                         : pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{k0, nIdx});
+          Value v1 = s.transposeB
+                         ? pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{nIdx, k1})
+                         : pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{k1, nIdx});
+          pKpB.create<memref::StoreOp>(loc, v0, wPack, ValueRange{kpIdx, nbIdx, lane0});
+          pKpB.create<memref::StoreOp>(loc, v1, wPack, ValueRange{kpIdx, nbIdx, lane1});
+        }
       }
 
-      // Initialize all T0..T(numTiles-1) with tilezero, then reload partial C if kb > 0
+      // Initialize all T0..T(numTiles-1):
+      //   - At kb == 0: either TILEZERO, or ACE-fused Bias+Residual pre-seeding via TILEMOVROW insert!
+      //   - At kb > 0 : reload partial C via TILEMOVROW insert
       SmallVector<Value> zeroTiles;
       zeroTiles.reserve(numTiles);
       for (int64_t t = 0; t < numTiles; ++t) {
@@ -381,48 +542,79 @@ struct ACEPrefillTileBlockingPass
             npB.create<ace::TileZeroOp>(loc, tileTy, i16Rows, i16ColBytes));
       }
 
+      auto emitTilePreload = [&](OpBuilder &pb, ValueRange seedTiles,
+                                 bool loadBiasRes) -> SmallVector<Value> {
+        auto loadLoop = pb.create<scf::ForOp>(loc, c0, c16, c1, seedTiles);
+        OpBuilder lB = OpBuilder::atBlockBegin(loadLoop.getBody());
+        Value r = loadLoop.getInductionVar();
+        Value r32 = lB.create<arith::IndexCastOp>(loc, i32Ty, r);
+        SmallVector<Value> nextTiles;
+        nextTiles.reserve(numTiles);
+        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+          Value rowM = lB.create<arith::AddIOp>(
+              loc, mBase,
+              lB.create<arith::AddIOp>(
+                  loc, lB.create<arith::ConstantIndexOp>(loc, mbi * 16), r));
+          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+            unsigned tidx = mbi * nbBlocks + nbi;
+            Value colN = lB.create<arith::AddIOp>(
+                loc, nBase, lB.create<arith::ConstantIndexOp>(loc, nbi * 16));
+            Value rowVec;
+            if (loadBiasRes) {
+              if (hasResidual && hasBias) {
+                Value resV = lB.create<vector::LoadOp>(loc, vec16F32Ty, residualArg, ValueRange{rowM, colN});
+                Value biasV = lB.create<vector::LoadOp>(loc, vec16F32Ty, biasArg, ValueRange{colN});
+                rowVec = lB.create<arith::AddFOp>(loc, resV, biasV);
+              } else if (hasResidual) {
+                rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, residualArg, ValueRange{rowM, colN});
+              } else {
+                rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, biasArg, ValueRange{colN});
+              }
+            } else {
+              rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, s.out, ValueRange{rowM, colN});
+            }
+            Value upd = lB.create<ace::TileMovRowInsertOp>(
+                loc, tileTy, i16Rows, i16ColBytes,
+                loadLoop.getRegionIterArg(tidx), rowVec, r32);
+            nextTiles.push_back(upd);
+          }
+        }
+        lB.create<scf::YieldOp>(loc, nextTiles);
+        return SmallVector<Value>(loadLoop.getResults().begin(), loadLoop.getResults().end());
+      };
+
       SmallVector<Value> initTiles;
       if (kBlk < s.K) {
         SmallVector<Type> tileResultTys(numTiles, tileTy);
         auto reloadIf = npB.create<scf::IfOp>(loc, tileResultTys, isFirstKb, /*withElseRegion=*/true);
         {
           OpBuilder thenB = reloadIf.getThenBodyBuilder();
-          thenB.create<scf::YieldOp>(loc, zeroTiles);
+          if (hasBias || hasResidual) {
+            auto preSeeded = emitTilePreload(thenB, zeroTiles, /*loadBiasRes=*/true);
+            thenB.create<scf::YieldOp>(loc, preSeeded);
+          } else {
+            thenB.create<scf::YieldOp>(loc, zeroTiles);
+          }
         }
         {
           OpBuilder elseB = reloadIf.getElseBodyBuilder();
-          auto loadLoop = elseB.create<scf::ForOp>(loc, c0, c16, c1, zeroTiles);
-          OpBuilder lB = OpBuilder::atBlockBegin(loadLoop.getBody());
-          Value r = loadLoop.getInductionVar();
-          Value r32 = lB.create<arith::IndexCastOp>(loc, i32Ty, r);
-          SmallVector<Value> nextTiles;
-          nextTiles.reserve(numTiles);
-          for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
-            Value rowM = lB.create<arith::AddIOp>(
-                loc, mBase,
-                lB.create<arith::AddIOp>(
-                    loc, lB.create<arith::ConstantIndexOp>(loc, mbi * 16), r));
-            for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
-              unsigned tidx = mbi * nbBlocks + nbi;
-              Value colN = lB.create<arith::AddIOp>(
-                  loc, nBase, lB.create<arith::ConstantIndexOp>(loc, nbi * 16));
-              Value rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, s.out, ValueRange{rowM, colN});
-              Value upd = lB.create<ace::TileMovRowInsertOp>(
-                  loc, tileTy, i16Rows, i16ColBytes,
-                  loadLoop.getRegionIterArg(tidx), rowVec, r32);
-              nextTiles.push_back(upd);
-            }
-          }
-          lB.create<scf::YieldOp>(loc, nextTiles);
-          elseB.create<scf::YieldOp>(loc, loadLoop.getResults());
+          auto reloaded = emitTilePreload(elseB, zeroTiles, /*loadBiasRes=*/false);
+          elseB.create<scf::YieldOp>(loc, reloaded);
         }
         initTiles.assign(reloadIf.getResults().begin(), reloadIf.getResults().end());
+      } else if (hasBias || hasResidual) {
+        initTiles = emitTilePreload(npB, zeroTiles, /*loadBiasRes=*/true);
       } else {
         initTiles = zeroTiles;
       }
 
       // Innermost K-reduction loop over kPairsBlk: 8-tile TOP2BF16PS outer products
+      // Tagged with `ace.k_reduction_loop` so ACEScheduleAndPrefetchPass can software-pipeline & reorder it!
       auto kLoop = npB.create<scf::ForOp>(loc, c0, cKPairs, c1, initTiles);
+      kLoop->setAttr("ace.k_reduction_loop", b.getUnitAttr());
+      kLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+      kLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+      kLoop->setAttr("ace.k_pairs", b.getI64IntegerAttr(kPairsBlk));
       {
         OpBuilder kB = OpBuilder::atBlockBegin(kLoop.getBody());
         Value kp = kLoop.getInductionVar();
@@ -431,16 +623,29 @@ struct ACEPrefillTileBlockingPass
         aVecs.reserve(mbBlocks);
         for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
           Value mbC = kB.create<arith::ConstantIndexOp>(loc, mbi);
-          aVecs.push_back(kB.create<vector::LoadOp>(
-              loc, vec32Bf16Ty, aPack, ValueRange{kp, mbC, c0}));
+          auto ld = kB.create<vector::LoadOp>(
+              loc, vec32Bf16Ty, aPack, ValueRange{kp, mbC, c0});
+          ld->setAttr("ace.load_role", b.getStringAttr("A"));
+          ld->setAttr("ace.block_idx", b.getI32IntegerAttr(mbi));
+          aVecs.push_back(ld);
         }
 
         SmallVector<Value> wVecs;
         wVecs.reserve(nbBlocks);
         for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
           Value nbC = kB.create<arith::ConstantIndexOp>(loc, nbi);
-          wVecs.push_back(kB.create<vector::LoadOp>(
-              loc, vec32Bf16Ty, wPack, ValueRange{kp, nbC, c0}));
+          vector::LoadOp ld;
+          if (usePrepackedW) {
+            Value kpGlobal = kB.create<arith::AddIOp>(loc, kPairBase, kp);
+            ld = kB.create<vector::LoadOp>(
+                loc, vec32Bf16Ty, wVnniArg, ValueRange{npIdx, kpGlobal, nbC, c0});
+          } else {
+            ld = kB.create<vector::LoadOp>(
+                loc, vec32Bf16Ty, wPack, ValueRange{kp, nbC, c0});
+          }
+          ld->setAttr("ace.load_role", b.getStringAttr("W"));
+          ld->setAttr("ace.block_idx", b.getI32IntegerAttr(nbi));
+          wVecs.push_back(ld);
         }
 
         SmallVector<Value> accNext;
@@ -480,45 +685,76 @@ struct ACEPrefillTileBlockingPass
         return rLoop;
       };
 
-      if (isKvProj && kBlk < s.K) {
+      const bool hasFusedFinalEpilogue = isKvProj || hasReluEpilogue || hasBf16Out;
+      auto tagFinalEpilogue = [&](scf::ForOp storeLoop) {
+        if (isKvProj)
+          storeLoop->setAttr("ace.kv_epilogue_candidate", b.getUnitAttr());
+        if (hasReluEpilogue)
+          storeLoop->setAttr("ace.relu_epilogue_candidate", b.getUnitAttr());
+        if (hasBf16Out)
+          storeLoop->setAttr("ace.bf16_epilogue_candidate", b.getUnitAttr());
+        storeLoop->setAttr("ace.shape_m", b.getI64IntegerAttr(s.M));
+        storeLoop->setAttr("ace.shape_n", b.getI64IntegerAttr(s.N));
+        storeLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+        storeLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+        storeLoop->setAttr("ace.layer_id", b.getI32IntegerAttr(layerId));
+      };
+
+      if (hasFusedFinalEpilogue && kBlk < s.K) {
         auto epiIf = npB.create<scf::IfOp>(loc, isLastKb, /*withElseRegion=*/true);
         OpBuilder lastB = epiIf.getThenBodyBuilder();
         auto lastStore = emitFp32Store(lastB, kLoop.getResults());
-        lastStore->setAttr("ace.kv_epilogue_candidate", b.getUnitAttr());
-        lastStore->setAttr("ace.shape_m", b.getI64IntegerAttr(s.M));
-        lastStore->setAttr("ace.shape_n", b.getI64IntegerAttr(s.N));
-        lastStore->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
-        lastStore->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
-        lastStore->setAttr("ace.layer_id", b.getI32IntegerAttr(layerId));
+        tagFinalEpilogue(lastStore);
 
         OpBuilder midB = epiIf.getElseBodyBuilder();
         emitFp32Store(midB, kLoop.getResults());
       } else {
         auto storeLoop = emitFp32Store(npB, kLoop.getResults());
-        if (isKvProj) {
-          storeLoop->setAttr("ace.kv_epilogue_candidate", b.getUnitAttr());
-          storeLoop->setAttr("ace.shape_m", b.getI64IntegerAttr(s.M));
-          storeLoop->setAttr("ace.shape_n", b.getI64IntegerAttr(s.N));
-          storeLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
-          storeLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
-          storeLoop->setAttr("ace.layer_id", b.getI32IntegerAttr(layerId));
-        }
+        if (hasFusedFinalEpilogue)
+          tagFinalEpilogue(storeLoop);
       }
 
       if (auto stage = op->getParentOfType<ace::HeteroStageOp>()) {
         stage->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
         stage->setAttr("ace.on_demand_pack", b.getBoolAttr(enableOnDemandPack));
+        stage->setAttr("ace.tile_transpose_pack", b.getBoolAttr(useTilePack));
+        stage->setAttr("ace.anti_alias_pad", b.getBoolAttr(enableAntiAliasPad));
+        stage->setAttr("ace.snake_order", b.getBoolAttr(useSnake));
+        if (hasBias || hasResidual)
+          stage->setAttr("ace.bias_residual_preseeded", b.getBoolAttr(true));
       }
       op->erase();
     }
   }
 };
 
+// Helper: recover true nBase accounting for optional snake traversal on npLoop
+static Value resolveEffectiveNBase(OpBuilder &b, Location loc,
+                                   scf::ForOp npLoop, scf::ForOp kbLoop) {
+  Value npRaw = npLoop.getInductionVar();
+  if (!npLoop->hasAttr("ace.snake_order") || !kbLoop)
+    return npRaw;
+  int64_t nLastStart = npLoop->getAttrOfType<IntegerAttr>("ace.n_last_start").getInt();
+  int64_t kBlk = npLoop->getAttrOfType<IntegerAttr>("ace.k_block").getInt();
+  Value c0 = b.create<arith::ConstantIndexOp>(loc, 0);
+  Value c1 = b.create<arith::ConstantIndexOp>(loc, 1);
+  Value cKBlk = b.create<arith::ConstantIndexOp>(loc, kBlk);
+  Value cNLastStart = b.create<arith::ConstantIndexOp>(loc, nLastStart);
+  Value kbIdx = b.create<arith::DivUIOp>(loc, kbLoop.getInductionVar(), cKBlk);
+  Value kbParity = b.create<arith::AndIOp>(loc, kbIdx, c1);
+  Value isOddKb = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ne, kbParity, c0);
+  Value nRev = b.create<arith::SubIOp>(loc, cNLastStart, npRaw);
+  return b.create<arith::SelectOp>(loc, isOddKb, nRev, npRaw);
+}
+
 // ============================================================================
-// Pass 3: ACEKVLayoutEpilogueFusionPass
-//   - Fuses hardware TCVTROWPS2BF16L/H + VPORD VNNI-2 PIM bank-balanced BF16
-//     KV layout directly into the ACE tile epilogue, eliminating intermediate
-//     FP32 writes and host repack passes, and appends `ace.kv_publish`.
+// Pass 3: ACEKVLayoutEpilogueFusionPass (Generalized ACE Epilogue Fusion)
+//   1) KV-PIM Fusion: hardware TCVTROWPS2BF16L/H + VORPS direct 64B VNNI-2
+//      PIM bank-balanced BF16 write + `ace.kv_publish`
+//   2) Linear BF16 Epilogue Fusion: direct TCVTROWPS2BF16L/H + VORPS write
+//      out of Bias/Residual-fused FP32 tiles into `{ace.bf16_out}` (zero FP32 store)
+//   3) In-Register ReLU Fusion: inserts AVX10.2 `VMAXPS(row, 0.0)` directly
+//      between `ace.tilemovrow` and `vector.store` (zero second pass over DRAM)
 // ============================================================================
 struct ACEKVLayoutEpilogueFusionPass
     : public impl::ACEKVLayoutEpilogueFusionBase<ACEKVLayoutEpilogueFusionPass> {
@@ -528,27 +764,55 @@ struct ACEKVLayoutEpilogueFusionPass
   void runOnOperation() override {
     func::FuncOp func = getOperation();
 
-    // Locate dedicated KV PIM output memref argument (tagged {ace.kv_out} or 1D/3D bf16 output)
-    Value kvOutMemref;
-    for (unsigned i = 0; i < func.getNumArguments(); ++i) {
-      if (func.getArgAttr(i, "ace.kv_out")) {
-        kvOutMemref = func.getArgument(i);
-        break;
-      }
-    }
-    if (!kvOutMemref)
-      return;
-    auto kvTy = dyn_cast<MemRefType>(kvOutMemref.getType());
-    if (!kvTy || !kvTy.getElementType().isBF16() || kvTy.getRank() != 1)
-      return;
+    Value kvOutMemref = findTaggedFuncArg(func, "ace.kv_out");
+    Value bf16OutMemref = findTaggedFuncArg(func, "ace.bf16_out");
 
     SmallVector<scf::ForOp> candidates;
     func.walk([&](scf::ForOp loop) {
-      if (loop->hasAttr("ace.kv_epilogue_candidate"))
+      if (loop->hasAttr("ace.kv_epilogue_candidate") ||
+          loop->hasAttr("ace.bf16_epilogue_candidate") ||
+          loop->hasAttr("ace.relu_epilogue_candidate"))
         candidates.push_back(loop);
     });
 
     for (scf::ForOp storeLoop : candidates) {
+      const bool isKv = storeLoop->hasAttr("ace.kv_epilogue_candidate");
+      const bool isBf16Linear = enableLinearFusion &&
+                                storeLoop->hasAttr("ace.bf16_epilogue_candidate");
+      const bool isRelu = enableLinearFusion &&
+                          storeLoop->hasAttr("ace.relu_epilogue_candidate");
+
+      // Case C: In-register ReLU activation fusion (TILEMOVROW -> VMAXPS -> store)
+      if (isRelu && !isKv && !isBf16Linear) {
+        OpBuilder b(storeLoop);
+        Location loc = storeLoop.getLoc();
+        auto vec16F32Ty = VectorType::get({16}, b.getF32Type());
+        Value zeroVec = b.create<arith::ConstantOp>(
+            loc, DenseElementsAttr::get(vec16F32Ty, b.getF32FloatAttr(0.0f)));
+        SmallVector<ace::TileMovRowOp> movOps;
+        storeLoop.getBody()->walk([&](ace::TileMovRowOp mov) { movOps.push_back(mov); });
+        for (ace::TileMovRowOp mov : movOps) {
+          OpBuilder mb(mov);
+          mb.setInsertionPointAfter(mov);
+          auto reluVal = mb.create<arith::MaximumFOp>(
+              mov.getLoc(), mov.getRowVec(), zeroVec,
+              arith::FastMathFlags::nnan | arith::FastMathFlags::nsz);
+          mov.getRowVec().replaceAllUsesExcept(reluVal, reluVal);
+        }
+        if (auto stage = storeLoop->getParentOfType<ace::HeteroStageOp>())
+          stage->setAttr("ace.relu_fused", b.getBoolAttr(true));
+        storeLoop->removeAttr("ace.relu_epilogue_candidate");
+        continue;
+      }
+
+      // Case A & B: TCVTROWPS2BF16L/H + VORPS direct 64B VNNI-2 BF16 epilogue fusion
+      Value targetBf16Out = isKv ? kvOutMemref : bf16OutMemref;
+      if (!targetBf16Out)
+        continue;
+      auto outTy = dyn_cast<MemRefType>(targetBf16Out.getType());
+      if (!outTy || !outTy.getElementType().isBF16() || outTy.getRank() != 1)
+        continue;
+
       int64_t M = storeLoop->getAttrOfType<IntegerAttr>("ace.shape_m").getInt();
       int64_t N = storeLoop->getAttrOfType<IntegerAttr>("ace.shape_n").getInt();
       unsigned mbBlocks = static_cast<unsigned>(
@@ -558,7 +822,6 @@ struct ACEKVLayoutEpilogueFusionPass
       int32_t layerId = static_cast<int32_t>(
           storeLoop->getAttrOfType<IntegerAttr>("ace.layer_id").getInt());
 
-      // Recover the final tile SSA values from the ace.tilemovrow ops inside storeLoop
       SmallVector<Value> finalTiles;
       storeLoop.getBody()->walk([&](ace::TileMovRowOp movOp) {
         finalTiles.push_back(movOp.getTile());
@@ -566,7 +829,6 @@ struct ACEKVLayoutEpilogueFusionPass
       if (finalTiles.size() != static_cast<size_t>(mbBlocks * nbBlocks))
         continue;
 
-      // Recover enclosing npLoop & mpLoop induction variables
       auto npLoop = storeLoop->getParentOfType<scf::ForOp>();
       if (!npLoop)
         continue;
@@ -575,12 +837,12 @@ struct ACEKVLayoutEpilogueFusionPass
       if (!mpLoop)
         continue;
 
-      Value mBase = mpLoop.getInductionVar();
-      Value nBase = npLoop.getInductionVar();
-      int64_t nTile = static_cast<int64_t>(nbBlocks) * 16;
-
       OpBuilder b(storeLoop);
       Location loc = storeLoop.getLoc();
+      Value mBase = mpLoop.getInductionVar();
+      Value nBase = resolveEffectiveNBase(b, loc, npLoop, kbLoop);
+      int64_t nTile = static_cast<int64_t>(nbBlocks) * 16;
+
       Type bf16Ty = b.getBF16Type();
       Type i32Ty = b.getI32Type();
       auto vec32Bf16Ty = VectorType::get({32}, bf16Ty);
@@ -613,7 +875,6 @@ struct ACEKVLayoutEpilogueFusionPass
         Value ro32 = pB.create<arith::IndexCastOp>(loc, i32Ty, roIdx);
 
         for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
-          // Each mb block owns 8 token pairs * nbBlocks ZMMs (each ZMM = 32 BF16)
           Value mbZmmBase = pB.create<arith::ConstantIndexOp>(
               loc, static_cast<int64_t>(mbi) * 8 * static_cast<int64_t>(nbBlocks));
           Value pZmmOff = pB.create<arith::MulIOp>(
@@ -637,28 +898,33 @@ struct ACEKVLayoutEpilogueFusionPass
                 loc, zmmRowBase, pB.create<arith::ConstantIndexOp>(loc, nbi));
             Value elemOff = pB.create<arith::AddIOp>(
                 loc, bankBaseElem, pB.create<arith::MulIOp>(loc, zmmIdx, c32));
-            pB.create<vector::StoreOp>(loc, vnniBf16, kvOutMemref, ValueRange{elemOff});
+            pB.create<vector::StoreOp>(loc, vnniBf16, targetBf16Out, ValueRange{elemOff});
           }
         }
       }
 
-      // Emit ace.kv_publish right after outer mpLoop so runtime knows KV chunk is visible in PIM layout
-      OpBuilder pubB(mpLoop);
-      pubB.setInsertionPointAfter(mpLoop);
-      Value tokBegin = pubB.create<arith::ConstantIntOp>(loc, 0, 32);
-      Value tokCount = pubB.create<arith::ConstantIntOp>(loc, static_cast<int32_t>(M), 32);
-      int32_t kvHeads = static_cast<int32_t>(std::max<int64_t>(1, N / 128));
-      pubB.create<ace::KVPublishOp>(
-          loc, kvOutMemref,
-          pubB.getI32IntegerAttr(layerId),
-          pubB.getI32IntegerAttr(0),
-          pubB.getI32IntegerAttr(kvHeads),
-          tokBegin, tokCount,
-          pubB.getI32IntegerAttr(1)); // ACE_KV_LAYOUT_DDR_PIM_BALANCED
+      if (isKv) {
+        OpBuilder pubB(mpLoop);
+        pubB.setInsertionPointAfter(mpLoop);
+        Value tokBegin = pubB.create<arith::ConstantIntOp>(loc, 0, 32);
+        Value tokCount = pubB.create<arith::ConstantIntOp>(loc, static_cast<int32_t>(M), 32);
+        int32_t kvHeads = static_cast<int32_t>(std::max<int64_t>(1, N / 128));
+        pubB.create<ace::KVPublishOp>(
+            loc, targetBf16Out,
+            pubB.getI32IntegerAttr(layerId),
+            pubB.getI32IntegerAttr(0),
+            pubB.getI32IntegerAttr(kvHeads),
+            tokBegin, tokCount,
+            pubB.getI32IntegerAttr(1)); // ACE_KV_LAYOUT_DDR_PIM_BALANCED
+      }
 
       if (auto stage = storeLoop->getParentOfType<ace::HeteroStageOp>()) {
-        stage->setAttr("ace.kv_fused", b.getBoolAttr(true));
-        stage->setAttr("ace.kv_pim_banks", b.getI32IntegerAttr(static_cast<int32_t>(numBanks)));
+        if (isKv) {
+          stage->setAttr("ace.kv_fused", b.getBoolAttr(true));
+          stage->setAttr("ace.kv_pim_banks", b.getI32IntegerAttr(static_cast<int32_t>(numBanks)));
+        } else {
+          stage->setAttr("ace.bf16_linear_fused", b.getBoolAttr(true));
+        }
       }
       storeLoop.erase();
     }
@@ -666,7 +932,308 @@ struct ACEKVLayoutEpilogueFusionPass
 };
 
 // ============================================================================
-// Pass 4: ACEAccessProfileEmissionPass
+// Pass 4: ACEScheduleAndPrefetchPass
+//   - Dedicated ACE microarchitecture instruction-ordering & cache-hit optimizer:
+//     1) Load/TOP2BF16PS Port Interleaving & ZMM live-range minimization
+//     2) K-Unrolled (2x) Double-Buffered ZMM Software Pipelining across K-pairs
+//     3) Distance-Aware Software Prefetching (`ace.prefetch` -> x86 `prefetcht0`)
+//        for upcoming W & A cache lines, eliminating L1D/L2 streaming stalls
+// ============================================================================
+struct ACEScheduleAndPrefetchPass
+    : public impl::ACEScheduleAndPrefetchBase<ACEScheduleAndPrefetchPass> {
+  using impl::ACEScheduleAndPrefetchBase<
+      ACEScheduleAndPrefetchPass>::ACEScheduleAndPrefetchBase;
+
+  void runOnOperation() override {
+    func::FuncOp func = getOperation();
+
+    SmallVector<scf::ForOp> kLoops;
+    func.walk([&](scf::ForOp loop) {
+      if (loop->hasAttr("ace.k_reduction_loop"))
+        kLoops.push_back(loop);
+    });
+
+    for (scf::ForOp oldLoop : kLoops) {
+      unsigned mbBlocks = static_cast<unsigned>(
+          oldLoop->getAttrOfType<IntegerAttr>("ace.tile_m_blocks").getInt());
+      unsigned nbBlocks = static_cast<unsigned>(
+          oldLoop->getAttrOfType<IntegerAttr>("ace.tile_n_blocks").getInt());
+      int64_t kPairs = oldLoop->getAttrOfType<IntegerAttr>("ace.k_pairs").getInt();
+      const unsigned numTiles = mbBlocks * nbBlocks;
+
+      if (oldLoop.getNumRegionIterArgs() != numTiles || kPairs <= 0)
+        continue;
+
+      // Collect A and W vector.load templates in block order
+      SmallVector<vector::LoadOp> aLoads(mbBlocks, nullptr);
+      SmallVector<vector::LoadOp> wLoads(nbBlocks, nullptr);
+      for (Operation &op : oldLoop.getBody()->getOperations()) {
+        auto ld = dyn_cast<vector::LoadOp>(&op);
+        if (!ld || !ld->hasAttr("ace.load_role") || !ld->hasAttr("ace.block_idx"))
+          continue;
+        StringRef role = ld->getAttrOfType<StringAttr>("ace.load_role").getValue();
+        unsigned idx = static_cast<unsigned>(
+            ld->getAttrOfType<IntegerAttr>("ace.block_idx").getInt());
+        if (role == "A" && idx < mbBlocks)
+          aLoads[idx] = ld;
+        else if (role == "W" && idx < nbBlocks)
+          wLoads[idx] = ld;
+      }
+
+      bool valid = true;
+      for (auto l : aLoads)
+        if (!l) valid = false;
+      for (auto l : wLoads)
+        if (!l) valid = false;
+      if (!valid)
+        continue;
+
+      Value origKp = oldLoop.getInductionVar();
+      Block *origBody = oldLoop.getBody();
+      Location loc = oldLoop.getLoc();
+      OpBuilder b(oldLoop);
+
+      Type f32Ty = b.getF32Type();
+      auto tileTy = ace::TileType::get(b.getContext(), 16, 64, f32Ty);
+      auto i16Rows = b.getI16IntegerAttr(16);
+      auto i16ColBytes = b.getI16IntegerAttr(64);
+
+      // Clone any loop-internal index-computation ops feeding `origLoad` mapped to `newKp`
+      auto materializeIndices = [&](OpBuilder &ib, vector::LoadOp origLoad,
+                                    Value newKp) -> SmallVector<Value> {
+        IRMapping mapping;
+        mapping.map(origKp, newKp);
+        SmallVector<Value> res;
+        res.reserve(origLoad.getIndices().size());
+        std::function<Value(Value)> resolve = [&](Value v) -> Value {
+          if (Value mapped = mapping.lookupOrNull(v))
+            return mapped;
+          Operation *def = v.getDefiningOp();
+          if (!def || def->getBlock() != origBody)
+            return v;
+          for (Value operand : def->getOperands())
+            resolve(operand);
+          Operation *cloned = ib.clone(*def, mapping);
+          return cloned->getResult(0);
+        };
+        for (Value idx : origLoad.getIndices())
+          res.push_back(resolve(idx));
+        return res;
+      };
+
+      auto emitLoadAt = [&](OpBuilder &ib, vector::LoadOp origLoad, Value newKp) -> Value {
+        auto idxs = materializeIndices(ib, origLoad, newKp);
+        return ib.create<vector::LoadOp>(loc, origLoad.getVectorType(),
+                                         origLoad.getBase(), idxs);
+      };
+
+      auto emitPrefetchAt = [&](OpBuilder &ib, vector::LoadOp origLoad, Value pfKp) {
+        auto idxs = materializeIndices(ib, origLoad, pfKp);
+        ib.create<ace::PrefetchOp>(loc, origLoad.getBase(), idxs,
+                                   ib.getI32IntegerAttr(0),  // read
+                                   ib.getI32IntegerAttr(3)); // locality=3 -> prefetcht0
+      };
+
+      // Cache-residency-aware prefetch gating:
+      //   When W is a freshly-packed stack AllocaOp written right before kLoop, it is already
+      //   L1/L2-resident so redundant prefetcht0 instructions waste LSU/issue bandwidth.
+      //   When W streams from L2/DRAM (e.g., offline VNNI-2 weights), prefetcht0 hides latency.
+      const bool wIsFreshLocalScratch =
+          isa_and_nonnull<memref::AllocaOp>(wLoads[0].getBase().getDefiningOp());
+      const unsigned effPfDist = wIsFreshLocalScratch ? 0u : prefetchDistance;
+
+      SmallVector<Value> initTiles(oldLoop.getInitArgs().begin(), oldLoop.getInitArgs().end());
+      Value c0 = b.create<arith::ConstantIndexOp>(loc, 0);
+      Value c1 = b.create<arith::ConstantIndexOp>(loc, 1);
+      Value cKPairsLast = b.create<arith::ConstantIndexOp>(loc, kPairs - 1);
+      Value cPfDist = b.create<arith::ConstantIndexOp>(loc, effPfDist);
+
+      // Case 1: Interleave + optional prefetch WITHOUT cross-iteration SWP (or tiny kPairs < 4)
+      if (!enableSoftwarePipeline || kPairs < 4) {
+        if (!enableLoadComputeInterleave && effPfDist == 0)
+          continue; // nothing requested
+
+        auto newLoop = b.create<scf::ForOp>(loc, oldLoop.getLowerBound(),
+                                            oldLoop.getUpperBound(),
+                                            oldLoop.getStep(), initTiles);
+        OpBuilder kB = OpBuilder::atBlockBegin(newLoop.getBody());
+        Value kp = newLoop.getInductionVar();
+        Value pfKp;
+        if (effPfDist > 0) {
+          Value pfRaw = kB.create<arith::AddIOp>(loc, kp, cPfDist);
+          pfKp = kB.create<arith::MinUIOp>(loc, pfRaw, cKPairsLast);
+        }
+
+        // Load W vectors first; interleave A loads with TOP2BF16PS to minimize live ZMMs
+        SmallVector<Value> wVecs;
+        wVecs.reserve(nbBlocks);
+        for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+          if (effPfDist > 0)
+            emitPrefetchAt(kB, wLoads[nbi], pfKp);
+          wVecs.push_back(emitLoadAt(kB, wLoads[nbi], kp));
+        }
+
+        SmallVector<Value> accNext(numTiles);
+        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+          Value aVec = emitLoadAt(kB, aLoads[mbi], kp);
+          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+            unsigned tidx = mbi * nbBlocks + nbi;
+            accNext[tidx] = kB.create<ace::Top2BF16PSOp>(
+                loc, tileTy, i16Rows, i16ColBytes,
+                newLoop.getRegionIterArg(tidx), aVec, wVecs[nbi]);
+          }
+        }
+        kB.create<scf::YieldOp>(loc, accNext);
+
+        oldLoop.replaceAllUsesWith(newLoop.getResults());
+        oldLoop.erase();
+        continue;
+      }
+
+      // Case 2: Double-Buffered ZMM Software Pipelining + 2x K-Unrolling +
+      //         Load/TOP2BF16PS Port Interleaving + Distance-Aware PREFETCH_T0!
+      const int64_t uFactor = (kUnroll >= 2 && (kPairs - 1) >= 2) ? 2 : 1;
+      const int64_t mainEnd = ((kPairs - 1) / uFactor) * uFactor;
+
+      // Prologue: preload iteration 0's W[0..nb-1] and A[0] into live ZMM iter_args
+      SmallVector<Value> loopInitArgs;
+      loopInitArgs.reserve(numTiles + nbBlocks + 1);
+      loopInitArgs.append(initTiles.begin(), initTiles.end());
+      for (unsigned nbi = 0; nbi < nbBlocks; ++nbi)
+        loopInitArgs.push_back(emitLoadAt(b, wLoads[nbi], c0));
+      loopInitArgs.push_back(emitLoadAt(b, aLoads[0], c0));
+
+      // Emit one scheduled K-pair step: computes `curKp` using (wCur, a0Cur),
+      // interleaves remaining A loads & PREFETCH_T0 with TOP2BF16PS, and if
+      // `preloadNext` is true, preloads (wNxt, a0Nxt) at `nxtKp` overlapped with the last row!
+      auto emitScheduledStep = [&](OpBuilder &sb,
+                                   Value curKp, Value nxtKp,
+                                   bool preloadNext, bool emitAPrefetch,
+                                   SmallVector<Value> &tiles,
+                                   SmallVector<Value> &wCur,
+                                   Value &a0Cur) {
+        Value pfKp;
+        if (effPfDist > 0) {
+          Value pfRaw = sb.create<arith::AddIOp>(loc, curKp, cPfDist);
+          pfKp = sb.create<arith::MinUIOp>(loc, pfRaw, cKPairsLast);
+        }
+
+        Value aCur = a0Cur;
+        SmallVector<Value> wNxt;
+        Value a0Nxt;
+
+        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+          // 1) Schedule distance-aware W prefetch into the issue slot before each row group
+          if (effPfDist > 0 && mbi < nbBlocks)
+            emitPrefetchAt(sb, wLoads[mbi], pfKp);
+
+          // 2) Software-pipeline lookahead load BEFORE emitting TOP2BF16PS on current row:
+          //    - For non-last rows: preload A[curKp, mbi+1] (1-row lookahead)
+          //    - For the last row : preload NEXT K-pair's W[nxtKp, 0..nb-1] & A[nxtKp, 0]!
+          Value aLookahead;
+          if (mbi + 1 < mbBlocks) {
+            aLookahead = emitLoadAt(sb, aLoads[mbi + 1], curKp);
+          } else if (preloadNext) {
+            // Remaining W prefetches if nbBlocks > mbBlocks (e.g. 1x8 or 2x4 geometry)
+            if (effPfDist > 0) {
+              for (unsigned nbi = mbBlocks; nbi < nbBlocks; ++nbi)
+                emitPrefetchAt(sb, wLoads[nbi], pfKp);
+              if (emitAPrefetch)
+                emitPrefetchAt(sb, aLoads[0], pfKp);
+            }
+            wNxt.reserve(nbBlocks);
+            for (unsigned nbi = 0; nbi < nbBlocks; ++nbi)
+              wNxt.push_back(emitLoadAt(sb, wLoads[nbi], nxtKp));
+            a0Nxt = emitLoadAt(sb, aLoads[0], nxtKp);
+          }
+
+          // 3) Emit TOP2BF16PS for row `mbi` across all `nbBlocks` (overlapped with loads above!)
+          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+            unsigned tidx = mbi * nbBlocks + nbi;
+            tiles[tidx] = sb.create<ace::Top2BF16PSOp>(
+                loc, tileTy, i16Rows, i16ColBytes, tiles[tidx], aCur, wCur[nbi]);
+          }
+
+          if (mbi + 1 < mbBlocks)
+            aCur = aLookahead;
+        }
+
+        if (preloadNext) {
+          wCur = std::move(wNxt);
+          a0Cur = a0Nxt;
+        }
+      };
+
+      Value cMainEnd = b.create<arith::ConstantIndexOp>(loc, mainEnd);
+      Value cUStep = b.create<arith::ConstantIndexOp>(loc, uFactor);
+      auto swpLoop = b.create<scf::ForOp>(loc, c0, cMainEnd, cUStep, loopInitArgs);
+      {
+        OpBuilder sB = OpBuilder::atBlockBegin(swpLoop.getBody());
+        Value kp = swpLoop.getInductionVar();
+
+        SmallVector<Value> tiles(numTiles);
+        for (unsigned t = 0; t < numTiles; ++t)
+          tiles[t] = swpLoop.getRegionIterArg(t);
+        SmallVector<Value> wCur(nbBlocks);
+        for (unsigned nbi = 0; nbi < nbBlocks; ++nbi)
+          wCur[nbi] = swpLoop.getRegionIterArg(numTiles + nbi);
+        Value a0Cur = swpLoop.getRegionIterArg(numTiles + nbBlocks);
+
+        for (int64_t sub = 0; sub < uFactor; ++sub) {
+          Value curKp = (sub == 0)
+                            ? kp
+                            : sB.create<arith::AddIOp>(
+                                  loc, kp, sB.create<arith::ConstantIndexOp>(loc, sub));
+          Value nxtKp = sB.create<arith::AddIOp>(
+              loc, kp, sB.create<arith::ConstantIndexOp>(loc, sub + 1));
+          emitScheduledStep(sB, curKp, nxtKp, /*preloadNext=*/true,
+                            /*emitAPrefetch=*/(sub == 0), tiles, wCur, a0Cur);
+        }
+
+        SmallVector<Value> nextYield;
+        nextYield.reserve(numTiles + nbBlocks + 1);
+        nextYield.append(tiles.begin(), tiles.end());
+        nextYield.append(wCur.begin(), wCur.end());
+        nextYield.push_back(a0Cur);
+        sB.create<scf::YieldOp>(loc, nextYield);
+      }
+
+      // Extract state after main SWP loop
+      SmallVector<Value> finalTiles(numTiles);
+      for (unsigned t = 0; t < numTiles; ++t)
+        finalTiles[t] = swpLoop.getResult(t);
+      SmallVector<Value> wCur(nbBlocks);
+      for (unsigned nbi = 0; nbi < nbBlocks; ++nbi)
+        wCur[nbi] = swpLoop.getResult(numTiles + nbi);
+      Value a0Cur = swpLoop.getResult(numTiles + nbBlocks);
+
+      // Optional single tail step when mainEnd < kPairs - 1 (e.g. kPairs=256, uFactor=2 -> kp=254)
+      for (int64_t remKp = mainEnd; remKp < kPairs - 1; ++remKp) {
+        Value curKpV = b.create<arith::ConstantIndexOp>(loc, remKp);
+        Value nxtKpV = b.create<arith::ConstantIndexOp>(loc, remKp + 1);
+        emitScheduledStep(b, curKpV, nxtKpV, /*preloadNext=*/true,
+                          /*emitAPrefetch=*/false, finalTiles, wCur, a0Cur);
+      }
+
+      // Epilogue: final K-pair (kPairs - 1), no preload beyond bounds!
+      emitScheduledStep(b, cKPairsLast, cKPairsLast, /*preloadNext=*/false,
+                        /*emitAPrefetch=*/false, finalTiles, wCur, a0Cur);
+
+      for (unsigned t = 0; t < numTiles; ++t)
+        oldLoop.getResult(t).replaceAllUsesWith(finalTiles[t]);
+
+      if (auto stage = oldLoop->getParentOfType<ace::HeteroStageOp>()) {
+        stage->setAttr("ace.scheduled_swp", b.getBoolAttr(true));
+        stage->setAttr("ace.k_unroll", b.getI32IntegerAttr(static_cast<int32_t>(uFactor)));
+        stage->setAttr("ace.prefetch_dist", b.getI32IntegerAttr(static_cast<int32_t>(prefetchDistance)));
+      }
+      oldLoop.erase();
+    }
+  }
+};
+
+// ============================================================================
+// Pass 5: ACEAccessProfileEmissionPass
 //   - Computes exact K-blocked DRAM footprint & Exp-1B overlap admissibility
 //   - Emits `ace.access_profile` at the entry of each `ace.hetero_stage`
 // ============================================================================
@@ -680,7 +1247,6 @@ struct ACEAccessProfileEmissionPass
     int32_t nextChunkId = 0;
 
     func.walk([&](ace::HeteroStageOp stage) {
-      // Avoid duplicating if pass runs twice
       bool hasProfile = false;
       for (Operation &op : stage.getBody().front()) {
         if (isa<ace::AccessProfileOp>(op)) {
@@ -705,6 +1271,8 @@ struct ACEAccessProfileEmissionPass
                          : K;
       bool kvFused = stage->hasAttr("ace.kv_fused") &&
                      stage->getAttrOfType<BoolAttr>("ace.kv_fused").getValue();
+      bool bf16LinearFused = stage->hasAttr("ace.bf16_linear_fused") &&
+                             stage->getAttrOfType<BoolAttr>("ace.bf16_linear_fused").getValue();
       bool isKvProj = stage->hasAttr("ace.kv_proj");
       int32_t chMask = stage->hasAttr("ace.ddr_channel_mask")
                            ? static_cast<int32_t>(
@@ -712,22 +1280,15 @@ struct ACEAccessProfileEmissionPass
                            : static_cast<int32_t>((1u << ddrChannels) - 1u);
 
       const int64_t flops = 2 * M * N * K;
-      // L2-resident K-blocking traffic model calibrated against Exp 1A:
-      //   If A_blk (64*kBlk*2) + C_panel (64*N*4) + W_blk (32*kBlk*2) <= l2Bytes, A is read once;
-      //   otherwise A is re-streamed across N/32 panels (matching Exp 1A's 2.6x unblocked bloat!).
       const int64_t mTile = std::min<int64_t>(M, 64);
       const int64_t workingSet = mTile * kBlk * 2 + mTile * N * 4 + 32 * kBlk * 2;
       int64_t dramReadBytes = N * K * 2 + M * K * 2;
       if (workingSet > static_cast<int64_t>(l2Bytes) && N > 32) {
         dramReadBytes = N * K * 2 + (N / 32) * M * K * 2;
       }
-      // Hardware-fused TCVTROWPS2BF16 halves write traffic (2B BF16 vs 4B FP32)
-      const int64_t dramWriteBytes = kvFused ? (M * N * 2) : (M * N * 4);
+      const int64_t dramWriteBytes = (kvFused || bf16LinearFused) ? (M * N * 2) : (M * N * 4);
       const int64_t kvPubBytes = isKvProj ? (M * N * 2) : 0;
 
-      // Overlap admissibility from Exp 1B fallback boundary:
-      //   channel isolation halves Prefill BW (~12% overhead on DDR5-4ch K-blocked),
-      //   so overlap is beneficial whenever paired PIM Decode exceeds fallback threshold.
       const bool isDecode = (stage.getStageKind() == 1);
       const double estAce = stage->hasAttr("ace.est_ace_ns")
                                 ? stage->getAttrOfType<FloatAttr>("ace.est_ace_ns").getValueAsDouble()

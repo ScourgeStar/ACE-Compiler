@@ -156,6 +156,78 @@ struct TileMovRowInsertLowering : public ConvertOpToLLVMPattern<ace::TileMovRowI
   }
 };
 
+struct TileMovColInsertLowering : public ConvertOpToLLVMPattern<ace::TileMovColInsertOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+  LogicalResult matchAndRewrite(ace::TileMovColInsertOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    ModuleOp mod = op->getParentOfType<ModuleOp>();
+    Type i16Ty = rewriter.getI16Type();
+    Type i32Ty = rewriter.getI32Type();
+    Type amxTy = LLVM::LLVMX86AMXType::get(rewriter.getContext());
+    Type vec16I32 = VectorType::get({16}, i32Ty);
+    auto fn = getOrInsertLLVMFunc(mod, rewriter, loc,
+                                  "llvm.x86.acev1.tilemovcolinsert.internal",
+                                  amxTy, {i16Ty, i16Ty, amxTy, vec16I32, i32Ty});
+    Value rows = rewriter.create<LLVM::ConstantOp>(loc, i16Ty, op.getRowsAttr());
+    Value cols = rewriter.create<LLVM::ConstantOp>(loc, i16Ty, op.getColBytesAttr());
+    auto call = rewriter.create<LLVM::CallOp>(
+        loc, fn, ValueRange{rows, cols, adaptor.getTile(), adaptor.getColVec(), adaptor.getColIdx()});
+    rewriter.replaceOp(op, call.getResult());
+    return success();
+  }
+};
+
+struct PrefetchLowering : public ConvertOpToLLVMPattern<ace::PrefetchOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+  LogicalResult matchAndRewrite(ace::PrefetchOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    ModuleOp mod = op->getParentOfType<ModuleOp>();
+    auto memRefTy = dyn_cast<MemRefType>(op.getMemref().getType());
+    if (!memRefTy)
+      return failure();
+
+    Type ptrTy = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Type i32Ty = rewriter.getI32Type();
+    Type i64Ty = rewriter.getI64Type();
+    Type elemTy = getTypeConverter()->convertType(memRefTy.getElementType());
+    if (!elemTy)
+      return failure();
+
+    Value basePtr = extractAlignedPtr(rewriter, loc, adaptor.getMemref());
+
+    // Compute exact linear element offset from static strides (version-proof across MLIR releases)
+    SmallVector<int64_t> strides;
+    int64_t offset = 0;
+    if (failed(memRefTy.getStridesAndOffset(strides, offset)))
+      return failure();
+
+    Value linearIdx = rewriter.create<LLVM::ConstantOp>(
+        loc, i64Ty, rewriter.getI64IntegerAttr(ShapedType::isDynamic(offset) ? 0 : offset));
+    auto indices = adaptor.getIndices();
+    for (size_t d = 0; d < indices.size() && d < strides.size(); ++d) {
+      Value idx64 = indices[d];
+      if (idx64.getType() != i64Ty)
+        idx64 = rewriter.create<LLVM::SExtOp>(loc, i64Ty, idx64);
+      Value strideV = rewriter.create<LLVM::ConstantOp>(
+          loc, i64Ty, rewriter.getI64IntegerAttr(strides[d]));
+      Value term = rewriter.create<LLVM::MulOp>(loc, idx64, strideV);
+      linearIdx = rewriter.create<LLVM::AddOp>(loc, linearIdx, term);
+    }
+
+    Value addr = rewriter.create<LLVM::GEPOp>(loc, ptrTy, elemTy, basePtr, ValueRange{linearIdx});
+    auto fn = getOrInsertLLVMFunc(mod, rewriter, loc, "llvm.prefetch.p0", nullptr,
+                                  {ptrTy, i32Ty, i32Ty, i32Ty});
+    Value rwV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getRwAttr());
+    Value locV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getLocalityAttr());
+    Value cacheTy = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, rewriter.getI32IntegerAttr(1));
+    rewriter.create<LLVM::CallOp>(loc, fn, ValueRange{addr, rwV, locV, cacheTy});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 struct TCvtRowPS2BF16Lowering : public ConvertOpToLLVMPattern<ace::TCvtRowPS2BF16Op> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
   LogicalResult matchAndRewrite(ace::TCvtRowPS2BF16Op op, OpAdaptor adaptor,
@@ -342,6 +414,7 @@ void populateACEToLLVMConversionPatterns(LLVMTypeConverter &converter,
                                          RewritePatternSet &patterns) {
   patterns.add<TileZeroLowering, Top2BF16PSLowering, Top4BSSDLowering,
                TileMovRowLowering, TileMovRowInsertLowering,
+               TileMovColInsertLowering, PrefetchLowering,
                TCvtRowPS2BF16Lowering, DDRPIMGEMVLowering, KVPublishLowering,
                AccessProfileLowering>(converter);
 }
