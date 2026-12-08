@@ -2,6 +2,7 @@
 #define ACE_OPS_TD
 
 include "mlir/IR/OpBase.td"
+include "mlir/Interfaces/ControlFlowInterfaces.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 include "ace/Dialect/ACE/ACEDialect.td"
 include "ace/Dialect/ACE/ACETypes.td"
@@ -56,6 +57,18 @@ def ACE_TileMovRowOp : ACE_Op<"tilemovrow", [Pure]> {
   let results = (outs VectorOfLengthAndType<[16], [F32]>:$row_vec);
 }
 
+def ACE_TileMovRowInsertOp : ACE_Op<"tilemovrow_insert", [Pure]> {
+  let summary = "Insert one 64-byte FP32 row vector into an ACE tile for K-blocked accumulation (TILEMOVROW write)";
+  let arguments = (ins
+    I16Attr:$rows,
+    I16Attr:$col_bytes,
+    ACE_TileType:$tile,
+    VectorOfLengthAndType<[16], [F32]>:$row_vec,
+    I32:$row_idx
+  );
+  let results = (outs ACE_TileType:$res);
+}
+
 def ACE_TCvtRowPS2BF16Op : ACE_Op<"tcvtrowps2bf16", [Pure]> {
   let summary = "Convert FP32 tile rows into packed BF16 ZMM vector (TCVTROWPS2BF16[H,L])";
   let arguments = (ins
@@ -105,14 +118,16 @@ def ACE_DDRPIMGEMVOp : ACE_Op<"ddr_pim_gemv", []> {
 }
 
 def ACE_AccessProfileOp : ACE_Op<"access_profile", []> {
-  let summary = "Attach compiler-extracted chunk memory access profile for heterogeneous scheduling";
+  let summary = "Attach compiler-extracted chunk memory access profile and DDR channel isolation metadata";
   let arguments = (ins
     I32Attr:$chunk_id,
     I64Attr:$flops,
     I64Attr:$dram_read_bytes,
     I64Attr:$dram_write_bytes,
     I64Attr:$kv_publish_bytes,
-    BoolAttr:$preemptible_boundary
+    I32Attr:$ddr_channel_mask,
+    BoolAttr:$preemptible_boundary,
+    BoolAttr:$overlap_beneficial
   );
 }
 

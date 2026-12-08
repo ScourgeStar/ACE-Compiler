@@ -1,0 +1,172 @@
+From ad7f99e74faf5f3808710fdf063ea29542d107eb Mon Sep 17 00:00:00 2001
+From: ScourgeStar <scourgestar@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 20:43:07 +0800
+Subject: [PATCH] arch-x86: add O3 ACE tcvtrowps2bf16h/l and EVEX vpord/vporq
+ support
+
+---
+ src/arch/x86/decoder.cc              |   5 +-
+ src/arch/x86/insts/ace_o3_compute.cc | 121 ++++++++++++++++++++++++++-
+ 2 files changed, 122 insertions(+), 4 deletions(-)
+
+diff --git a/src/arch/x86/decoder.cc b/src/arch/x86/decoder.cc
+index 46ce73999d..a902479bc7 100644
+--- a/src/arch/x86/decoder.cc
++++ b/src/arch/x86/decoder.cc
+@@ -464,8 +464,9 @@ Decoder::doEvexOpcodeState(uint8_t nextByte)
+     switch (emi.evexMap()) {
+       case 1:
+         if (nextByte == 0x10 || nextByte == 0x11 || nextByte == 0x28 ||
+-                nextByte == 0x29 || nextByte == 0x57 || nextByte == 0x6f ||
+-                nextByte == 0x7f || nextByte == 0xef)
++                nextByte == 0x29 || nextByte == 0x56 || nextByte == 0x57 ||
++                nextByte == 0x6f || nextByte == 0x7f || nextByte == 0xeb ||
++                nextByte == 0xef)
+             return processOpcode(true, 0);
+         break;
+       case 2:
+diff --git a/src/arch/x86/insts/ace_o3_compute.cc b/src/arch/x86/insts/ace_o3_compute.cc
+index 3d451e5364..682e905fde 100644
+--- a/src/arch/x86/insts/ace_o3_compute.cc
++++ b/src/arch/x86/insts/ace_o3_compute.cc
+@@ -126,6 +126,109 @@ class AceRowInst final : public AceO3Inst
+     }
+ };
+ 
++
++uint32_t
++roundShiftBf16(uint32_t value, unsigned shift)
++{
++    const uint32_t rounded = value >> shift;
++    const uint32_t half = uint32_t(1) << (shift - 1);
++    const uint32_t remainder = value & ((half << 1) - 1);
++    return rounded + (remainder > half ||
++                      (remainder == half && (rounded & 1)));
++}
++
++uint16_t
++floatBitsToBf16(uint32_t bits)
++{
++    const unsigned exponent = (bits >> 23) & 0xff;
++    if (exponent == 0)
++        return (bits >> 16) & 0x8000;
++    if (exponent == 0xff)
++        return (bits >> 16) | ((bits & 0x7fffff) ? 0x40 : 0);
++    return roundShiftBf16(bits, 16);
++}
++
++class AceCvtRowBf16Inst final : public AceO3Inst
++{
++  private:
++    const bool highHalf;
++    const bool immediateRow;
++    const unsigned cfg;
++    const unsigned rowReg;
++    const unsigned inputTile;
++    const ZmmOperand vector;
++
++  public:
++    AceCvtRowBf16Inst(const ExtMachInst &emi, bool high, bool immediate)
++        : AceO3Inst(high ? "tcvtrowps2bf16h" : "tcvtrowps2bf16l",
++                    emi, MatrixMovOp),
++          highHalf(high), immediateRow(immediate),
++          cfg(addSrc(acePredRegClass[ace_reg::TileCfg])),
++          rowReg(immediate ? 0 : addSrc(intRegClass[vIndex(emi)])),
++          inputTile(addSrc(aceTileRegClass[rmIndex(emi)])),
++          vector(addZmmDest(regIndex(emi)))
++    {
++        flags[IsMatrix] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, AceVectorMask))
++            return fault;
++        if (readCfg(xc, cfg) != 2)
++            return std::make_shared<InvalidOpcode>();
++
++        Tile tile;
++        xc->getRegOperand(this, inputTile, tile.data());
++        const unsigned row = (immediateRow ? machInst.immediate :
++                              xc->getRegOperand(this, rowReg)) & 15;
++        const auto *src = tile.data() + row * ace::TileRowBytes;
++        Vector value{};
++        for (unsigned col = 0; col < ace::TileRows; ++col) {
++            const uint32_t bits =
++                uint32_t(src[4 * col + 0]) |
++                (uint32_t(src[4 * col + 1]) << 8) |
++                (uint32_t(src[4 * col + 2]) << 16) |
++                (uint32_t(src[4 * col + 3]) << 24);
++            const uint16_t bf16 = floatBitsToBf16(bits);
++            const unsigned dstOff = 4 * col + (highHalf ? 2 : 0);
++            value[dstOff + 0] = uint8_t(bf16 & 0xff);
++            value[dstOff + 1] = uint8_t(bf16 >> 8);
++        }
++        writeZmm(xc, vector, value);
++        return NoFault;
++    }
++};
++
++class AceVectorOr final : public AceO3Inst
++{
++  private:
++    const ZmmOperand src1;
++    const ZmmOperand src2;
++    const ZmmOperand dest;
++
++  public:
++    AceVectorOr(const ExtMachInst &emi)
++        : AceO3Inst(emi.rex.w ? "vporq" : "vpord", emi, SimdAluOp),
++          src1(addZmmSrc(vIndex(emi))),
++          src2(addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {}
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++        const auto a = readZmm(xc, src1);
++        const auto b = readZmm(xc, src2);
++        Vector out{};
++        for (size_t i = 0; i < out.size(); ++i)
++            out[i] = a[i] | b[i];
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
+ class AceTileControl final : public AceO3Inst
+ {
+   private:
+@@ -399,11 +502,25 @@ decodeAceO3Compute(const ExtMachInst &emi)
+ 
+     const unsigned map = emi.evexMap();
+     const unsigned op = emi.opcode.op;
++    const unsigned pp = prefix(emi);
++    if (map == 1 && ((pp == 1 && op == 0xeb) || (pp == 0 && op == 0x56))) {
++        return new AceVectorOr(emi);
++    }
+     const bool immediate = map == 3;
+     const bool write = emi.rex.w;
++    if (immediate ? vIndex(emi) != 0 : vIndex(emi) >= 16) {
++        return nullptr;
++    }
++    if (!write && rmIndex(emi) < 8) {
++        if (pp == 3 && ((map == 2 && op == 0x6d) || (immediate && op == 0x07))) {
++            return new AceCvtRowBf16Inst(emi, true, immediate);
++        }
++        if (pp == 2 && ((map == 2 && op == 0x6d) || (immediate && op == 0x77))) {
++            return new AceCvtRowBf16Inst(emi, false, immediate);
++        }
++    }
+     if (!((map == 2 && op == 0x4a) || (immediate && op == 0x07)) ||
+-        prefix(emi) != 1 || (immediate ? vIndex(emi) != 0 : vIndex(emi) >= 16) ||
+-        (write ? regIndex(emi) >= 8 : rmIndex(emi) >= 8)) {
++        pp != 1 || (write ? regIndex(emi) >= 8 : rmIndex(emi) >= 8)) {
+         return nullptr;
+     }
+     return new AceRowInst(emi, write, immediate);
+-- 
+2.53.0
+

@@ -9,7 +9,11 @@ add_mlir_library(MLIRACETransforms
 
   LINK_LIBS PUBLIC
   MLIRACEDialect
+  MLIRArithDialect
   MLIRFuncDialect
-  MLIRSCF
+  MLIRLinalgDialect
+  MLIRMemRefDialect
+  MLIRSCFDialect
+  MLIRVectorDialect
   MLIRPass
 )

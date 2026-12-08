@@ -12,6 +12,11 @@
 extern void ace_micro_1x8_bf16(const uint16_t *a, const uint16_t *w, float *c, int64_t kp, int64_t ldc);
 extern void ace_micro_2x4_bf16(const uint16_t *a, const uint16_t *w, float *c, int64_t kp, int64_t ldc);
 extern void ace_micro_4x2_bf16(const uint16_t *a, const uint16_t *w, float *c, int64_t kp, int64_t ldc);
+extern void ace_micro_4x2_bf16_kblk(const uint16_t *a, const uint16_t *w, float *c,
+                                    int64_t kp, int64_t ldc, int32_t acc_c);
+extern void ace_micro_4x2_bf16_kv_tcvt(const uint16_t *a, const uint16_t *w,
+                                       const float *c_partial, uint16_t *kv_bank_dst,
+                                       int64_t kp, int64_t ldc, int32_t acc_c);
 
 #ifdef ACE_GEM5_ROI
 static inline void ace_m5_work_begin(uint64_t workid, uint64_t threadid) {
@@ -39,7 +44,6 @@ static void *alloc_aligned64(size_t bytes) {
     return ptr;
 }
 
-/* Flush L1/L2 caches before ROI via streaming read/write over a 2 MiB scratch buffer */
 static volatile uint64_t g_sink = 0;
 static void cold_cache_scrub(uint8_t *buf, size_t bytes) {
     uint64_t acc = 0;
@@ -50,58 +54,48 @@ static void cold_cache_scrub(uint8_t *buf, size_t bytes) {
     g_sink ^= acc;
 }
 
-/*
- * Pack A[M, K] into panels of M_tile rows: [M_panels][K/2][M_tile/16][32 bf16].
- * Pack W[N, K] into panels of N_tile cols: [N_panels][K/2][N_tile/16][32 bf16].
- */
-static void pack_a(const uint16_t *a_dense, uint16_t *a_packed,
-                   uint32_t M, uint32_t K, uint32_t M_tile) {
-    uint32_t k_pairs = K / 2u;
-    uint32_t m_panels = (M + M_tile - 1u) / M_tile;
+/* Pack A[m_base:m_base+M_tile, k_base:k_base+k_len] into contiguous L2-hot ACE panel */
+static void pack_a_slice(const uint16_t *a_dense, uint16_t *dst_panel,
+                         uint32_t M, uint32_t K, uint32_t m_base, uint32_t M_tile,
+                         uint32_t k_base, uint32_t k_len) {
+    uint32_t k_pairs = k_len / 2u;
     uint32_t mb_per_panel = M_tile / 16u;
-    size_t panel_elems = (size_t)k_pairs * mb_per_panel * 32u;
-
-    for (uint32_t mp = 0; mp < m_panels; ++mp) {
-        uint16_t *dst_panel = a_packed + (size_t)mp * panel_elems;
-        for (uint32_t mb = 0; mb < mb_per_panel; ++mb) {
-            for (uint32_t mr = 0; mr < 16u; ++mr) {
-                uint32_t m = mp * M_tile + mb * 16u + mr;
-                if (m >= M) continue;
+    for (uint32_t mb = 0; mb < mb_per_panel; ++mb) {
+        for (uint32_t mr = 0; mr < 16u; ++mr) {
+            uint32_t m = m_base + mb * 16u + mr;
+            if (m >= M) {
                 for (uint32_t kp = 0; kp < k_pairs; ++kp) {
-                    dst_panel[(kp * mb_per_panel + mb) * 32u + mr * 2u + 0u] = a_dense[(size_t)m * K + kp * 2u + 0u];
-                    dst_panel[(kp * mb_per_panel + mb) * 32u + mr * 2u + 1u] = a_dense[(size_t)m * K + kp * 2u + 1u];
+                    dst_panel[(kp * mb_per_panel + mb) * 32u + mr * 2u + 0u] = 0;
+                    dst_panel[(kp * mb_per_panel + mb) * 32u + mr * 2u + 1u] = 0;
                 }
+                continue;
+            }
+            const uint32_t *src32 = (const uint32_t *)(a_dense + (size_t)m * K + k_base);
+            uint32_t *dst32 = (uint32_t *)dst_panel;
+            for (uint32_t kp = 0; kp < k_pairs; ++kp) {
+                dst32[(kp * mb_per_panel + mb) * 16u + mr] = src32[kp];
             }
         }
     }
 }
 
-static void pack_w(const uint16_t *w_dense, uint16_t *w_packed,
-                   uint32_t N, uint32_t K, uint32_t N_tile) {
-    uint32_t k_pairs = K / 2u;
-    uint32_t n_panels = N / N_tile;
+static void pack_w_slice(const uint16_t *w_dense, uint16_t *dst_panel,
+                         uint32_t K, uint32_t n_base, uint32_t N_tile,
+                         uint32_t k_base, uint32_t k_len) {
+    uint32_t k_pairs = k_len / 2u;
     uint32_t nb_per_panel = N_tile / 16u;
-    size_t panel_elems = (size_t)k_pairs * nb_per_panel * 32u;
-
-    for (uint32_t np = 0; np < n_panels; ++np) {
-        uint16_t *dst_panel = w_packed + (size_t)np * panel_elems;
-        for (uint32_t nb = 0; nb < nb_per_panel; ++nb) {
-            for (uint32_t nr = 0; nr < 16u; ++nr) {
-                uint32_t n = np * N_tile + nb * 16u + nr;
-                for (uint32_t kp = 0; kp < k_pairs; ++kp) {
-                    dst_panel[(kp * nb_per_panel + nb) * 32u + nr * 2u + 0u] = w_dense[(size_t)n * K + kp * 2u + 0u];
-                    dst_panel[(kp * nb_per_panel + nb) * 32u + nr * 2u + 1u] = w_dense[(size_t)n * K + kp * 2u + 1u];
-                }
+    for (uint32_t nb = 0; nb < nb_per_panel; ++nb) {
+        for (uint32_t nr = 0; nr < 16u; ++nr) {
+            uint32_t n = n_base + nb * 16u + nr;
+            const uint32_t *src32 = (const uint32_t *)(w_dense + (size_t)n * K + k_base);
+            uint32_t *dst32 = (uint32_t *)dst_panel;
+            for (uint32_t kp = 0; kp < k_pairs; ++kp) {
+                dst32[(kp * nb_per_panel + nb) * 16u + nr] = src32[kp];
             }
         }
     }
 }
 
-/*
- * Repack KV output C_fp32[M, N] into DDR DIMM-PIM bank-balanced BF16 layout:
- *   dimm_kv[bank_id][token][local_col] (striped in 64B = 32-BF16 chunks across 16 bank-groups)
- * Models the host repack pass when Prefill writes standard row-major output.
- */
 static void kv_repack_to_ddr_pim_bf16(const float *c_fp32, uint16_t *kv_pim,
                                       uint32_t M, uint32_t N, uint32_t ldc,
                                       uint32_t num_banks) {
@@ -118,10 +112,6 @@ static void kv_repack_to_ddr_pim_bf16(const float *c_fp32, uint16_t *kv_pim,
     }
 }
 
-/*
- * Fused panel-local KV BF16 conversion into PIM bank-balanced layout immediately while
- * the panel output [M_tile, N_tile] is hot in L1D cache.
- */
 static void kv_fused_panel_store_bf16(const float *panel_c, uint16_t *kv_pim,
                                       uint32_t m_base, uint32_t M_eff,
                                       uint32_t n_base, uint32_t N_tile,
@@ -147,7 +137,9 @@ static void kv_fused_panel_store_bf16(const float *panel_c, uint16_t *kv_pim,
 
 int main(int argc, char **argv) {
     if (argc < 5) {
-        fprintf(stderr, "Usage: %s <op_name> <M> <N> <K> [verify=0|1] [kv_mode=0|1|2]\n", argv[0]);
+        fprintf(stderr,
+                "Usage: %s <op_name> <M> <N> <K> [verify=0|1] [kv_mode=0|1|2|3] [k_block=0|512|1024] [pack_mode=0|1|2]\n",
+                argv[0]);
         return EXIT_FAILURE;
     }
     const char *op_name = argv[1];
@@ -155,9 +147,10 @@ int main(int argc, char **argv) {
     uint32_t N = (uint32_t)strtoul(argv[3], NULL, 10);
     uint32_t K = (uint32_t)strtoul(argv[4], NULL, 10);
     int do_verify = (argc >= 6) ? atoi(argv[5]) : 0;
-    int kv_mode   = (argc >= 7) ? atoi(argv[6]) : 0; /* 0=GEMM only, 1=+repack, 2=fused epilogue */
+    int kv_mode   = (argc >= 7) ? atoi(argv[6]) : 0; /* 0=GEMM, 1=+repack, 2=scalar fused, 3=TCVTROWPS2BF16 fused */
+    uint32_t k_block = (argc >= 8) ? (uint32_t)strtoul(argv[7], NULL, 10) : 0u;
+    int pack_mode = (argc >= 9) ? atoi(argv[8]) : 0; /* 0=prepacked A, 1=TileFlow on-demand K-blk pack, 2=coarse upfront pack in ROI */
 
-    /* AMX/ACE M-aware kernel shape selection */
     uint32_t M_tile, N_tile;
     const char *kernel_name;
     if (M <= 16u && (N % 128u == 0u)) {
@@ -171,24 +164,59 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Shape N=%u K=%u incompatible with tile %ux%u\n", N, K, M_tile, N_tile);
         return EXIT_FAILURE;
     }
+    if (k_block == 0u || k_block > K) {
+        k_block = K;
+    }
+    if ((k_block % 2u) != 0u) {
+        fprintf(stderr, "k_block=%u must be even\n", k_block);
+        return EXIT_FAILURE;
+    }
+    if (kv_mode == 3 && (M_tile != 64u || N_tile != 32u)) {
+        fprintf(stderr, "kv_mode=3 (TCVTROWPS2BF16 fused) requires 4x2 kernel (M >= 33)\n");
+        return EXIT_FAILURE;
+    }
 
     uint32_t M_pad = ((M + M_tile - 1u) / M_tile) * M_tile;
-    uint32_t k_pairs = K / 2u;
     uint32_t m_panels = M_pad / M_tile;
     uint32_t n_panels = N / N_tile;
-    size_t a_panel_elems = (size_t)k_pairs * (M_tile / 16u) * 32u;
-    size_t w_panel_elems = (size_t)k_pairs * (N_tile / 16u) * 32u;
+    uint32_t k_blocks = (K + k_block - 1u) / k_block;
+    uint32_t mb_per_panel = M_tile / 16u;
+    uint32_t nb_per_panel = N_tile / 16u;
 
-    uint16_t *a_packed = (uint16_t *)alloc_aligned64((size_t)m_panels * a_panel_elems * sizeof(uint16_t));
-    uint16_t *w_packed = (uint16_t *)alloc_aligned64((size_t)n_panels * w_panel_elems * sizeof(uint16_t));
-    float    *c_out    = (float    *)alloc_aligned64((size_t)M_pad * N * sizeof(float));
-    uint16_t *kv_pim   = (uint16_t *)alloc_aligned64((size_t)M * N * sizeof(uint16_t));
-    uint8_t  *scrub    = (uint8_t  *)alloc_aligned64(2u * 1024u * 1024u);
-    uint16_t *a_dense  = NULL;
-    uint16_t *w_dense  = NULL;
+    /* Pre-allocate K-blocked layouts:
+     *   a_packed: [k_blocks][m_panels][k_pairs_blk][mb][32 bf16]
+     *   w_packed: [k_blocks][n_panels][k_pairs_blk][nb][32 bf16]
+     *   a_scratch: single L2-hot [k_pairs_blk][mb][32 bf16] for TileFlow on-demand packing
+     */
+    size_t a_total_elems = (size_t)M_pad * K;
+    size_t w_total_elems = (size_t)N * K;
+    size_t a_scratch_elems = (size_t)M_tile * k_block;
+
+    uint16_t *a_packed  = (uint16_t *)alloc_aligned64(a_total_elems * sizeof(uint16_t));
+    uint16_t *w_packed  = (uint16_t *)alloc_aligned64(w_total_elems * sizeof(uint16_t));
+    uint16_t *a_scratch = (uint16_t *)alloc_aligned64(a_scratch_elems * sizeof(uint16_t));
+    uint16_t *a_dense   = (uint16_t *)alloc_aligned64((size_t)M_pad * K * sizeof(uint16_t));
+    uint16_t *w_dense   = NULL;
+    float    *c_out     = (float    *)alloc_aligned64((size_t)M_pad * N * sizeof(float));
+    uint16_t *kv_pim    = (uint16_t *)alloc_aligned64((size_t)M_pad * N * sizeof(uint16_t));
+    uint8_t  *scrub     = (uint8_t  *)alloc_aligned64(2u * 1024u * 1024u);
+
+    /* Compute offsets per K-block so arbitrary K (e.g. 3584 = 3*1024 + 512) works seamlessly */
+    size_t *a_kb_off = (size_t *)calloc(k_blocks, sizeof(size_t));
+    size_t *w_kb_off = (size_t *)calloc(k_blocks, sizeof(size_t));
+    {
+        size_t ao = 0, wo = 0;
+        for (uint32_t kb = 0; kb < k_blocks; ++kb) {
+            uint32_t k0 = kb * k_block;
+            uint32_t kl = (k0 + k_block <= K) ? k_block : (K - k0);
+            a_kb_off[kb] = ao;
+            w_kb_off[kb] = wo;
+            ao += (size_t)m_panels * (kl / 2u) * mb_per_panel * 32u;
+            wo += (size_t)n_panels * (kl / 2u) * nb_per_panel * 32u;
+        }
+    }
 
     if (do_verify) {
-        a_dense = (uint16_t *)alloc_aligned64((size_t)M * K * sizeof(uint16_t));
         w_dense = (uint16_t *)alloc_aligned64((size_t)N * K * sizeof(uint16_t));
         for (uint32_t m = 0; m < M; ++m) {
             for (uint32_t k = 0; k < K; ++k) {
@@ -202,48 +230,102 @@ int main(int argc, char **argv) {
                 w_dense[(size_t)n * K + k] = ace_fp32_to_bf16_rne(0.015625f * (float)s);
             }
         }
-        pack_a(a_dense, a_packed, M, K, M_tile);
-        pack_w(w_dense, w_packed, N, K, N_tile);
+        for (uint32_t kb = 0; kb < k_blocks; ++kb) {
+            uint32_t k0 = kb * k_block;
+            uint32_t kl = (k0 + k_block <= K) ? k_block : (K - k0);
+            size_t a_panel_e = (size_t)(kl / 2u) * mb_per_panel * 32u;
+            size_t w_panel_e = (size_t)(kl / 2u) * nb_per_panel * 32u;
+            for (uint32_t mp = 0; mp < m_panels; ++mp) {
+                pack_a_slice(a_dense, a_packed + a_kb_off[kb] + (size_t)mp * a_panel_e,
+                             M, K, mp * M_tile, M_tile, k0, kl);
+            }
+            for (uint32_t np = 0; np < n_panels; ++np) {
+                pack_w_slice(w_dense, w_packed + w_kb_off[kb] + (size_t)np * w_panel_e,
+                             K, np * N_tile, N_tile, k0, kl);
+            }
+        }
     } else {
-        /* Fast integer-only valid BF16 fill (64-bit stores) so pre-ROI init finishes quickly in O3 SE */
+        uint64_t *ad64 = (uint64_t *)a_dense;
+        for (size_t i = 0; i < (a_total_elems / 4u); ++i)
+            ad64[i] = 0x3dc0bdc03d803e00ULL ^ ((uint64_t)(i & 0x3fu));
         uint64_t *ap64 = (uint64_t *)a_packed;
-        size_t a_words = ((size_t)m_panels * a_panel_elems) / 4u;
-        for (size_t i = 0; i < a_words; ++i) {
-            ap64[i] = 0x3dc0bdc03d803e00ULL ^ ((uint64_t)(i & 0x3fu) << 0);
-        }
+        for (size_t i = 0; i < (a_total_elems / 4u); ++i)
+            ap64[i] = 0x3dc0bdc03d803e00ULL ^ ((uint64_t)(i & 0x3fu));
         uint64_t *wp64 = (uint64_t *)w_packed;
-        size_t w_words = ((size_t)n_panels * w_panel_elems) / 4u;
-        for (size_t i = 0; i < w_words; ++i) {
-            wp64[i] = 0x3d40bd403d003d80ULL ^ ((uint64_t)(i & 0x3fu) << 0);
-        }
+        for (size_t i = 0; i < (w_total_elems / 4u); ++i)
+            wp64[i] = 0x3d40bd403d003d80ULL ^ ((uint64_t)(i & 0x3fu));
     }
     cold_cache_scrub(scrub, 2u * 1024u * 1024u);
 
-    const uint32_t pim_banks = 16u; /* 2 channels x 2 ranks x 4 bank-groups */
+    const uint32_t pim_banks = 16u;
 
     /* ===================== TIMED ROI START ===================== */
     ace_m5_work_begin(0, 0);
 
+    if (pack_mode == 2) {
+        /* Coarse ahead-of-time full-A packing (anti-pattern from TileFlow Fig. 4) */
+        for (uint32_t kb = 0; kb < k_blocks; ++kb) {
+            uint32_t k0 = kb * k_block;
+            uint32_t kl = (k0 + k_block <= K) ? k_block : (K - k0);
+            size_t a_panel_e = (size_t)(kl / 2u) * mb_per_panel * 32u;
+            for (uint32_t mp = 0; mp < m_panels; ++mp) {
+                pack_a_slice(a_dense, a_packed + a_kb_off[kb] + (size_t)mp * a_panel_e,
+                             M, K, mp * M_tile, M_tile, k0, kl);
+            }
+        }
+    }
+
     for (uint32_t mp = 0; mp < m_panels; ++mp) {
-        const uint16_t *ap = a_packed + (size_t)mp * a_panel_elems;
         uint32_t m_base = mp * M_tile;
         uint32_t m_eff  = (m_base + M_tile <= M) ? M_tile : (M - m_base);
-        for (uint32_t np = 0; np < n_panels; ++np) {
-            const uint16_t *wp = w_packed + (size_t)np * w_panel_elems;
-            uint32_t n_base = np * N_tile;
-            float *cp = c_out + (size_t)m_base * N + n_base;
 
-            if (M_tile == 16u && N_tile == 128u) {
-                ace_micro_1x8_bf16(ap, wp, cp, (int64_t)k_pairs, (int64_t)N);
-            } else if (M_tile == 32u && N_tile == 64u) {
-                ace_micro_2x4_bf16(ap, wp, cp, (int64_t)k_pairs, (int64_t)N);
+        for (uint32_t kb = 0; kb < k_blocks; ++kb) {
+            uint32_t k0 = kb * k_block;
+            uint32_t kl = (k0 + k_block <= K) ? k_block : (K - k0);
+            uint32_t kp_blk = kl / 2u;
+            int is_first_kb = (kb == 0u);
+            int is_last_kb  = (kb + 1u == k_blocks);
+            size_t a_panel_e = (size_t)kp_blk * mb_per_panel * 32u;
+            size_t w_panel_e = (size_t)kp_blk * nb_per_panel * 32u;
+
+            const uint16_t *ap;
+            if (pack_mode == 1) {
+                /* TileFlow-inspired on-demand fine-grained A packing:
+                 * packs only the 64 KiB M_tile x K_blk slice into L2-hot scratch right before reuse! */
+                pack_a_slice(a_dense, a_scratch, M, K, m_base, M_tile, k0, kl);
+                ap = a_scratch;
             } else {
-                ace_micro_4x2_bf16(ap, wp, cp, (int64_t)k_pairs, (int64_t)N);
+                ap = a_packed + a_kb_off[kb] + (size_t)mp * a_panel_e;
             }
 
-            if (kv_mode == 2) {
-                kv_fused_panel_store_bf16(cp, kv_pim, m_base, m_eff, n_base, N_tile,
-                                          N, M, N, pim_banks);
+            for (uint32_t np = 0; np < n_panels; ++np) {
+                const uint16_t *wp = w_packed + w_kb_off[kb] + (size_t)np * w_panel_e;
+                uint32_t n_base = np * N_tile;
+                float *cp = c_out + (size_t)m_base * N + n_base;
+
+                if (M_tile == 64u && N_tile == 32u) {
+                    if (kv_mode == 3 && is_last_kb) {
+                        /* Hardware-fused TCVTROWPS2BF16L/H + VPORD -> direct PIM bank VNNI-2 store */
+                        uint16_t *kv_bank = kv_pim + ((size_t)np * M_pad + m_base) * 32u;
+                        ace_micro_4x2_bf16_kv_tcvt(ap, wp, cp, kv_bank,
+                                                   (int64_t)kp_blk, (int64_t)N,
+                                                   is_first_kb ? 0 : 1);
+                    } else if (k_blocks > 1u) {
+                        ace_micro_4x2_bf16_kblk(ap, wp, cp, (int64_t)kp_blk, (int64_t)N,
+                                                is_first_kb ? 0 : 1);
+                    } else {
+                        ace_micro_4x2_bf16(ap, wp, cp, (int64_t)kp_blk, (int64_t)N);
+                    }
+                } else if (M_tile == 32u && N_tile == 64u) {
+                    ace_micro_2x4_bf16(ap, wp, cp, (int64_t)kp_blk, (int64_t)N);
+                } else {
+                    ace_micro_1x8_bf16(ap, wp, cp, (int64_t)kp_blk, (int64_t)N);
+                }
+
+                if (kv_mode == 2 && is_last_kb) {
+                    kv_fused_panel_store_bf16(cp, kv_pim, m_base, m_eff, n_base, N_tile,
+                                              N, M, N, pim_banks);
+                }
             }
         }
     }
@@ -257,54 +339,87 @@ int main(int argc, char **argv) {
 
     float max_diff = 0.0f;
     if (do_verify) {
-        /* Spot-check all M rows x first 64 cols & last 64 cols (or all if small) */
         uint32_t n_step = (N > 256u) ? (N / 64u) : 1u;
-        for (uint32_t m = 0; m < M; ++m) {
-            for (uint32_t n = 0; n < N; n += n_step) {
-                float acc = 0.0f;
-                for (uint32_t kp = 0; kp < k_pairs; ++kp) {
-                    const uint16_t *a = a_dense + (size_t)m * K + kp * 2u;
-                    const uint16_t *w = w_dense + (size_t)n * K + kp * 2u;
-                    float pair = ace_bf16_to_fp32(a[0]) * ace_bf16_to_fp32(w[0])
-                               + ace_bf16_to_fp32(a[1]) * ace_bf16_to_fp32(w[1]);
-                    acc += pair;
-                }
-                float d = fabsf(c_out[(size_t)m * N + n] - acc);
-                if (!isfinite(c_out[(size_t)m * N + n]) || d > 1e-4f) {
-                    fprintf(stderr, "[Exp1A] FAIL %s M=%u N=%u K=%u at (%u,%u): got=%g exp=%g diff=%g\n",
-                            op_name, M, N, K, m, n, c_out[(size_t)m * N + n], acc, d);
-                    return EXIT_FAILURE;
-                }
-                if (d > max_diff) max_diff = d;
-            }
-        }
-        if (kv_mode == 1 || kv_mode == 2) {
-            /* Verify bank-balanced KV layout matches c_out BF16-rounded */
-            uint32_t cols_per_bank = N / pim_banks;
-            for (uint32_t b = 0; b < pim_banks; ++b) {
+        if (kv_mode == 3) {
+            /* Verify hardware-fused TCVTROWPS2BF16L/H VNNI-2 PIM layout directly against scalar ground truth! */
+            for (uint32_t np = 0; np < n_panels; ++np) {
+                const uint16_t *kv_bank = kv_pim + (size_t)np * M_pad * 32u;
                 for (uint32_t m = 0; m < M; ++m) {
-                    uint16_t got = kv_pim[((size_t)b * M + m) * cols_per_bank];
-                    uint16_t exp = ace_fp32_to_bf16_rne(c_out[(size_t)m * N + b * cols_per_bank]);
-                    if (got != exp) {
-                        fprintf(stderr, "[Exp1A] KV layout mismatch bank=%u m=%u got=%04x exp=%04x\n",
-                                b, m, got, exp);
+                    uint32_t mb = m / 16u;
+                    uint32_t mr = m % 16u;
+                    uint32_t p  = mr / 2u;
+                    uint32_t odd = mr & 1u;
+                    for (uint32_t c_loc = 0; c_loc < 32u; c_loc += 4u) {
+                        uint32_t n = np * 32u + c_loc;
+                        float acc = 0.0f;
+                        for (uint32_t kp = 0; kp < K / 2u; ++kp) {
+                            const uint16_t *a = a_dense + (size_t)m * K + kp * 2u;
+                            const uint16_t *w = w_dense + (size_t)n * K + kp * 2u;
+                            acc += ace_bf16_to_fp32(a[0]) * ace_bf16_to_fp32(w[0])
+                                 + ace_bf16_to_fp32(a[1]) * ace_bf16_to_fp32(w[1]);
+                        }
+                        uint16_t exp = ace_fp32_to_bf16_rne(acc);
+                        uint32_t nb = c_loc / 16u;
+                        uint32_t nc = c_loc % 16u;
+                        /* kv_bank layout: [mb (0..3)][p (0..7)][nb (0..1)][nc (0..15)][2_toks] */
+                        size_t zmm_idx = (size_t)mb * 16u + (size_t)p * 2u + nb;
+                        uint16_t got = kv_bank[zmm_idx * 32u + nc * 2u + odd];
+                        if (got != exp) {
+                            fprintf(stderr,
+                                    "[Exp1A] FAIL kv_mode=3 TCVT mismatch np=%u m=%u n=%u: got=%04x exp=%04x (acc=%g)\n",
+                                    np, m, n, got, exp, acc);
+                            return EXIT_FAILURE;
+                        }
+                    }
+                }
+            }
+        } else {
+            for (uint32_t m = 0; m < M; ++m) {
+                for (uint32_t n = 0; n < N; n += n_step) {
+                    float acc = 0.0f;
+                    for (uint32_t kp = 0; kp < K / 2u; ++kp) {
+                        const uint16_t *a = a_dense + (size_t)m * K + kp * 2u;
+                        const uint16_t *w = w_dense + (size_t)n * K + kp * 2u;
+                        acc += ace_bf16_to_fp32(a[0]) * ace_bf16_to_fp32(w[0])
+                             + ace_bf16_to_fp32(a[1]) * ace_bf16_to_fp32(w[1]);
+                    }
+                    float d = fabsf(c_out[(size_t)m * N + n] - acc);
+                    if (!isfinite(c_out[(size_t)m * N + n]) || d > 1e-4f) {
+                        fprintf(stderr, "[Exp1A] FAIL %s M=%u N=%u K=%u kb=%u at (%u,%u): got=%g exp=%g diff=%g\n",
+                                op_name, M, N, K, k_block, m, n, c_out[(size_t)m * N + n], acc, d);
                         return EXIT_FAILURE;
+                    }
+                    if (d > max_diff) max_diff = d;
+                }
+            }
+            if (kv_mode == 1 || kv_mode == 2) {
+                uint32_t cols_per_bank = N / pim_banks;
+                for (uint32_t b = 0; b < pim_banks; ++b) {
+                    for (uint32_t m = 0; m < M; ++m) {
+                        uint16_t got = kv_pim[((size_t)b * M + m) * cols_per_bank];
+                        uint16_t exp = ace_fp32_to_bf16_rne(c_out[(size_t)m * N + b * cols_per_bank]);
+                        if (got != exp) {
+                            fprintf(stderr, "[Exp1A] KV layout mismatch bank=%u m=%u got=%04x exp=%04x\n",
+                                    b, m, got, exp);
+                            return EXIT_FAILURE;
+                        }
                     }
                 }
             }
         }
     }
 
-    printf("[Exp1A] op=%s kernel=%s M=%u N=%u K=%u kv_mode=%d flops=%llu weight_kib=%.1f max_diff=%.8f\n",
-           op_name, kernel_name, M, N, K, kv_mode,
-           (unsigned long long)(2ULL * M * N * K),
-           (double)((size_t)N * K * 2u) / 1024.0,
-           max_diff);
+    printf("[Exp1A] op=%s kernel=%s M=%u N=%u K=%u kv_mode=%d k_block=%u pack_mode=%d flops=%llu max_diff=%.8f\n",
+           op_name, kernel_name, M, N, K, kv_mode, k_block, pack_mode,
+           (unsigned long long)(2ULL * M * N * K), max_diff);
 
+    free(a_kb_off);
+    free(w_kb_off);
     free(a_dense);
     free(w_dense);
     free(a_packed);
     free(w_packed);
+    free(a_scratch);
     free(c_out);
     free(kv_pim);
     free(scrub);

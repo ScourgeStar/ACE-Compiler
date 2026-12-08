@@ -8,6 +8,7 @@
 int main(int argc, char **argv) {
   mlir::registerAllPasses();
   mlir::ace::registerACETransformsPasses();
+  mlir::ace::registerACEToLLVMPass();
 
   mlir::DialectRegistry registry;
   mlir::registerAllDialects(registry);

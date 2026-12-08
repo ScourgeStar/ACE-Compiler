@@ -25,5 +25,7 @@ mkdir -p "$BUILD_DIR"
   -DLLVM_PARALLEL_LINK_JOBS=2 \
   -DLLVM_ENABLE_ASSERTIONS=ON
 
-NINJA_STATUS='[%f/%t %e] ' "$ACE_NINJA" -C "$BUILD_DIR" -j"${JOBS:-16}" \
-  llc mlir-opt mlir-translate mlir-tblgen llvm-tblgen
+TASKSET_PREFIX="${ACE_TASKSET:-taskset -c 16-31}"
+# shellcheck disable=SC2086
+NINJA_STATUS='[%f/%t %e] ' $TASKSET_PREFIX "$ACE_NINJA" -C "$BUILD_DIR" -j"${JOBS:-14}" \
+  llc mlir-opt mlir-translate mlir-tblgen llvm-tblgen FileCheck
