@@ -38,6 +38,7 @@ def ACEKVLayoutEpilogueFusion : Pass<"ace-kv-layout-fusion", "mlir::func::FuncOp
     Option<"numBanks", "num-banks", "unsigned", "16", "Number of PIM bank-balanced stripes">,
     Option<"pimGranularity", "pim-granularity", "unsigned", "1", "0=channel, 1=rank, 2=bank-group">,
     Option<"useTcvtRowBf16", "use-tcvtrow", "bool", "true", "Use hardware TCVTROWPS2BF16L/H + VORPS epilogue fusion">,
+    Option<"enableKvFusion", "fuse-kv-epilogue", "bool", "true", "Fuse KV projection epilogue directly into PIM-native BF16 layout (false keeps FP32 output for host repack ablation)">,
     Option<"enableLinearFusion", "fuse-linear-epilogue", "bool", "true", "Fuse Bias/Residual/ReLU and direct BF16 conversion into ACE tile epilogues">
   ];
 }
@@ -66,9 +67,16 @@ def ACEDDRPIMPartition : Pass<"ace-ddr-pim-partition", "mlir::func::FuncOp"> {
   ];
   let options = [
     Option<"effectiveMBreakeven", "m-breakeven", "unsigned", "8", "Effective token rows threshold below which GEMV prefers DDR-PIM">,
-    Option<"pipelineMode", "pipeline-mode", "unsigned", "0", "0=auto, 1=cross-request, 2=subbatch, 3=single-prompt-chunked">,
+    Option<"pipelineMode", "pipeline-mode", "unsigned", "0", "0=auto (Exp-2 cost-model solver), 1=cross-request, 2=subbatch, 3=single-prompt-chunked">,
     Option<"ddrChannels", "ddr-channels", "unsigned", "4", "Total host DDR channels/sub-channels (used for complementary isolation masks)">,
-    Option<"pimBwMult", "pim-bw-mult", "unsigned", "4", "DDR DIMM-PIM internal-to-external bandwidth multiplier">
+    Option<"pimBwMult", "pim-bw-mult", "unsigned", "4", "DDR DIMM-PIM internal-to-external bandwidth multiplier">,
+    Option<"decodeBatch", "decode-batch", "unsigned", "2", "Concurrent ready Decode batch size B_dec (0 selects single-user Mode C dynamic full-channel)">,
+    Option<"decodeSeqLen", "decode-seq-len", "unsigned", "4096", "Concurrent Decode KV-cache sequence length S_dec">,
+    Option<"numLayers", "num-layers", "unsigned", "2", "Number of Transformer layers per scheduling epoch">,
+    Option<"layerPrefillN", "layer-prefill-n", "unsigned", "0", "Total per-layer Prefill output width N_eff (0 infers from function ops)">,
+    Option<"enableChannelIsolation", "channel-isolation", "bool", "true", "Enable compiler physical DDR channel isolation (false = unisolated shared_ddr)">,
+    Option<"adaptiveChannelSplit", "adaptive-channel-split", "bool", "true", "Search asymmetric splits (e.g. 1ch+3ch) & Serial fallback vs fixed symmetric C/2 split">,
+    Option<"epochStagedKv", "epoch-staged-kv", "bool", "true", "Stage fused Prefill KV in Pool 0 during active PIM and publish post-barrier (zero cross-pool writeback stall)">
   ];
 }
 
@@ -80,7 +88,8 @@ def ACEAccessProfileEmission : Pass<"ace-emit-access-profile", "mlir::func::Func
   let options = [
     Option<"chunkTokens", "chunk-tokens", "unsigned", "64", "Target Prefill chunk size in tokens">,
     Option<"ddrChannels", "ddr-channels", "unsigned", "4", "Total host DDR channels/sub-channels">,
-    Option<"l2Bytes", "l2-bytes", "unsigned", "524288", "Private L2 cache size in bytes for K-blocking DRAM traffic estimation">
+    Option<"l2Bytes", "l2-bytes", "unsigned", "524288", "Private L2 cache size in bytes for K-blocking DRAM traffic estimation">,
+    Option<"emitSchedulePlan", "emit-schedule-plan", "bool", "false", "Emit ace.schedule_plan runtime call carrying solved mode, adaptive channel masks, and Epoch-Staged KV flag">
   ];
 }
 

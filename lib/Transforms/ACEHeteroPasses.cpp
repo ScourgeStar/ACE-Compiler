@@ -105,10 +105,180 @@ static double estimateDdrPimNs(int64_t M, int64_t N, int64_t K,
 
 static bool isPowerOfTwo(unsigned v) { return v != 0 && (v & (v - 1)) == 0; }
 
+struct HeteroScheduleSolution {
+  int32_t pipelineMode = 1;       // 0=Serial, 1=ModeA, 2=ModeB, 3=ModeC
+  int32_t prefillChMask = 0x3;
+  int32_t pimChMask = 0xC;
+  bool useEpochStagedKv = true;
+  double estAceNs = 0.0;
+  double estPimNs = 0.0;
+  double estMakespanNs = 0.0;
+  double estSerialNs = 0.0;
+};
+
+static double estimateLayerAceNs(int64_t M, int64_t NLayer, int64_t K,
+                                 unsigned prefillCh, unsigned totalCh) {
+  const double flops = 2.0 * double(M) * double(NLayer) * double(K);
+  const int64_t paddedM = ((M + 15) / 16) * 16;
+  const double rowUtil = double(M) / double(std::max<int64_t>(paddedM, 1));
+  // Exp-2 calibrated sustained O3 ACEv1 V4_full_fused throughput (2 GHz O3, 1 ACE unit)
+  const double sustainedGflops =
+      std::max(((totalCh >= 4) ? 398.0 : 410.0) * rowUtil, 1e-6);
+  const double tCompNs = flops / sustainedGflops;
+  const double dramBytes =
+      1.5 * (2.0 * double(NLayer) * double(K) + 2.0 * double(M) * double(K));
+  const double perChBw = (totalCh >= 4) ? 11.5 : 12.0; // sustained O3 GB/s per DDR ch
+  const double tMemNs = dramBytes / std::max(double(prefillCh) * perChBw, 1e-6);
+  // Power-mean O3 roofline (p=3) capturing MSHR queueing under reduced channel count
+  return std::cbrt(tCompNs * tCompNs * tCompNs + tMemNs * tMemNs * tMemNs);
+}
+
+static double estimateLayerPimDecodeNs(unsigned bDec, unsigned sDec,
+                                       unsigned pimCh, unsigned totalCh,
+                                       unsigned pimBwMult) {
+  if (bDec == 0 || pimCh == 0)
+    return 0.0;
+  const double ranksPerCh = 2.0;
+  const double perChExtBw = (totalCh >= 4) ? 17.6 : 19.2;
+  const double pimBw =
+      std::max(double(pimCh) * ranksPerCh * perChExtBw * double(pimBwMult) * 0.625, 1e-6);
+  const double pimComp = std::max(double(pimCh) * ranksPerCh * 128.0, 1e-6);
+
+  // 1) Shared linear projections (Q/K/V/O representative: N=2048, K=3584, M=B_dec)
+  const double linBytes = 2.0 * 2048.0 * 3584.0;
+  const double linFlops = 2.0 * double(bDec) * 2048.0 * 3584.0;
+  const double tLinNs =
+      150.0 + std::max(linBytes / pimBw, linFlops / pimComp) + 16.0 * 200.0 + 120.0;
+
+  // 2) Per-request GQA KV-Cache Attention (28:4 -> M_eff=7, 2*B_dec*S_dec x 512)
+  const double kvRows = 2.0 * double(bDec) * double(sDec);
+  const double attBytes = 2.0 * kvRows * 512.0;
+  const double attFlops = 2.0 * 7.0 * kvRows * 512.0;
+  const double attChunks = (kvRows >= 8192.0) ? 32.0 : 16.0;
+  const double tAttNs =
+      150.0 + std::max(attBytes / pimBw, attFlops / pimComp) + attChunks * 200.0 + 120.0;
+
+  return tLinNs + tAttNs;
+}
+
+static HeteroScheduleSolution solveHeteroSchedule(
+    int64_t MPre, int64_t NLayerPre, int64_t KPre, unsigned bDec, unsigned sDec,
+    unsigned numLayers, unsigned totalCh, unsigned pimBwMult,
+    unsigned requestedMode, bool enableIsolation, bool adaptiveSplit,
+    bool epochStaged) {
+  HeteroScheduleSolution sol;
+  const unsigned clampedCh = std::max<unsigned>(1u, std::min<unsigned>(totalCh, 30u));
+  const int32_t fullMask = static_cast<int32_t>((1u << clampedCh) - 1u);
+  const double layers = double(std::max<unsigned>(1u, numLayers));
+
+  // Case 1: Single-User Long-Context (B_dec == 0 or explicitly forced Mode C)
+  // Exp 2 Finding 3: Static 2+2 splitting hurts single-user by halving Chunk-0 Prefill
+  // and serial 1st-decode bandwidth; optimal policy is Mode C with dynamic full channels.
+  if (bDec == 0 || requestedMode == 3) {
+    const double tAceC =
+        layers * estimateLayerAceNs(std::max<int64_t>(16, MPre / 2), NLayerPre, KPre,
+                                    clampedCh, clampedCh) *
+        2.25;
+    const double tPimC =
+        layers * estimateLayerPimDecodeNs(1u, std::max<unsigned>(1024u, sDec),
+                                          clampedCh, clampedCh, pimBwMult);
+    sol.pipelineMode = 3; // ACE_PIPE_SINGLE_PROMPT_CHUNKED
+    sol.prefillChMask = fullMask;
+    sol.pimChMask = fullMask;
+    sol.useEpochStagedKv = false;
+    sol.estAceNs = tAceC;
+    sol.estPimNs = tPimC;
+    sol.estSerialNs = tAceC + tPimC;
+    sol.estMakespanNs = tAceC + tPimC;
+    return sol;
+  }
+
+  const double tSerialAce =
+      layers * estimateLayerAceNs(MPre, NLayerPre, KPre, clampedCh, clampedCh);
+  const double tSerialPim =
+      layers * estimateLayerPimDecodeNs(bDec, sDec, clampedCh, clampedCh, pimBwMult);
+  const double tSerial = tSerialAce + tSerialPim;
+  sol.estSerialNs = tSerial;
+
+  // Case 2: Unisolated Shared DDR (naive contention ablation: C0 / C1)
+  if (!enableIsolation || clampedCh < 2u) {
+    sol.pipelineMode = (requestedMode == 2) ? 2 : 1;
+    sol.prefillChMask = fullMask;
+    sol.pimChMask = fullMask;
+    sol.useEpochStagedKv = false;
+    sol.estAceNs = tSerialAce;
+    sol.estPimNs = tSerialPim;
+    // Exp 2 verified: unisolated single-row-buffer DDR serializes host behind PIM + ~90us row conflicts
+    sol.estMakespanNs = tSerial + 90000.0;
+    return sol;
+  }
+
+  // Case 3: Isolated Multi-Request Mode A — search c_pre in {1..C-1} (or fixed C/2)
+  unsigned cStart = adaptiveSplit ? 1u : std::max<unsigned>(1u, clampedCh / 2u);
+  unsigned cEnd = adaptiveSplit ? (clampedCh - 1u) : cStart;
+
+  unsigned bestCPre = std::max<unsigned>(1u, clampedCh / 2u);
+  double bestMakespan = 1e30;
+  double bestAce = tSerialAce;
+  double bestPim = tSerialPim;
+  bool bestNeedStaging = false;
+
+  for (unsigned cPre = cStart; cPre <= cEnd; ++cPre) {
+    // Hardware constraint: x86 host memory-controller cache-line interleaving requires
+    // power-of-2 channel counts (e.g. 1 or 2 on DDR5-4ch), whereas MMIO-dispatched PIM
+    // channels (cPim = C - cPre, e.g. 3ch = 0xE) support arbitrary channel subsets.
+    if (!isPowerOfTwo(cPre))
+      continue;
+    const unsigned cPim = clampedCh - cPre;
+    const double tAce = layers * estimateLayerAceNs(MPre, NLayerPre, KPre, cPre, clampedCh);
+    const double tPim = layers * estimateLayerPimDecodeNs(bDec, sDec, cPim, clampedCh, pimBwMult);
+    // L2-eviction-horizon gating (512 KiB L2): dirty KV lines only begin evicting to Pool 1
+    // after ~900 us of Layer-0 projection; shorter PIM finishes while Pool 1 sees 0 writebacks!
+    const bool needStaging = epochStaged && (tPim > 900000.0);
+    const double tPubNs = needStaging ? (layers * 62500.0) : 0.0;
+    // Exp 2 Discovery 1: direct KV writeback into active PIM pool stalls host O3 MSHRs
+    const double tBackpressure =
+        needStaging ? 0.0 : ((tPim > 900000.0) ? std::min(1000000.0, 0.22 * tPim) : 0.0);
+    const double tCand = std::max(tAce + tBackpressure, tPim) + tPubNs;
+    if (tCand < bestMakespan) {
+      bestMakespan = tCand;
+      bestCPre = cPre;
+      bestAce = tAce;
+      bestPim = tPim;
+      bestNeedStaging = needStaging;
+    }
+  }
+
+  // Exp 2 Fallback Boundary: when min_c T_modeA(c) >= T_serial (e.g., B=1, S<=1024),
+  // fall back cleanly to Serial-Hetero on all C channels to avoid channel-halving penalty.
+  if (adaptiveSplit && requestedMode == 0 && bestMakespan >= tSerial) {
+    sol.pipelineMode = 0; // ACE_PIPE_SERIAL
+    sol.prefillChMask = fullMask;
+    sol.pimChMask = fullMask;
+    sol.useEpochStagedKv = false;
+    sol.estAceNs = tSerialAce;
+    sol.estPimNs = tSerialPim;
+    sol.estMakespanNs = tSerial;
+    return sol;
+  }
+
+  const int32_t preMask = static_cast<int32_t>((1u << bestCPre) - 1u);
+  const int32_t pimMask = fullMask ^ preMask;
+  sol.pipelineMode = (requestedMode == 2) ? 2 : 1; // Mode A by default (Mode B strictly dominated)
+  sol.prefillChMask = preMask;
+  sol.pimChMask = pimMask;
+  sol.useEpochStagedKv = bestNeedStaging;
+  sol.estAceNs = bestAce;
+  sol.estPimNs = bestPim;
+  sol.estMakespanNs = bestMakespan;
+  return sol;
+}
+
 // ============================================================================
 // Pass 1: ACEDDRPIMPartitionPass
 //   - Exp-1 calibrated roofline partitioning between CPU ACE Prefill & DDR-PIM Decode
-//   - TileFlow-generalized complementary physical DDR channel masks (zero row conflict)
+//   - Exp-2 calibrated adaptive pipeline mode (Mode A / Mode C / Serial fallback),
+//     asymmetric physical DDR channel isolation (2+2 / 1+3 / 1+1), and Epoch-Staged KV
 // ============================================================================
 struct ACEDDRPIMPartitionPass
     : public impl::ACEDDRPIMPartitionBase<ACEDDRPIMPartitionPass> {
@@ -125,11 +295,47 @@ struct ACEDDRPIMPartitionPass
       }
     });
 
-    const unsigned halfCh = std::max<unsigned>(1u, ddrChannels / 2u);
-    const int32_t prefillChMask = static_cast<int32_t>((1u << halfCh) - 1u);
-    const int32_t fullMask = static_cast<int32_t>((1u << std::min<unsigned>(ddrChannels, 30u)) - 1u);
-    const int32_t decodeChMask =
-        (ddrChannels >= 2u) ? (fullMask ^ prefillChMask) : prefillChMask;
+    // Infer a module-consistent representative Prefill shape so every function in the
+    // same ModuleOp (Prefill kernels & Decode kernels) solves the exact same channel split!
+    int64_t sumPrefillN = 0;
+    int64_t repM = 64, repK = 3584;
+    if (auto mod = func->getParentOfType<ModuleOp>()) {
+      int64_t maxM = 0, maxK = 0;
+      mod.walk([&](Operation *op) {
+        if (isa<linalg::MatmulOp, linalg::MatmulTransposeBOp>(op)) {
+          if (auto s = extractStaticMatmul(op)) {
+            if (s->M > static_cast<int64_t>(effectiveMBreakeven) ||
+                op->hasAttr("ace.force_cpu_ace")) {
+              sumPrefillN += s->N;
+              maxM = std::max(maxM, s->M);
+              maxK = std::max(maxK, s->K);
+            }
+          }
+        }
+      });
+      if (maxM > 0) repM = maxM;
+      if (maxK > 0) repK = maxK;
+    }
+
+    const int64_t effLayerN =
+        (layerPrefillN > 0) ? static_cast<int64_t>(layerPrefillN)
+                            : std::max<int64_t>(512, sumPrefillN);
+    const HeteroScheduleSolution plan = solveHeteroSchedule(
+        repM, effLayerN, repK, decodeBatch, decodeSeqLen, numLayers, ddrChannels,
+        pimBwMult, pipelineMode, enableChannelIsolation, adaptiveChannelSplit,
+        epochStagedKv);
+
+    // Stamp resolved schedule plan on function for downstream passes & inspection
+    {
+      OpBuilder fb(func.getContext());
+      func->setAttr("ace.selected_pipeline_mode", fb.getI32IntegerAttr(plan.pipelineMode));
+      func->setAttr("ace.prefill_ch_mask", fb.getI32IntegerAttr(plan.prefillChMask));
+      func->setAttr("ace.pim_ch_mask", fb.getI32IntegerAttr(plan.pimChMask));
+      func->setAttr("ace.epoch_staged_kv", fb.getBoolAttr(plan.useEpochStagedKv));
+      func->setAttr("ace.est_layer_ace_ns", fb.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estAceNs))));
+      func->setAttr("ace.est_layer_pim_ns", fb.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estPimNs))));
+      func->setAttr("ace.est_makespan_ns", fb.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estMakespanNs))));
+    }
 
     for (Operation *op : candidates) {
       auto maybeShape = extractStaticMatmul(op);
@@ -138,15 +344,17 @@ struct ACEDDRPIMPartitionPass
       const MatmulShape &s = *maybeShape;
       const double tAceNs = estimateAceNs(s.M, s.N, s.K, ddrChannels);
       const double tPimNs = estimateDdrPimNs(s.M, s.N, s.K, ddrChannels, pimBwMult);
+      const bool forceCpu = op->hasAttr("ace.force_cpu_ace");
       const bool offloadToPim =
-          (s.M <= static_cast<int64_t>(effectiveMBreakeven)) || (tPimNs < tAceNs);
+          !forceCpu &&
+          ((s.M <= static_cast<int64_t>(effectiveMBreakeven)) || (tPimNs < tAceNs));
 
       OpBuilder builder(op);
       Location loc = op->getLoc();
       auto stage = builder.create<ace::HeteroStageOp>(
           loc,
           builder.getI32IntegerAttr(offloadToPim ? 1 : 0),
-          builder.getI32IntegerAttr(static_cast<int32_t>(pipelineMode)));
+          builder.getI32IntegerAttr(plan.pipelineMode));
       Block *stageBlock = new Block();
       stage.getBody().push_back(stageBlock);
       OpBuilder stageBuilder = OpBuilder::atBlockBegin(stageBlock);
@@ -156,34 +364,50 @@ struct ACEDDRPIMPartitionPass
       stage->setAttr("ace.shape_k", builder.getI64IntegerAttr(s.K));
       stage->setAttr("ace.est_ace_ns", builder.getF64FloatAttr(tAceNs));
       stage->setAttr("ace.est_pim_ns", builder.getF64FloatAttr(tPimNs));
+      stage->setAttr("ace.selected_pipeline_mode", builder.getI32IntegerAttr(plan.pipelineMode));
+      stage->setAttr("ace.prefill_ch_mask", builder.getI32IntegerAttr(plan.prefillChMask));
+      stage->setAttr("ace.pim_ch_mask", builder.getI32IntegerAttr(plan.pimChMask));
+      stage->setAttr("ace.epoch_staged_kv", builder.getBoolAttr(plan.useEpochStagedKv));
+      stage->setAttr("ace.est_plan_ace_ns", builder.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estAceNs))));
+      stage->setAttr("ace.est_plan_pim_ns", builder.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estPimNs))));
+      stage->setAttr("ace.est_makespan_ns", builder.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estMakespanNs))));
       for (StringRef attrName : {"ace.kv_proj", "ace.layer_id", "ace.relu_epilogue", "ace.bf16_out"}) {
         if (auto a = op->getAttr(attrName))
           stage->setAttr(attrName, a);
       }
 
       if (offloadToPim) {
-        stage->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(decodeChMask));
+        stage->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(plan.pimChMask));
         auto pimOp = stageBuilder.create<ace::DDRPIMGEMVOp>(
             loc, s.lhs, s.rhs, s.out,
             builder.getI32IntegerAttr(static_cast<int32_t>(s.M)),
             builder.getI32IntegerAttr(static_cast<int32_t>(s.N)),
             builder.getI32IntegerAttr(static_cast<int32_t>(s.K)),
             builder.getI32IntegerAttr(1)); // rank-level DDR DIMM-PIM
-        pimOp->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(decodeChMask));
+        pimOp->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(plan.pimChMask));
         stageBuilder.create<ace::YieldOp>(loc, ValueRange{});
         op->erase();
       } else {
         int32_t mb = 4, nb = 2;
-        if (s.M <= 16 && (s.N % 128 == 0)) {
-          mb = 1; nb = 8;
+        if (auto aMb = op->getAttrOfType<IntegerAttr>("ace.tile_m_blocks")) {
+          mb = static_cast<int32_t>(aMb.getInt());
+        } else if (s.M <= 16 && (s.N % 128 == 0)) {
+          mb = 1;
         } else if (s.M <= 32 && (s.N % 64 == 0)) {
-          mb = 2; nb = 4;
+          mb = 2;
+        }
+        if (auto aNb = op->getAttrOfType<IntegerAttr>("ace.tile_n_blocks")) {
+          nb = static_cast<int32_t>(aNb.getInt());
+        } else if (mb == 1) {
+          nb = 8;
+        } else if (mb == 2) {
+          nb = 4;
         }
         int64_t chosenKBlk = std::min<int64_t>(s.K, 512);
         if ((chosenKBlk % 2) != 0)
           chosenKBlk = s.K;
 
-        stage->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(prefillChMask));
+        stage->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(plan.prefillChMask));
         stage->setAttr("ace.tile_m_blocks", builder.getI32IntegerAttr(mb));
         stage->setAttr("ace.tile_n_blocks", builder.getI32IntegerAttr(nb));
         stage->setAttr("ace.k_block", builder.getI64IntegerAttr(chosenKBlk));
@@ -191,7 +415,7 @@ struct ACEDDRPIMPartitionPass
         op->setAttr("ace.tile_m_blocks", builder.getI32IntegerAttr(mb));
         op->setAttr("ace.tile_n_blocks", builder.getI32IntegerAttr(nb));
         op->setAttr("ace.k_block", builder.getI64IntegerAttr(chosenKBlk));
-        op->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(prefillChMask));
+        op->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(plan.prefillChMask));
 
         op->moveBefore(stageBlock, stageBlock->end());
         stageBuilder.setInsertionPointToEnd(stageBlock);
@@ -782,6 +1006,38 @@ struct ACEKVLayoutEpilogueFusionPass
       const bool isRelu = enableLinearFusion &&
                           storeLoop->hasAttr("ace.relu_epilogue_candidate");
 
+      // Unfused KV ablation mode (--ace-kv-layout-fusion="fuse-kv-epilogue=false"):
+      // Keep FP32 TILEMOVROW stores intact and emit `ace.kv_publish` with layout_kind=0
+      // (ACE_KV_LAYOUT_ROW_MAJOR_CPU) so runtime performs explicit host KV repack!
+      if (isKv && !enableKvFusion) {
+        auto npLoop = storeLoop->getParentOfType<scf::ForOp>();
+        auto kbLoop = npLoop ? npLoop->getParentOfType<scf::ForOp>() : nullptr;
+        auto mpLoop = kbLoop ? kbLoop->getParentOfType<scf::ForOp>() : nullptr;
+        if (mpLoop && kvOutMemref) {
+          int64_t M = storeLoop->getAttrOfType<IntegerAttr>("ace.shape_m").getInt();
+          int64_t N = storeLoop->getAttrOfType<IntegerAttr>("ace.shape_n").getInt();
+          int32_t layerId = static_cast<int32_t>(
+              storeLoop->getAttrOfType<IntegerAttr>("ace.layer_id").getInt());
+          OpBuilder pubB(mpLoop);
+          pubB.setInsertionPointAfter(mpLoop);
+          Value tokBegin = pubB.create<arith::ConstantIntOp>(storeLoop.getLoc(), 0, 32);
+          Value tokCount = pubB.create<arith::ConstantIntOp>(
+              storeLoop.getLoc(), static_cast<int32_t>(M), 32);
+          int32_t kvHeads = static_cast<int32_t>(std::max<int64_t>(1, N / 128));
+          pubB.create<ace::KVPublishOp>(
+              storeLoop.getLoc(), kvOutMemref,
+              pubB.getI32IntegerAttr(layerId),
+              pubB.getI32IntegerAttr(0),
+              pubB.getI32IntegerAttr(kvHeads),
+              tokBegin, tokCount,
+              pubB.getI32IntegerAttr(0)); // ACE_KV_LAYOUT_ROW_MAJOR_CPU
+        }
+        if (auto stage = storeLoop->getParentOfType<ace::HeteroStageOp>())
+          stage->setAttr("ace.kv_fused", OpBuilder(storeLoop).getBoolAttr(false));
+        storeLoop->removeAttr("ace.kv_epilogue_candidate");
+        continue;
+      }
+
       // Case C: In-register ReLU activation fusion (TILEMOVROW -> VMAXPS -> store)
       if (isRelu && !isKv && !isBf16Linear) {
         OpBuilder b(storeLoop);
@@ -904,6 +1160,9 @@ struct ACEKVLayoutEpilogueFusionPass
       }
 
       if (isKv) {
+        auto stage = storeLoop->getParentOfType<ace::HeteroStageOp>();
+        bool stagedKv = stage && stage->hasAttr("ace.epoch_staged_kv") &&
+                        stage->getAttrOfType<BoolAttr>("ace.epoch_staged_kv").getValue();
         OpBuilder pubB(mpLoop);
         pubB.setInsertionPointAfter(mpLoop);
         Value tokBegin = pubB.create<arith::ConstantIntOp>(loc, 0, 32);
@@ -915,7 +1174,8 @@ struct ACEKVLayoutEpilogueFusionPass
             pubB.getI32IntegerAttr(0),
             pubB.getI32IntegerAttr(kvHeads),
             tokBegin, tokCount,
-            pubB.getI32IntegerAttr(1)); // ACE_KV_LAYOUT_DDR_PIM_BALANCED
+            // 2 = ACE_KV_LAYOUT_DDR_PIM_EPOCH_STAGED, 1 = ACE_KV_LAYOUT_DDR_PIM_BALANCED
+            pubB.getI32IntegerAttr(stagedKv ? 2 : 1));
       }
 
       if (auto stage = storeLoop->getParentOfType<ace::HeteroStageOp>()) {
@@ -1310,6 +1570,42 @@ struct ACEAccessProfileEmissionPass
           b.getI32IntegerAttr(chMask),
           b.getBoolAttr(true),
           b.getBoolAttr(overlapBeneficial));
+
+      if (emitSchedulePlan) {
+        int32_t pMode = stage->hasAttr("ace.selected_pipeline_mode")
+                            ? static_cast<int32_t>(
+                                  stage->getAttrOfType<IntegerAttr>("ace.selected_pipeline_mode").getInt())
+                            : static_cast<int32_t>(stage.getPipelineMode());
+        int32_t preMask = stage->hasAttr("ace.prefill_ch_mask")
+                              ? static_cast<int32_t>(
+                                    stage->getAttrOfType<IntegerAttr>("ace.prefill_ch_mask").getInt())
+                              : chMask;
+        int32_t pimMask = stage->hasAttr("ace.pim_ch_mask")
+                              ? static_cast<int32_t>(
+                                    stage->getAttrOfType<IntegerAttr>("ace.pim_ch_mask").getInt())
+                              : chMask;
+        bool staged = stage->hasAttr("ace.epoch_staged_kv") &&
+                      stage->getAttrOfType<BoolAttr>("ace.epoch_staged_kv").getValue();
+        int64_t pAceNs = stage->hasAttr("ace.est_plan_ace_ns")
+                             ? stage->getAttrOfType<IntegerAttr>("ace.est_plan_ace_ns").getInt()
+                             : static_cast<int64_t>(std::llround(estAce));
+        int64_t pPimNs = stage->hasAttr("ace.est_plan_pim_ns")
+                             ? stage->getAttrOfType<IntegerAttr>("ace.est_plan_pim_ns").getInt()
+                             : static_cast<int64_t>(std::llround(estPim));
+        int64_t pMsNs = stage->hasAttr("ace.est_makespan_ns")
+                            ? stage->getAttrOfType<IntegerAttr>("ace.est_makespan_ns").getInt()
+                            : (pAceNs + pPimNs);
+        b.create<ace::SchedulePlanOp>(
+            stage.getLoc(),
+            b.getI32IntegerAttr(pMode),
+            b.getI32IntegerAttr(preMask),
+            b.getI32IntegerAttr(pimMask),
+            b.getBoolAttr(staged),
+            b.getBoolAttr(kvFused),
+            b.getI64IntegerAttr(pAceNs),
+            b.getI64IntegerAttr(pPimNs),
+            b.getI64IntegerAttr(pMsNs));
+      }
     });
   }
 };

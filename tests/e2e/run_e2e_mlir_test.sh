@@ -49,11 +49,11 @@ echo "=== [4/6] Compiling LLVM IR to x86-64 ACEv1 Assembly & Object via LLVM 24 
   "${OUT_DIR}/qwen_hetero.ll" -o "${OUT_DIR}/qwen_hetero.o"
 
 echo "Verifying emitted x86-64 ACEv1 instructions in qwen_hetero.s:"
-TOP_CNT=$(grep -ic "top2bf16ps" "${OUT_DIR}/qwen_hetero.s")
-TCVT_CNT=$(grep -ic "tcvtrowps2bf16" "${OUT_DIR}/qwen_hetero.s")
-MOV_CNT=$(grep -ic "tilemovrow" "${OUT_DIR}/qwen_hetero.s")
-COL_CNT=$(grep -ic "tilemovcol" "${OUT_DIR}/qwen_hetero.s")
-PF_CNT=$(grep -ic "prefetcht0" "${OUT_DIR}/qwen_hetero.s")
+TOP_CNT=$(grep -ic "top2bf16ps" "${OUT_DIR}/qwen_hetero.s" || true)
+TCVT_CNT=$(grep -ic "tcvtrowps2bf16" "${OUT_DIR}/qwen_hetero.s" || true)
+MOV_CNT=$(grep -ic "tilemovrow" "${OUT_DIR}/qwen_hetero.s" || true)
+COL_CNT=$(grep -ic "tilemovcol" "${OUT_DIR}/qwen_hetero.s" || true)
+PF_CNT=$(grep -ic "prefetcht0" "${OUT_DIR}/qwen_hetero.s" || true)
 SPILL_CNT=$(grep -icE "tilestored|tileloadd" "${OUT_DIR}/qwen_hetero.s" || true)
 echo "  top2bf16ps=${TOP_CNT}  tcvtrowps2bf16=${TCVT_CNT}  tilemovrow=${MOV_CNT}  tilemovcol=${COL_CNT}  prefetcht0=${PF_CNT}  legacy_spills=${SPILL_CNT}"
 test "$TOP_CNT" -ge 32

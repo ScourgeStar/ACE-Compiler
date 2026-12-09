@@ -34,8 +34,9 @@ typedef enum ace_ddr_pim_granularity {
 } ace_ddr_pim_granularity_t;
 
 typedef enum ace_kv_layout_kind {
-    ACE_KV_LAYOUT_ROW_MAJOR_CPU   = 0, /* Standard CPU layout (requires host repack for PIM) */
-    ACE_KV_LAYOUT_DDR_PIM_BALANCED = 1 /* Fused epilogue write in PIM bank-balanced layout */
+    ACE_KV_LAYOUT_ROW_MAJOR_CPU      = 0, /* Standard CPU layout (requires host repack for PIM) */
+    ACE_KV_LAYOUT_DDR_PIM_BALANCED   = 1, /* Fused epilogue write in PIM bank-balanced layout */
+    ACE_KV_LAYOUT_DDR_PIM_EPOCH_STAGED = 2 /* Fused PIM-native KV staged in Pool 0 during active PIM, published post-barrier */
 } ace_kv_layout_kind_t;
 
 typedef enum ace_dtype_kind {
@@ -64,6 +65,23 @@ typedef struct __attribute__((aligned(64))) ace_chunk_profile {
     uint32_t preemptible_boundary;/* 1 if chunk boundary is safe to pause/yield */
     uint32_t reserved;
 } ace_chunk_profile_t;
+
+/*
+ * Compiler-solved heterogeneous pipeline mode, adaptive DDR channel split,
+ * and Epoch-Staged KV publishing plan emitted by ACEDDRPIMPartition +
+ * ACEAccessProfileEmission (`ace.schedule_plan`).
+ */
+typedef struct __attribute__((aligned(64))) ace_schedule_plan {
+    uint32_t pipeline_mode;       /* enum ace_pipeline_mode (0=Serial, 1=ModeA, 3=ModeC) */
+    uint32_t prefill_ch_mask;     /* Physical DDR channels allocated to ACE Prefill */
+    uint32_t pim_ch_mask;         /* Complementary physical DDR channels allocated to PIM */
+    uint32_t epoch_staged_kv;     /* 1 = stage fused KV in Pool 0 during PIM, publish post-barrier */
+    uint32_t kv_epilogue_fused;   /* 1 = TCVTROWPS2BF16L/H+VORPS fused (0 = host repack required) */
+    uint32_t reserved;
+    uint64_t est_ace_ns;          /* Compiler predicted ACE Prefill latency (ns) */
+    uint64_t est_pim_ns;          /* Compiler predicted DDR DIMM-PIM Decode latency (ns) */
+    uint64_t est_makespan_ns;     /* Compiler predicted end-to-end makespan (ns) */
+} ace_schedule_plan_t;
 
 /*
  * KV cache handoff descriptor tracking ownership and visibility between

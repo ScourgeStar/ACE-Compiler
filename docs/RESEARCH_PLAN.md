@@ -72,6 +72,16 @@
 | **中重多请求**（`B=2..4, S=4K..16K`） | **`Mode A` + 物理对称隔离（`2ch+2ch` / DDR4 `1ch+1ch`）+ Epoch-Staged KV** | **`1.06x–1.35x`** vs Serial（**`2.43x–4.76x`** vs CPU-Only） | `RowConf=0, HostBlk=0`，完全隐藏 Decode 延迟并消除跨池回写反压 |
 | **极重长上下文多请求**（$T_{\text{pim}}(C/2) > \max(T_{\text{ace}}(1), T_{\text{pim}}(C-1))$，如 `B>=5, S=16K`） | **`Mode A` + 自适应非对称隔离（`1ch+3ch`）+ Epoch-Staged KV** | **`1.38x`** vs Serial（**`1.48x`** vs 静态 `2+2`） | 打破静态 `2+2` 退化（`0.93x`），按 $\arg\min_c \max(T_{\text{ace}}(c), T_{\text{pim}}(C-c))$ 平衡双引擎 |
 
+### 3.2 Exp 3 编译器驱动 2×2 机制消融与代价模型残差审计（24 组闭环 gem5 O3 验证）
+
+将上述决策律、主机内存控制器 2 次幂通道交错约束与 512 KiB L2 脏行驱逐视界门控（$T_{\text{pim}} > 900\text{ }\mu\text{s}$ 才启用 Epoch-Staged KV）正式落入 `ACEDDRPIMPartitionPass` / `ACEKVLayoutEpilogueFusionPass` / `ACEAccessProfileEmissionPass`（新增 `ace.schedule_plan` IR 与 C 运行时 ABI）后，基于**同一份 MLIR 源码**（`exp3_ablation_kernels.mlir`）仅通过切换 Pass 编译参数完成 6 大典型工况 × 4 组配置（`C0`/`C1`/`C2`/`C3`，共 24 组 SDE + gem5 O3 闭环验证，详见 `experiments/exp3_compiler_ablation/results/EXP3_ABLATION_REPORT.md`）：
+
+- **双支柱强超加性协同（Super-Additive Synergy `+51.3%` 至 `+57.7%`）**：
+  - 仅开 `TCVTROWPS2BF16` 融合（`C1`）在未隔离 `shared_ddr` 下受限于 `379–480` 次行缓冲冲突，仅获 **`1.03x–1.05x`**；
+  - 仅开自适应通道隔离但保留非融合主机 KV 重排（`C2`），重排写流在长上下文 PIM 活跃期被忙碌的 Pool 1 阻塞 **`3,372–4,677 us`**，导致端到端反而退化至 **`0.76x–0.90x`**；
+  - 双支柱协同全开（`C3`：融合 `TCVTROWPS2BF16` + L2 视界门控 Epoch-Staged KV + 自适应 `2+2`/`1+3`/`1+1` 通道隔离）将冲突清零（`RowConf=0, HostBlk=0`），取得 **`1.43x`**（DDR5 `B=4, 16K`）、**`1.46x`**（DDR5 `B=8, 16K`）与 **`1.37x`**（DDR4 `B=2, 16K`）综合加速，100-Epoch 混合流量下平均提速 **`1.28x`**、**p99 尾延迟降低 `-28.6%`**、**p95 Prefill TTFT 降低 `-35.6%`**。
+- **编译器静态代价模型精度**：跨 DDR5-4ch 与 DDR4-2ch 多请求工况实测 **MAPE = `0.77%`**（最大残差 `1.76%` / `92.2 us`），策略与通道切分命中率 **`6/6 (100%)`**，残差安全裕度 $\epsilon = 1.8\%$ 覆盖率达 **100%**。
+
 ```mermaid
 flowchart LR
     subgraph Compiler["ACE-Compiler (MLIR / LLVM 24 Dual-Pillar Stack)"]

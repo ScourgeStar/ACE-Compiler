@@ -369,8 +369,9 @@ def main():
     guest_out = outdir / "guest.bin"
     if guest_out.exists():
         for ln in guest_out.read_text(encoding="utf-8", errors="replace").splitlines():
-            if ln.startswith("EXP2_JSON "):
-                guest_metrics = json.loads(ln[len("EXP2_JSON "):])
+            for prefix in ("EXP2_JSON ", "EXP3_JSON "):
+                if ln.startswith(prefix):
+                    guest_metrics = json.loads(ln[len(prefix):])
 
     summary = {
         "dram": args.dram,

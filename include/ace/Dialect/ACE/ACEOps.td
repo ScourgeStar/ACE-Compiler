@@ -165,6 +165,27 @@ def ACE_AccessProfileOp : ACE_Op<"access_profile", []> {
   );
 }
 
+def ACE_SchedulePlanOp : ACE_Op<"schedule_plan", []> {
+  let summary = "Compiler-solved heterogeneous pipeline mode, adaptive DDR channel split, and Epoch-Staged KV plan";
+  let description = [{
+    Emitted by `ACEAccessProfileEmission` from the Exp-2 calibrated cost solver in
+    `ACEDDRPIMPartition`. Communicates the exact pipeline mode (`0=Serial`,
+    `1=Mode A`, `3=Mode C`), complementary physical DDR channel masks (`2+2`,
+    `1+3`, `1+1`, or full-channel), Epoch-Staged KV publishing flag, KV fusion
+    status, and predicted ACE/PIM/makespan latencies (ns) to the runtime scheduler.
+  }];
+  let arguments = (ins
+    I32Attr:$pipeline_mode,
+    I32Attr:$prefill_channel_mask,
+    I32Attr:$pim_channel_mask,
+    BoolAttr:$epoch_staged_kv,
+    BoolAttr:$kv_epilogue_fused,
+    I64Attr:$est_ace_ns,
+    I64Attr:$est_pim_ns,
+    I64Attr:$est_makespan_ns
+  );
+}
+
 def ACE_HeteroStageOp : ACE_Op<"hetero_stage", [SingleBlockImplicitTerminator<"YieldOp">]> {
   let summary = "Structured region marking a Prefill or Decode stage in the ACE/DDR-PIM pipeline";
   let arguments = (ins

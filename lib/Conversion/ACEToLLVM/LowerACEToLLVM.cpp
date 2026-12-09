@@ -334,6 +334,34 @@ struct AccessProfileLowering : public ConvertOpToLLVMPattern<ace::AccessProfileO
   }
 };
 
+struct SchedulePlanLowering : public ConvertOpToLLVMPattern<ace::SchedulePlanOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+  LogicalResult matchAndRewrite(ace::SchedulePlanOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    ModuleOp mod = op->getParentOfType<ModuleOp>();
+    Type i32Ty = rewriter.getI32Type();
+    Type i64Ty = rewriter.getI64Type();
+    auto fn = getOrInsertLLVMFunc(
+        mod, rewriter, loc, "ace_runtime_apply_schedule_plan", nullptr,
+        {i32Ty, i32Ty, i32Ty, i32Ty, i32Ty, i64Ty, i64Ty, i64Ty});
+    Value modeV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getPipelineModeAttr());
+    Value preV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getPrefillChannelMaskAttr());
+    Value pimV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getPimChannelMaskAttr());
+    Value stgV = rewriter.create<LLVM::ConstantOp>(
+        loc, i32Ty, rewriter.getI32IntegerAttr(op.getEpochStagedKv() ? 1 : 0));
+    Value fusV = rewriter.create<LLVM::ConstantOp>(
+        loc, i32Ty, rewriter.getI32IntegerAttr(op.getKvEpilogueFused() ? 1 : 0));
+    Value aceV = rewriter.create<LLVM::ConstantOp>(loc, i64Ty, op.getEstAceNsAttr());
+    Value dpV = rewriter.create<LLVM::ConstantOp>(loc, i64Ty, op.getEstPimNsAttr());
+    Value msV = rewriter.create<LLVM::ConstantOp>(loc, i64Ty, op.getEstMakespanNsAttr());
+    rewriter.create<LLVM::CallOp>(
+        loc, fn, ValueRange{modeV, preV, pimV, stgV, fusV, aceV, dpV, msV});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 struct LowerACEToLLVMPass
     : public PassWrapper<LowerACEToLLVMPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerACEToLLVMPass)
@@ -416,7 +444,7 @@ void populateACEToLLVMConversionPatterns(LLVMTypeConverter &converter,
                TileMovRowLowering, TileMovRowInsertLowering,
                TileMovColInsertLowering, PrefetchLowering,
                TCvtRowPS2BF16Lowering, DDRPIMGEMVLowering, KVPublishLowering,
-               AccessProfileLowering>(converter);
+               AccessProfileLowering, SchedulePlanLowering>(converter);
 }
 
 std::unique_ptr<Pass> createLowerACEToLLVMPass() {
