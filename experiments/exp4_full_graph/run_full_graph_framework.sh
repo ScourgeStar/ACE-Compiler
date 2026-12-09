@@ -22,16 +22,30 @@ GEM5_BIN="${ACE_GEM5_ROOT}/build/X86/gem5.fast"
 TASKSET_PREFIX="${ACE_TASKSET:-taskset -c 16-31}"
 
 if [ "${1:-}" != "--gem5-only" ]; then
-echo "=== [1/5] Building Unified Heterogeneous Runtime Library (libace_hetero_rt.a) ==="
+echo "=== [1/5] Building Unified Heterogeneous Runtime Library (Scalar + Phase-2 AVX10.2) ==="
 RT_SRCS=(ace_doorbell.c ace_kv_pool.c ace_nn_ops.c ace_scheduler.c ace_transformer_layer.c)
-mkdir -p "${BUILD_DIR}/rt_sde" "${BUILD_DIR}/rt_gem5"
+mkdir -p "${BUILD_DIR}/rt_sde" "${BUILD_DIR}/rt_gem5" "${BUILD_DIR}/rt_avx10_sde" "${BUILD_DIR}/rt_avx10_gem5"
 for s in "${RT_SRCS[@]}"; do
   gcc -O3 -std=c11 -I"${REPO_ROOT}/include" -c "${REPO_ROOT}/runtime/${s}" -o "${BUILD_DIR}/rt_sde/${s%.c}.o"
   gcc -O3 -std=c11 -DACE_GEM5_DOORBELL -I"${REPO_ROOT}/include" -c "${REPO_ROOT}/runtime/${s}" -o "${BUILD_DIR}/rt_gem5/${s%.c}.o"
+  if [ "$s" = "ace_transformer_layer.c" ]; then
+    gcc -O3 -std=c11 -DACE_ENABLE_AVX10_OPS -I"${REPO_ROOT}/include" -c "${REPO_ROOT}/runtime/${s}" -o "${BUILD_DIR}/rt_avx10_sde/${s%.c}.o"
+    gcc -O3 -std=c11 -DACE_ENABLE_AVX10_OPS -DACE_GEM5_DOORBELL -I"${REPO_ROOT}/include" -c "${REPO_ROOT}/runtime/${s}" -o "${BUILD_DIR}/rt_avx10_gem5/${s%.c}.o"
+  else
+    cp "${BUILD_DIR}/rt_sde/${s%.c}.o"  "${BUILD_DIR}/rt_avx10_sde/${s%.c}.o"
+    cp "${BUILD_DIR}/rt_gem5/${s%.c}.o" "${BUILD_DIR}/rt_avx10_gem5/${s%.c}.o"
+  fi
 done
-ar rcs "${BUILD_DIR}/libace_hetero_rt_sde.a"  "${BUILD_DIR}"/rt_sde/*.o
-ar rcs "${BUILD_DIR}/libace_hetero_rt_gem5.a" "${BUILD_DIR}"/rt_gem5/*.o
-echo "  Built libace_hetero_rt_sde.a & libace_hetero_rt_gem5.a cleanly!"
+AVX10_FLAGS="-O3 -std=c11 -mavx512f -mavx512bf16 -fno-tree-vectorize -fno-math-errno"
+# shellcheck disable=SC2086
+gcc $AVX10_FLAGS -I"${REPO_ROOT}/include" -c "${REPO_ROOT}/runtime/ace_nn_ops_avx10.c" -o "${BUILD_DIR}/rt_avx10_sde/ace_nn_ops_avx10.o"
+# shellcheck disable=SC2086
+gcc $AVX10_FLAGS -DACE_GEM5_DOORBELL -I"${REPO_ROOT}/include" -c "${REPO_ROOT}/runtime/ace_nn_ops_avx10.c" -o "${BUILD_DIR}/rt_avx10_gem5/ace_nn_ops_avx10.o"
+ar rcs "${BUILD_DIR}/libace_hetero_rt_sde.a"        "${BUILD_DIR}"/rt_sde/*.o
+ar rcs "${BUILD_DIR}/libace_hetero_rt_gem5.a"       "${BUILD_DIR}"/rt_gem5/*.o
+ar rcs "${BUILD_DIR}/libace_hetero_rt_avx10_sde.a"  "${BUILD_DIR}"/rt_avx10_sde/*.o
+ar rcs "${BUILD_DIR}/libace_hetero_rt_avx10_gem5.a" "${BUILD_DIR}"/rt_avx10_gem5/*.o
+echo "  Built libace_hetero_rt_{sde,gem5}.a & libace_hetero_rt_avx10_{sde,gem5}.a cleanly!"
 
 compile_model_lib() {
   local cfg_json="$1" prefix="$2" bdec="$3" sdec="$4"

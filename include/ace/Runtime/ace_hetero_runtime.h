@@ -174,7 +174,7 @@ void     ace_pack_fp32_to_pim_vnni2(const float *src_fp32, uint16_t *dst_vnni,
 uint16_t ace_read_pim_vnni2_elem(const uint16_t *kv_vnni, int M, int N,
                                  int nb_blocks, int m, int n);
 
-/* ---- Transformer Non-GEMM Operators & Weight Packing (`runtime/ace_nn_ops.c`) ---- */
+/* ---- Transformer Non-GEMM Operators & Weight Packing (`runtime/ace_nn_ops.c` & `ace_nn_ops_avx10.c`) ---- */
 void ace_pack_weight_rm_to_vnni2(const uint16_t *B_kn, uint16_t *W_vnni,
                                  int K, int N, int nb_blocks);
 void ace_rmsnorm_fp32_to_bf16(const float *x, const float *weight,
@@ -187,6 +187,21 @@ void ace_prefill_gqa_causal_attn(const float *Q, const float *K_rot,
                                  int M, int H_q, int H_kv, int d_h, int v_nb_blocks);
 void ace_swiglu_fp32_to_bf16(const float *gate, const float *up,
                              uint16_t *out_bf16, int M, int inter);
+
+/* Phase 2 AVX-512 / AVX10.2 Vectorized Non-GEMM Kernels */
+void ace_rmsnorm_fp32_to_bf16_avx10(const float *x, const float *weight,
+                                    uint16_t *out_bf16, int M, int D, float eps);
+void ace_rope_qk_inplace_fp32_avx10(float *Q, float *K, int M,
+                                    int H_q, int H_kv, int head_dim,
+                                    int pos_offset, float rope_theta);
+void ace_pack_fp32_to_pim_vnni2_avx10(const float *src_fp32, uint16_t *dst_vnni,
+                                      int M, int N, int nb_blocks);
+void ace_prefill_gqa_causal_attn_avx10(const float *Q, const float *K_rot,
+                                       const uint16_t *V_pim_vnni,
+                                       float *Attn_fp32, uint16_t *Attn_bf16,
+                                       int M, int H_q, int H_kv, int d_h, int v_nb_blocks);
+void ace_swiglu_fp32_to_bf16_avx10(const float *gate, const float *up,
+                                   uint16_t *out_bf16, int M, int inter);
 
 /* Functional Decode step reading directly from PIM-native VNNI-2 K/V cache (for Gate 1 SDE) */
 void ace_sw_decode_layer_pim_ref(const ace_model_config_t *cfg,

@@ -25,7 +25,7 @@ taskset -c 16-31 scons -j12 build/X86/gem5.fast
 
 ## 2. Validated DDR DIMM-PIM, ACE Epilogue ISA & Async Doorbell Extensions (`ace-v1-ddr-pim` branch)
 
-On `ssh 13950hx`, branch `ace-v1-ddr-pim` (forked cleanly from `ace-v1-o3`) adds patches #4–#7:
+On `ssh 13950hx`, branch `ace-v1-ddr-pim` (forked cleanly from `ace-v1-o3`) adds patches #4–#8:
 
 4. `0004-mem-dram-add-ddr-dimm-pim-rank-bankgroup-model.patch`
    - Extends `DRAMInterface` (`src/mem/DRAMInterface.py`, `src/mem/dram_interface.{hh,cc}`) with a cycle-accurate JEDEC DDR4/DDR5 DIMM-level PIM engine (`rank` / `bank_group` / `all_bank` granularity) sharing host DDR channels, ranks, row buffers, Command/Address (CA) bus (`verifySingleCmd`), and DQ data bus.
@@ -38,5 +38,7 @@ On `ssh 13950hx`, branch `ace-v1-ddr-pim` (forked cleanly from `ace-v1-o3`) adds
 7. `0007-mem-pim-add-ace-pim-doorbell-and-fifo-queue.patch`
    - Adds an uncacheable MMIO Doorbell BAR device (`AcePimDoorbell` at `PA=0x80000000`, `20ns` PIO latency) attached to `membus` so guest x86-64 binaries asynchronously dispatch multi-layer DDR DIMM-PIM GEMV descriptors, poll per-channel busy masks, read hardware timestamps, and issue KV publish fences inside a single gem5 O3 simulation.
    - Adds per-rank FIFO job queuing (`DRAMInterface::Rank::pimQueue`) so back-to-back async multi-layer PIM submissions queue cleanly without overwriting in-flight chunk schedules.
+8. `0008-arch-x86-ace-o3-avx512-bf16-vector-compute.patch`
+   - Implements full EVEX.512 AVX-512F / AVX-512BF16 / AVX10.2 vector compute in gem5 O3 (`VFMADD/VFMSUB/VFNMADD/VFNMSUB{132,213,231}PS` reg/mem/`{1to16}` broadcast, `VDIVPS`/`VSQRTPS`, `VPADDD`/`VPSUBD`/`VPANDD`/`VPXORD`, `VPSLLD`/`VPSRLD`/`VPSRAD` imm8, `VPTERNLOGD`, `VBROADCASTSS`/`VPBROADCASTD`, `VCVTNEPS2BF16`, `VEXTRACTI64X4`/`VEXTRACTF32X8`, plus VEX/EVEX scalar `*SS` & lane extract/shuffle ops) with authentic O3 functional-unit `OpClass` mapping (`SimdFloatMultAccOp`, `SimdFloatDivOp`, `SimdFloatCvtOp`, etc.) for Phase 2 vectorized `SwiGLU`, `Prefill GQA Causal Attention`, `RMSNorm`, `RoPE`, and `VNNI-2 K-pack` evaluation.
 
 *(Earlier `AceSGPrefetcher` skeleton from the legacy sparse-prefetch direction is archived under `archive/legacy-moe-sparse-prefetch/`.)*

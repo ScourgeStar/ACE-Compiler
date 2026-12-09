@@ -63,7 +63,11 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
 
     /* 1. Pre-Attention RMSNorm (FP32 -> BF16) */
     t0 = ace_hw_cur_tick();
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_rmsnorm_fp32_to_bf16_avx10(h_in_fp32, w->rms_attn_w, ws->x_norm_bf16, M, D, cfg->rms_norm_eps);
+#else
     ace_rmsnorm_fp32_to_bf16(h_in_fp32, w->rms_attn_w, ws->x_norm_bf16, M, D, cfg->rms_norm_eps);
+#endif
     t1 = ace_hw_cur_tick();
     if (bd) bd->rmsnorm1_ticks += tick_diff(t0, t1);
 
@@ -96,17 +100,28 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
 
     /* 5. Exact NeoX RoPE on Q & K + pack rotated K into PIM-native VNNI-2 K-cache */
     t0 = t1;
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_rope_qk_inplace_fp32_avx10(ws->q_fp32, ws->k_fp32, M, Hq, Hkv, dh, pos_offset, cfg->rope_theta);
+    ace_pack_fp32_to_pim_vnni2_avx10(ws->k_fp32, k_dst, M, kv_dim, v_nb_blocks);
+#else
     ace_rope_inplace_fp32(ws->q_fp32, M, Hq, dh, pos_offset, cfg->rope_theta);
     ace_rope_inplace_fp32(ws->k_fp32, M, Hkv, dh, pos_offset, cfg->rope_theta);
     ace_pack_fp32_to_pim_vnni2(ws->k_fp32, k_dst, M, kv_dim, v_nb_blocks);
+#endif
     t1 = ace_hw_cur_tick();
     if (bd) bd->rope_and_kpack_ticks += tick_diff(t0, t1);
 
     /* 6. Prefill GQA Causal Attention (reads fused V_pim directly!) */
     t0 = t1;
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_prefill_gqa_causal_attn_avx10(ws->q_fp32, ws->k_fp32, v_dst,
+                                      ws->attn_fp32, ws->attn_bf16,
+                                      M, Hq, Hkv, dh, v_nb_blocks);
+#else
     ace_prefill_gqa_causal_attn(ws->q_fp32, ws->k_fp32, v_dst,
                                 ws->attn_fp32, ws->attn_bf16,
                                 M, Hq, Hkv, dh, v_nb_blocks);
+#endif
     t1 = ace_hw_cur_tick();
     if (bd) bd->prefill_attn_ticks += tick_diff(t0, t1);
 
@@ -118,7 +133,11 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
 
     /* 8. Pre-FFN RMSNorm */
     t0 = t1;
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_rmsnorm_fp32_to_bf16_avx10(ws->h_mid_fp32, w->rms_ffn_w, ws->x_norm_bf16, M, D, cfg->rms_norm_eps);
+#else
     ace_rmsnorm_fp32_to_bf16(ws->h_mid_fp32, w->rms_ffn_w, ws->x_norm_bf16, M, D, cfg->rms_norm_eps);
+#endif
     t1 = ace_hw_cur_tick();
     if (bd) bd->rmsnorm2_ticks += tick_diff(t0, t1);
 
@@ -136,7 +155,11 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
 
     /* 11. SwiGLU (`SiLU(Gate) * Up -> BF16`) */
     t0 = t1;
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_swiglu_fp32_to_bf16_avx10(ws->gate_fp32, ws->up_fp32, ws->swiglu_bf16, M, I);
+#else
     ace_swiglu_fp32_to_bf16(ws->gate_fp32, ws->up_fp32, ws->swiglu_bf16, M, I);
+#endif
     t1 = ace_hw_cur_tick();
     if (bd) bd->swiglu_ticks += tick_diff(t0, t1);
 

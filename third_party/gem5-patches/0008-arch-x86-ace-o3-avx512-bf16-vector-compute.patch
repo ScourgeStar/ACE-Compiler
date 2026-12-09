@@ -1,0 +1,1358 @@
+[ace-v1-ddr-pim 62b46b7d5e] arch-x86,ace-o3: add EVEX.512 FMA/div/sqrt/int32/shift/vcvtneps2bf16 and VEX/EVEX scalar FP32
+ 3 files changed, 1046 insertions(+), 81 deletions(-)
+From 62b46b7d5e76c15cbe94520a5957734371fdbc9f Mon Sep 17 00:00:00 2001
+From: ScourgeStar <scourgestar@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:34:27 +0800
+Subject: [PATCH] arch-x86,ace-o3: add EVEX.512
+ FMA/div/sqrt/int32/shift/vcvtneps2bf16 and VEX/EVEX scalar FP32
+
+---
+ src/arch/x86/decoder.cc              |  56 ++-
+ src/arch/x86/insts/ace_o3_compute.cc | 615 ++++++++++++++++++++++++++-
+ src/arch/x86/insts/ace_o3_memory.cc  | 456 +++++++++++++++++---
+ 3 files changed, 1046 insertions(+), 81 deletions(-)
+
+diff --git a/src/arch/x86/decoder.cc b/src/arch/x86/decoder.cc
+index 64eaca5952..29360e2cfe 100644
+--- a/src/arch/x86/decoder.cc
++++ b/src/arch/x86/decoder.cc
+@@ -385,9 +385,19 @@ Decoder::doVexOpcodeState(uint8_t nextByte)
+     if (acePrefixesEnabled() && emi.opcode.type == TwoByteOpcode) {
+         if (nextByte == 0x77)
+             return processOpcode(false, 0);
+-        if (nextByte == 0x57 || (nextByte >= 0x90 && nextByte <= 0x93))
++        if (nextByte == 0xc6)
++            return processOpcode(true, 1);
++        if (nextByte == 0x15 || nextByte == 0x2a || nextByte == 0x51 ||
++            nextByte == 0x57 || nextByte == 0x58 || nextByte == 0x59 ||
++            nextByte == 0x5c || nextByte == 0x5d || nextByte == 0x5e ||
++            nextByte == 0x5f || nextByte == 0x6e || nextByte == 0x7e ||
++            nextByte == 0xef || (nextByte >= 0x90 && nextByte <= 0x93))
+             return processOpcode(true, 0);
+     }
++    if (acePrefixesEnabled() && emi.opcode.type == ThreeByte0F3AOpcode &&
++        nextByte == 0x19) {
++        return processOpcode(true, 1);
++    }
+     if (acePrefixesEnabled() && emi.opcode.type == ThreeByte0F38Opcode) {
+         switch (nextByte) {
+           case 0x49: case 0x50: case 0x51: case 0xd2: case 0xd3:
+@@ -463,26 +473,36 @@ Decoder::doEvexOpcodeState(uint8_t nextByte)
+     // have an operand layout here. Other cases fault at their original PC.
+     switch (emi.evexMap()) {
+       case 1:
+-        if (nextByte == 0x10 || nextByte == 0x11 || nextByte == 0x28 ||
+-                nextByte == 0x29 || nextByte == 0x56 || nextByte == 0x57 ||
++        if (nextByte == 0x72 || nextByte == 0xc6)
++            return processOpcode(true, 1);
++        if (nextByte == 0x10 || nextByte == 0x11 || nextByte == 0x15 ||
++                nextByte == 0x28 || nextByte == 0x29 || nextByte == 0x2a ||
++                nextByte == 0x51 || nextByte == 0x56 || nextByte == 0x57 ||
+                 nextByte == 0x58 || nextByte == 0x59 || nextByte == 0x5c ||
+-                nextByte == 0x5d || nextByte == 0x5f || nextByte == 0x6f ||
+-                nextByte == 0x7f || nextByte == 0xeb || nextByte == 0xef)
++                nextByte == 0x5d || nextByte == 0x5e || nextByte == 0x5f ||
++                nextByte == 0x6e || nextByte == 0x6f || nextByte == 0x7e ||
++                nextByte == 0x7f || nextByte == 0xdb || nextByte == 0xeb ||
++                nextByte == 0xef || nextByte == 0xfa || nextByte == 0xfe)
+             return processOpcode(true, 0);
+         break;
+       case 2:
+-        if (nextByte == 0x41 || nextByte == 0x4a || nextByte == 0x4b ||
+-                nextByte == 0x50 || nextByte == 0x51 || nextByte == 0x52 ||
+-                nextByte == 0x5c ||
++        if (nextByte == 0x18 || nextByte == 0x41 || nextByte == 0x4a ||
++                nextByte == 0x4b || nextByte == 0x50 || nextByte == 0x51 ||
++                nextByte == 0x52 || nextByte == 0x58 || nextByte == 0x5c ||
+                 nextByte == 0x5e || nextByte == 0x67 || nextByte == 0x6d ||
+-                nextByte == 0x74 || nextByte == 0x75 || nextByte == 0x8d ||
++                nextByte == 0x72 || nextByte == 0x74 || nextByte == 0x75 ||
++                nextByte == 0x7c || nextByte == 0x8d ||
++                nextByte == 0x98 || nextByte == 0x9a || nextByte == 0x9c ||
++                nextByte == 0x9e || nextByte == 0xa8 || nextByte == 0xaa ||
++                nextByte == 0xac || nextByte == 0xae || nextByte == 0xb8 ||
++                nextByte == 0xba || nextByte == 0xbc || nextByte == 0xbe ||
+                 nextByte == 0xd2 || nextByte == 0xd3)
+             return processOpcode(true, 0);
+         break;
+       case 3:
+-        if (nextByte == 0x07 || nextByte == 0x2f || nextByte == 0x38 || nextByte == 0x39 ||
+-                nextByte == 0x52 ||
+-                nextByte == 0x3d ||
++        if (nextByte == 0x07 || nextByte == 0x1b || nextByte == 0x25 ||
++                nextByte == 0x2f || nextByte == 0x38 || nextByte == 0x39 ||
++                nextByte == 0x3b || nextByte == 0x3d || nextByte == 0x52 ||
+                 nextByte == 0x77 || nextByte == 0x8d || nextByte == 0x8f)
+             return processOpcode(true, 1);
+         break;
+@@ -822,10 +842,16 @@ Decoder::decode(ExtMachInst mach_inst, Addr addr)
+             ((mach_inst.opcode.type == ThreeByte0F38Opcode &&
+               (opcode == 0x50 || opcode == 0x51 ||
+                opcode == 0xd2 || opcode == 0xd3)) ||
++             (mach_inst.opcode.type == ThreeByte0F3AOpcode &&
++              opcode == 0x19) ||
+              (mach_inst.opcode.type == TwoByteOpcode &&
+-              (opcode == 0x10 || opcode == 0x11 || opcode == 0x28 ||
+-               opcode == 0x29 || opcode == 0x57 || opcode == 0x6f ||
+-               opcode == 0x77 || opcode == 0x7f || opcode == 0xef ||
++              (opcode == 0x10 || opcode == 0x11 || opcode == 0x15 ||
++               opcode == 0x28 || opcode == 0x29 || opcode == 0x2a ||
++               opcode == 0x51 || opcode == 0x57 || opcode == 0x58 ||
++               opcode == 0x59 || opcode == 0x5c || opcode == 0x5d ||
++               opcode == 0x5e || opcode == 0x5f || opcode == 0x6e ||
++               opcode == 0x6f || opcode == 0x77 || opcode == 0x7e ||
++               opcode == 0x7f || opcode == 0xc6 || opcode == 0xef ||
+                (opcode >= 0x90 && opcode <= 0x93))));
+         if ((mach_inst.hasEvex() && !mach_inst.invalidEvex()) ||
+                 tileVex || vectorVex) {
+diff --git a/src/arch/x86/insts/ace_o3_compute.cc b/src/arch/x86/insts/ace_o3_compute.cc
+index 2d451778bf..b478408328 100644
+--- a/src/arch/x86/insts/ace_o3_compute.cc
++++ b/src/arch/x86/insts/ace_o3_compute.cc
+@@ -3,6 +3,7 @@
+ #include "arch/x86/insts/ace_o3_compute.hh"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <cstring>
+ #include <array>
+ #include <cstdint>
+@@ -171,21 +172,41 @@ class AceColInst final : public AceO3Inst
+     }
+ };
+ 
+-enum class Fp32AluOp { Add, Mul, Sub, Min, Max };
++enum class Fp32AluOp { Add, Mul, Sub, Min, Max, Div, Sqrt, Mov };
++
++static OpClass fp32VecOpClass(Fp32AluOp op) {
++    switch (op) {
++      case Fp32AluOp::Mul:  return SimdFloatMultOp;
++      case Fp32AluOp::Div:  return SimdFloatDivOp;
++      case Fp32AluOp::Sqrt: return SimdFloatSqrtOp;
++      default:              return SimdFloatAddOp;
++    }
++}
++
++static OpClass fp32ScalarOpClass(Fp32AluOp op) {
++    switch (op) {
++      case Fp32AluOp::Mul:  return FloatMultOp;
++      case Fp32AluOp::Div:  return FloatDivOp;
++      case Fp32AluOp::Sqrt: return FloatSqrtOp;
++      default:              return FloatAddOp;
++    }
++}
+ 
+ class AceVectorFp32Alu final : public AceO3Inst
+ {
+   private:
+     const Fp32AluOp opKind;
++    const bool unary;
+     const ZmmOperand src1;
+     const ZmmOperand src2;
+     const ZmmOperand dest;
+ 
+   public:
+     AceVectorFp32Alu(const char *name, const ExtMachInst &emi, Fp32AluOp op)
+-        : AceO3Inst(name, emi, SimdFloatAddOp),
++        : AceO3Inst(name, emi, fp32VecOpClass(op)),
+           opKind(op),
+-          src1(addZmmSrc(vIndex(emi))),
++          unary(op == Fp32AluOp::Sqrt),
++          src1(unary ? ZmmOperand{} : addZmmSrc(vIndex(emi))),
+           src2(addZmmSrc(rmIndex(emi))),
+           dest(addZmmDest(regIndex(emi)))
+     {
+@@ -196,19 +217,22 @@ class AceVectorFp32Alu final : public AceO3Inst
+     {
+         if (auto fault = checkState(xc, ace::XStateAvx512Mask))
+             return fault;
+-        const auto a = readZmm(xc, src1);
++        const auto a = unary ? Vector{} : readZmm(xc, src1);
+         const auto b = readZmm(xc, src2);
+         Vector out{};
+         for (unsigned i = 0; i < 16; ++i) {
+             float fa = 0.0f, fb = 0.0f, fr = 0.0f;
+-            std::memcpy(&fa, a.data() + 4 * i, 4);
++            if (!unary) std::memcpy(&fa, a.data() + 4 * i, 4);
+             std::memcpy(&fb, b.data() + 4 * i, 4);
+             switch (opKind) {
+-              case Fp32AluOp::Add: fr = fa + fb; break;
+-              case Fp32AluOp::Mul: fr = fa * fb; break;
+-              case Fp32AluOp::Sub: fr = fa - fb; break;
+-              case Fp32AluOp::Min: fr = (fa < fb) ? fa : fb; break;
+-              case Fp32AluOp::Max: fr = (fa > fb) ? fa : fb; break;
++              case Fp32AluOp::Add:  fr = fa + fb; break;
++              case Fp32AluOp::Mul:  fr = fa * fb; break;
++              case Fp32AluOp::Sub:  fr = fa - fb; break;
++              case Fp32AluOp::Min:  fr = (fa < fb) ? fa : fb; break;
++              case Fp32AluOp::Max:  fr = (fa > fb) ? fa : fb; break;
++              case Fp32AluOp::Div:  fr = fa / fb; break;
++              case Fp32AluOp::Sqrt: fr = std::sqrt(fb); break;
++              case Fp32AluOp::Mov:  fr = fb; break;
+             }
+             std::memcpy(out.data() + 4 * i, &fr, 4);
+         }
+@@ -217,6 +241,477 @@ class AceVectorFp32Alu final : public AceO3Inst
+     }
+ };
+ 
++class AceScalarFp32Alu final : public AceO3Inst
++{
++  private:
++    const Fp32AluOp opKind;
++    const ZmmOperand src1;
++    const ZmmOperand src2;
++    const ZmmOperand dest;
++
++  public:
++    AceScalarFp32Alu(const char *name, const ExtMachInst &emi, Fp32AluOp op)
++        : AceO3Inst(name, emi, fp32ScalarOpClass(op)),
++          opKind(op),
++          src1(addZmmSrc(vIndex(emi))),
++          src2(addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        const uint64_t mask = machInst.hasEvex() ? ace::XStateAvx512Mask : AvxMask;
++        if (auto fault = checkState(xc, mask))
++            return fault;
++        const auto a = readZmm(xc, src1);
++        const auto b = readZmm(xc, src2);
++        Vector out{};
++        std::copy_n(a.data(), 16, out.data());
++        float fa = 0.0f, fb = 0.0f, fr = 0.0f;
++        std::memcpy(&fa, a.data(), 4);
++        std::memcpy(&fb, b.data(), 4);
++        switch (opKind) {
++          case Fp32AluOp::Add:  fr = fa + fb; break;
++          case Fp32AluOp::Mul:  fr = fa * fb; break;
++          case Fp32AluOp::Sub:  fr = fa - fb; break;
++          case Fp32AluOp::Min:  fr = (fa < fb) ? fa : fb; break;
++          case Fp32AluOp::Max:  fr = (fa > fb) ? fa : fb; break;
++          case Fp32AluOp::Div:  fr = fa / fb; break;
++          case Fp32AluOp::Sqrt: fr = std::sqrt(fb); break;
++          case Fp32AluOp::Mov:  fr = fb; break;
++        }
++        std::memcpy(out.data(), &fr, 4);
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class AceVectorFp32Fma final : public AceO3Inst
++{
++  private:
++    const unsigned order;   // 0=132, 1=213, 2=231
++    const bool negProd;
++    const bool negAdd;
++    const ZmmOperand opReg;
++    const ZmmOperand opV;
++    const ZmmOperand opRm;
++    const ZmmOperand dest;
++
++  public:
++    AceVectorFp32Fma(const char *name, const ExtMachInst &emi,
++                     unsigned ord, bool np, bool na)
++        : AceO3Inst(name, emi, SimdFloatMultAccOp),
++          order(ord), negProd(np), negAdd(na),
++          opReg(addZmmSrc(regIndex(emi))),
++          opV(addZmmSrc(vIndex(emi))),
++          opRm(addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++        const auto vr = readZmm(xc, opReg);
++        const auto vv = readZmm(xc, opV);
++        const auto vm = readZmm(xc, opRm);
++        Vector out{};
++        for (unsigned i = 0; i < 16; ++i) {
++            float fr = 0.0f, fv = 0.0f, fm = 0.0f;
++            std::memcpy(&fr, vr.data() + 4 * i, 4);
++            std::memcpy(&fv, vv.data() + 4 * i, 4);
++            std::memcpy(&fm, vm.data() + 4 * i, 4);
++            float a = 0.0f, b = 0.0f, c = 0.0f;
++            if (order == 0)      { a = fr; b = fm; c = fv; } // 132
++            else if (order == 1) { a = fv; b = fr; c = fm; } // 213
++            else                 { a = fv; b = fm; c = fr; } // 231
++            float res = std::fmaf(negProd ? -a : a, b, negAdd ? -c : c);
++            std::memcpy(out.data() + 4 * i, &res, 4);
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++enum class Int32AluOp { Add, Sub, And, Or, Xor };
++
++class AceVectorInt32Alu final : public AceO3Inst
++{
++  private:
++    const Int32AluOp opKind;
++    const bool zeroXor;
++    const ZmmOperand src1;
++    const ZmmOperand src2;
++    const ZmmOperand dest;
++
++  public:
++    AceVectorInt32Alu(const char *name, const ExtMachInst &emi, Int32AluOp op)
++        : AceO3Inst(name, emi, (op == Int32AluOp::Add || op == Int32AluOp::Sub) ?
++                    SimdAddOp : SimdAluOp),
++          opKind(op),
++          zeroXor(op == Int32AluOp::Xor && vIndex(emi) == rmIndex(emi)),
++          src1(zeroXor ? ZmmOperand{} : addZmmSrc(vIndex(emi))),
++          src2(zeroXor ? ZmmOperand{} : addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++        Vector out{};
++        if (!zeroXor) {
++            const auto a = readZmm(xc, src1);
++            const auto b = readZmm(xc, src2);
++            for (unsigned i = 0; i < 16; ++i) {
++                uint32_t ua = 0, ub = 0, ur = 0;
++                std::memcpy(&ua, a.data() + 4 * i, 4);
++                std::memcpy(&ub, b.data() + 4 * i, 4);
++                switch (opKind) {
++                  case Int32AluOp::Add: ur = ua + ub; break;
++                  case Int32AluOp::Sub: ur = ua - ub; break;
++                  case Int32AluOp::And: ur = ua & ub; break;
++                  case Int32AluOp::Or:  ur = ua | ub; break;
++                  case Int32AluOp::Xor: ur = ua ^ ub; break;
++                }
++                std::memcpy(out.data() + 4 * i, &ur, 4);
++            }
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class AceVectorInt32ShiftImm final : public AceO3Inst
++{
++  private:
++    const unsigned kind; // 2=SRL, 4=SRA, 6=SLL
++    const ZmmOperand src;
++    const ZmmOperand dest;
++
++  public:
++    AceVectorInt32ShiftImm(const char *name, const ExtMachInst &emi, unsigned k)
++        : AceO3Inst(name, emi, SimdShiftOp),
++          kind(k),
++          src(addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(vIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++        const auto a = readZmm(xc, src);
++        const unsigned cnt = machInst.immediate & 0xff;
++        Vector out{};
++        for (unsigned i = 0; i < 16; ++i) {
++            uint32_t u = 0, r = 0;
++            std::memcpy(&u, a.data() + 4 * i, 4);
++            if (kind == 6) {
++                r = (cnt < 32) ? (u << cnt) : 0u;
++            } else if (kind == 2) {
++                r = (cnt < 32) ? (u >> cnt) : 0u;
++            } else {
++                r = uint32_t(int32_t(u) >> (cnt < 32 ? cnt : 31));
++            }
++            std::memcpy(out.data() + 4 * i, &r, 4);
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class AceVectorTernlogD final : public AceO3Inst
++{
++  private:
++    const bool constImm;
++    const ZmmOperand opA;
++    const ZmmOperand opB;
++    const ZmmOperand opC;
++    const ZmmOperand dest;
++
++  public:
++    AceVectorTernlogD(const ExtMachInst &emi)
++        : AceO3Inst("vpternlogd", emi, SimdAluOp),
++          constImm((emi.immediate & 0xff) == 0x00 || (emi.immediate & 0xff) == 0xff),
++          opA(constImm ? ZmmOperand{} : addZmmSrc(regIndex(emi))),
++          opB(constImm ? ZmmOperand{} : addZmmSrc(vIndex(emi))),
++          opC(constImm ? ZmmOperand{} : addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++        const unsigned imm = machInst.immediate & 0xff;
++        Vector out{};
++        if (imm == 0xff) {
++            out.fill(0xff);
++        } else if (imm != 0x00) {
++            const auto a = readZmm(xc, opA);
++            const auto b = readZmm(xc, opB);
++            const auto c = readZmm(xc, opC);
++            for (unsigned i = 0; i < 64; ++i) {
++                uint8_t r = 0;
++                for (unsigned idx = 0; idx < 8; ++idx) {
++                    if ((imm >> idx) & 1) {
++                        uint8_t ma = (idx & 4) ? a[i] : uint8_t(~a[i]);
++                        uint8_t mb = (idx & 2) ? b[i] : uint8_t(~b[i]);
++                        uint8_t mc = (idx & 1) ? c[i] : uint8_t(~c[i]);
++                        r |= (ma & mb & mc);
++                    }
++                }
++                out[i] = r;
++            }
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class AceBroadcast32Reg final : public AceO3Inst
++{
++  private:
++    const bool fromGpr;
++    const unsigned gprSrc;
++    const ZmmOperand vecSrc;
++    const ZmmOperand dest;
++
++  public:
++    AceBroadcast32Reg(const char *name, const ExtMachInst &emi, bool gpr)
++        : AceO3Inst(name, emi, SimdMiscOp),
++          fromGpr(gpr),
++          gprSrc(gpr ? addSrc(intRegClass[emi.modRM.rm + 8 * emi.rex.b]) : 0),
++          vecSrc(gpr ? ZmmOperand{} : addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++        uint32_t val = 0;
++        if (fromGpr) {
++            val = uint32_t(xc->getRegOperand(this, gprSrc));
++        } else {
++            const auto v = readZmm(xc, vecSrc);
++            std::memcpy(&val, v.data(), 4);
++        }
++        Vector out{};
++        for (unsigned i = 0; i < 16; ++i)
++            std::memcpy(out.data() + 4 * i, &val, 4);
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class AceCvtNePs2Bf16 final : public AceO3Inst
++{
++  private:
++    const ZmmOperand src;
++    const ZmmOperand dest;
++
++  public:
++    AceCvtNePs2Bf16(const ExtMachInst &emi)
++        : AceO3Inst("vcvtneps2bf16", emi, SimdFloatCvtOp),
++          src(addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask))
++            return fault;
++        const auto v = readZmm(xc, src);
++        Vector out{};
++        for (unsigned i = 0; i < 16; ++i) {
++            uint32_t bits = 0;
++            std::memcpy(&bits, v.data() + 4 * i, 4);
++            const uint16_t bf =
++                ((bits >> 23) & 0xff) == 0 ? uint16_t((bits >> 16) & 0x8000) :
++                ((bits >> 23) & 0xff) == 0xff ? uint16_t((bits >> 16) | ((bits & 0x7fffff) ? 0x40 : 0)) :
++                uint16_t(((bits >> 16) + (((bits & 0xffff) > 0x8000) ||
++                          (((bits & 0xffff) == 0x8000) && ((bits >> 16) & 1)))));
++            std::memcpy(out.data() + 2 * i, &bf, 2);
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class AceExtractLane final : public AceO3Inst
++{
++  private:
++    const unsigned laneBytes;
++    const ZmmOperand src;
++    const ZmmOperand dest;
++
++  public:
++    AceExtractLane(const char *name, const ExtMachInst &emi, unsigned lb)
++        : AceO3Inst(name, emi, SimdMiscOp),
++          laneBytes(lb),
++          src(addZmmSrc(regIndex(emi))),
++          dest(addZmmDest(rmIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        const uint64_t mask = machInst.hasEvex() ? ace::XStateAvx512Mask : AvxMask;
++        if (auto fault = checkState(xc, mask))
++            return fault;
++        const auto v = readZmm(xc, src);
++        Vector out{};
++        const unsigned idx = machInst.immediate & 1;
++        std::copy_n(v.data() + idx * laneBytes, laneBytes, out.data());
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class AceShuffleUnpckPs final : public AceO3Inst
++{
++  private:
++    const bool isUnpckH;
++    const unsigned length;
++    const ZmmOperand src1;
++    const ZmmOperand src2;
++    const ZmmOperand dest;
++
++  public:
++    AceShuffleUnpckPs(const char *name, const ExtMachInst &emi, bool unpckh)
++        : AceO3Inst(name, emi, SimdMiscOp),
++          isUnpckH(unpckh),
++          length(vectorLength(emi)),
++          src1(addZmmSrc(vIndex(emi))),
++          src2(addZmmSrc(rmIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        const uint64_t mask = machInst.hasEvex() ? ace::XStateAvx512Mask : AvxMask;
++        if (auto fault = checkState(xc, mask))
++            return fault;
++        const auto a = readZmm(xc, src1);
++        const auto b = readZmm(xc, src2);
++        Vector out{};
++        const unsigned lanes = length / 16;
++        const unsigned imm = machInst.immediate & 0xff;
++        for (unsigned l = 0; l < lanes; ++l) {
++            const uint8_t *al = a.data() + 16 * l;
++            const uint8_t *bl = b.data() + 16 * l;
++            uint8_t *ol = out.data() + 16 * l;
++            if (isUnpckH) {
++                std::memcpy(ol + 0,  al + 8,  4);
++                std::memcpy(ol + 4,  bl + 8,  4);
++                std::memcpy(ol + 8,  al + 12, 4);
++                std::memcpy(ol + 12, bl + 12, 4);
++            } else {
++                std::memcpy(ol + 0,  al + 4 * ((imm >> 0) & 3), 4);
++                std::memcpy(ol + 4,  al + 4 * ((imm >> 2) & 3), 4);
++                std::memcpy(ol + 8,  bl + 4 * ((imm >> 4) & 3), 4);
++                std::memcpy(ol + 12, bl + 4 * ((imm >> 6) & 3), 4);
++            }
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class AceCvtSi2Ss final : public AceO3Inst
++{
++  private:
++    const bool wide64;
++    const ZmmOperand src1;
++    const unsigned gprSrc;
++    const ZmmOperand dest;
++
++  public:
++    AceCvtSi2Ss(const ExtMachInst &emi)
++        : AceO3Inst("vcvtsi2ss", emi, FloatCvtOp),
++          wide64(emi.rex.w),
++          src1(addZmmSrc(vIndex(emi))),
++          gprSrc(addSrc(intRegClass[emi.modRM.rm + 8 * emi.rex.b])),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        const uint64_t mask = machInst.hasEvex() ? ace::XStateAvx512Mask : AvxMask;
++        if (auto fault = checkState(xc, mask))
++            return fault;
++        const auto a = readZmm(xc, src1);
++        const RegVal raw = xc->getRegOperand(this, gprSrc);
++        const float fr = wide64 ? float(int64_t(raw)) : float(int32_t(uint32_t(raw)));
++        Vector out{};
++        std::copy_n(a.data(), 16, out.data());
++        std::memcpy(out.data(), &fr, 4);
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class AceMovGprXmm final : public AceO3Inst
++{
++  private:
++    const bool toGpr;
++    const bool wide64;
++    const unsigned gprSlot;
++    const ZmmOperand vecSlot;
++
++  public:
++    AceMovGprXmm(const ExtMachInst &emi, bool to_gpr)
++        : AceO3Inst(emi.rex.w ? "vmovq" : "vmovd", emi, SimdMiscOp),
++          toGpr(to_gpr),
++          wide64(emi.rex.w),
++          gprSlot(to_gpr ? addDest(intRegClass[emi.modRM.rm + 8 * emi.rex.b]) :
++                           addSrc(intRegClass[emi.modRM.rm + 8 * emi.rex.b])),
++          vecSlot(to_gpr ? addZmmSrc(regIndex(emi)) : addZmmDest(regIndex(emi)))
++    {
++        flags[IsVector] = true;
++    }
++
++    Fault execute(ExecContext *xc, trace::InstRecord *) const override
++    {
++        const uint64_t mask = machInst.hasEvex() ? ace::XStateAvx512Mask : AvxMask;
++        if (auto fault = checkState(xc, mask))
++            return fault;
++        if (toGpr) {
++            const auto v = readZmm(xc, vecSlot);
++            RegVal val = 0;
++            std::memcpy(&val, v.data(), wide64 ? 8 : 4);
++            xc->setRegOperand(this, gprSlot, val);
++        } else {
++            const RegVal val = xc->getRegOperand(this, gprSlot);
++            Vector out{};
++            std::memcpy(out.data(), &val, wide64 ? 8 : 4);
++            writeZmm(xc, vecSlot, out);
++        }
++        return NoFault;
++    }
++};
++
+ 
+ uint32_t
+ roundShiftBf16(uint32_t value, unsigned shift)
+@@ -514,11 +1009,37 @@ decodeVexCompute(const ExtMachInst &emi)
+         return nullptr;
+     const unsigned op = emi.opcode.op;
+     const unsigned pp = prefix(emi);
++    if (emi.opcode.type == ThreeByte0F3AOpcode) {
++        if (op == 0x19 && pp == 1 && emi.vex.l && vIndex(emi) == 0 && emi.modRM.mod == 3)
++            return new AceExtractLane("vextractf128", emi, 16);
++        return nullptr;
++    }
+     if (emi.opcode.type == TwoByteOpcode) {
+-        if (op == 0x57 && pp <= 1 && emi.modRM.mod == 3)
+-            return new AceVectorXor(emi);
+         if (op == 0x77 && pp == 0 && !emi.vex.l && vIndex(emi) == 0)
+             return new AceZeroUpper(emi);
++        if (emi.modRM.mod != 3)
++            return nullptr;
++        if ((op == 0x57 && pp <= 1) || (op == 0xef && pp == 1))
++            return new AceVectorXor(emi);
++        if (pp == 0 && op == 0xc6)
++            return new AceShuffleUnpckPs("vshufps", emi, false);
++        if (pp == 0 && op == 0x15)
++            return new AceShuffleUnpckPs("vunpckhps", emi, true);
++        if (pp == 1 && vIndex(emi) == 0 && op == 0x6e)
++            return new AceMovGprXmm(emi, false);
++        if (pp == 1 && vIndex(emi) == 0 && op == 0x7e)
++            return new AceMovGprXmm(emi, true);
++        if (pp == 2) {
++            if (op == 0x10) return new AceScalarFp32Alu("vmovss", emi, Fp32AluOp::Mov);
++            if (op == 0x2a) return new AceCvtSi2Ss(emi);
++            if (op == 0x51) return new AceScalarFp32Alu("vsqrtss", emi, Fp32AluOp::Sqrt);
++            if (op == 0x58) return new AceScalarFp32Alu("vaddss", emi, Fp32AluOp::Add);
++            if (op == 0x59) return new AceScalarFp32Alu("vmulss", emi, Fp32AluOp::Mul);
++            if (op == 0x5c) return new AceScalarFp32Alu("vsubss", emi, Fp32AluOp::Sub);
++            if (op == 0x5d) return new AceScalarFp32Alu("vminss", emi, Fp32AluOp::Min);
++            if (op == 0x5e) return new AceScalarFp32Alu("vdivss", emi, Fp32AluOp::Div);
++            if (op == 0x5f) return new AceScalarFp32Alu("vmaxss", emi, Fp32AluOp::Max);
++        }
+         return nullptr;
+     }
+     if (emi.opcode.type != ThreeByte0F38Opcode || op != 0x49 || emi.vex.l ||
+@@ -575,9 +1096,33 @@ decodeAceO3Compute(const ExtMachInst &emi)
+     using namespace ace_o3;
+     if (!emi.hasEvex())
+         return decodeVexCompute(emi);
+-    // The tile forms and supported insertion form are unmasked EVEX.512.
+-    if (!(evexP1(emi) & 4) || (evexP2(emi) & 0xf7) != 0x40 ||
+-        emi.modRM.mod != 3) {
++    if (!(evexP1(emi) & 4) || emi.modRM.mod != 3)
++        return nullptr;
++
++    // EVEX scalar FP32 (*ss) and GPR<->XMM forms (unmasked, LL ignored / 00)
++    if ((evexP2(emi) & 0x87) == 0 && emi.evexMap() == 1) {
++        const unsigned pp0 = prefix(emi);
++        const unsigned op0 = emi.opcode.op;
++        if (pp0 == 2 && !emi.rex.w && (evexP2(emi) & 0x10) == 0) {
++            if (op0 == 0x10) return new AceScalarFp32Alu("vmovss", emi, Fp32AluOp::Mov);
++            if (op0 == 0x51) return new AceScalarFp32Alu("vsqrtss", emi, Fp32AluOp::Sqrt);
++            if (op0 == 0x58) return new AceScalarFp32Alu("vaddss", emi, Fp32AluOp::Add);
++            if (op0 == 0x59) return new AceScalarFp32Alu("vmulss", emi, Fp32AluOp::Mul);
++            if (op0 == 0x5c) return new AceScalarFp32Alu("vsubss", emi, Fp32AluOp::Sub);
++            if (op0 == 0x5d) return new AceScalarFp32Alu("vminss", emi, Fp32AluOp::Min);
++            if (op0 == 0x5e) return new AceScalarFp32Alu("vdivss", emi, Fp32AluOp::Div);
++            if (op0 == 0x5f) return new AceScalarFp32Alu("vmaxss", emi, Fp32AluOp::Max);
++        }
++        if (pp0 == 2 && op0 == 0x2a && (evexP2(emi) & 0x10) == 0)
++            return new AceCvtSi2Ss(emi);
++        if (pp0 == 1 && vIndex(emi) == 0 && op0 == 0x6e)
++            return new AceMovGprXmm(emi, false);
++        if (pp0 == 1 && vIndex(emi) == 0 && op0 == 0x7e)
++            return new AceMovGprXmm(emi, true);
++    }
++
++    // Remaining tile and EVEX.512 vector forms require unmasked LL=10, b=0.
++    if ((evexP2(emi) & 0xf7) != 0x40) {
+         return nullptr;
+     }
+     if (emi.evexMap() == 3 && emi.opcode.op == 0x38 && prefix(emi) == 1 &&
+@@ -598,11 +1143,51 @@ decodeAceO3Compute(const ExtMachInst &emi)
+         return new AceVectorOr(emi);
+     }
+     if (map == 1 && pp == 0 && !emi.rex.w) {
++        if (op == 0x15) return new AceShuffleUnpckPs("vunpckhps", emi, true);
++        if (op == 0x51 && vIndex(emi) == 0) return new AceVectorFp32Alu("vsqrtps", emi, Fp32AluOp::Sqrt);
++        if (op == 0x57) return new AceVectorInt32Alu("vxorps", emi, Int32AluOp::Xor);
+         if (op == 0x58) return new AceVectorFp32Alu("vaddps", emi, Fp32AluOp::Add);
+         if (op == 0x59) return new AceVectorFp32Alu("vmulps", emi, Fp32AluOp::Mul);
+         if (op == 0x5c) return new AceVectorFp32Alu("vsubps", emi, Fp32AluOp::Sub);
+         if (op == 0x5d) return new AceVectorFp32Alu("vminps", emi, Fp32AluOp::Min);
++        if (op == 0x5e) return new AceVectorFp32Alu("vdivps", emi, Fp32AluOp::Div);
+         if (op == 0x5f) return new AceVectorFp32Alu("vmaxps", emi, Fp32AluOp::Max);
++        if (op == 0xc6) return new AceShuffleUnpckPs("vshufps", emi, false);
++    }
++    if (map == 1 && pp == 1 && !emi.rex.w) {
++        if (op == 0xfe) return new AceVectorInt32Alu("vpaddd", emi, Int32AluOp::Add);
++        if (op == 0xfa) return new AceVectorInt32Alu("vpsubd", emi, Int32AluOp::Sub);
++        if (op == 0xdb) return new AceVectorInt32Alu("vpandd", emi, Int32AluOp::And);
++        if (op == 0xef) return new AceVectorInt32Alu("vpxord", emi, Int32AluOp::Xor);
++        if (op == 0x72) {
++            const unsigned ext = emi.modRM.reg;
++            if (ext == 6) return new AceVectorInt32ShiftImm("vpslld", emi, 6);
++            if (ext == 2) return new AceVectorInt32ShiftImm("vpsrld", emi, 2);
++            if (ext == 4) return new AceVectorInt32ShiftImm("vpsrad", emi, 4);
++        }
++    }
++    if (map == 2 && pp == 1 && !emi.rex.w) {
++        if ((op == 0x18 || op == 0x58) && vIndex(emi) == 0)
++            return new AceBroadcast32Reg(op == 0x18 ? "vbroadcastss" : "vpbroadcastd", emi, false);
++        if (op == 0x7c && vIndex(emi) == 0)
++            return new AceBroadcast32Reg("vpbroadcastd", emi, true);
++        if ((op & 0xc1) == 0x80 && (op & 0x30) != 0 && (op & 0x08) != 0) {
++            const unsigned ord = ((op >> 4) & 3) - 1; // 0=132, 1=213, 2=231
++            const bool np = (op & 0x04) != 0;
++            const bool na = (op & 0x02) != 0;
++            return new AceVectorFp32Fma("vfma_ps", emi, ord, np, na);
++        }
++    }
++    if (map == 2 && pp == 2 && !emi.rex.w && op == 0x72 && vIndex(emi) == 0) {
++        return new AceCvtNePs2Bf16(emi);
++    }
++    if (map == 3 && pp == 1) {
++        if (!emi.rex.w && op == 0x25)
++            return new AceVectorTernlogD(emi);
++        if (emi.rex.w && op == 0x3b && vIndex(emi) == 0)
++            return new AceExtractLane("vextracti64x4", emi, 32);
++        if (!emi.rex.w && op == 0x1b && vIndex(emi) == 0)
++            return new AceExtractLane("vextractf32x8", emi, 32);
+     }
+     if (map == 3 && pp == 1 && !emi.rex.w && op == 0x52) {
+         const bool isMax = (emi.immediate & 0x1) != 0;
+diff --git a/src/arch/x86/insts/ace_o3_memory.cc b/src/arch/x86/insts/ace_o3_memory.cc
+index 22751b47e8..0ea2f36c6f 100644
+--- a/src/arch/x86/insts/ace_o3_memory.cc
++++ b/src/arch/x86/insts/ace_o3_memory.cc
+@@ -2,6 +2,7 @@
+ 
+ #include "arch/x86/insts/ace_o3.hh"
+ 
++#include <cmath>
+ #include <cstring>
+ #include <vector>
+ 
+@@ -209,69 +210,89 @@ class O3AceMemory final : public AceO3Inst
+     }
+ };
+ 
+-enum class MemFp32AluOp { Add, Mul, Sub, Min, Max };
++enum class MemFp32AluOp { Add, Mul, Sub, Min, Max, Div, Sqrt };
+ 
+-class O3VectorFp32LoadAlu final : public AceO3Inst
++class O3AddrMixin
+ {
+-    const MemFp32AluOp opKind;
+-    const bool broadcast;
+-    const unsigned bytes;
++  protected:
+     const bool ripRelative;
+     Addr displacement;
+     unsigned segment = segment_idx::Ds;
+     int base = -1;
+     int index = -1;
+-    const ZmmOperand src1;
+-    const ZmmOperand dest;
+ 
+-    void addBase(unsigned reg)
++    O3AddrMixin(const ExtMachInst &emi, unsigned dispScale)
++        : ripRelative(emi.modRM.mod == 0 && emi.modRM.rm == 5),
++          displacement(emi.displacement)
+     {
+-        base = addSrc(intRegClass[reg]);
+-        if ((reg & 7) == 4 || (reg & 7) == 5)
+-            segment = segment_idx::Ss;
++        if (emi.hasEvex() && emi.modRM.mod == 1)
++            displacement *= dispScale;
++        if (emi.legacy.seg == FSOverride)
++            segment = segment_idx::Fs;
++        else if (emi.legacy.seg == GSOverride)
++            segment = segment_idx::Gs;
+     }
+ 
+-    Addr address(ExecContext *xc) const
++    template <typename AddSrcFn>
++    void initAddrRegs(const ExtMachInst &emi, AddSrcFn addSrcFn)
++    {
++        const unsigned rm = emi.modRM.rm;
++        if (rm == 4) {
++            if (emi.modRM.mod != 0 || emi.sib.base != 5) {
++                unsigned reg = emi.sib.base + 8 * emi.rex.b;
++                base = addSrcFn(intRegClass[reg]);
++                if ((reg & 7) == 4 || (reg & 7) == 5)
++                    segment = segment_idx::Ss;
++            }
++            if (emi.sib.index != 4 || emi.rex.x)
++                index = addSrcFn(intRegClass[emi.sib.index + 8 * emi.rex.x]);
++        } else if (!ripRelative) {
++            unsigned reg = rm + 8 * emi.rex.b;
++            base = addSrcFn(intRegClass[reg]);
++            if ((reg & 7) == 4 || (reg & 7) == 5)
++                segment = segment_idx::Ss;
++        }
++    }
++
++    Addr computeAddr(const StaticInst *si, ExecContext *xc,
++                     const ExtMachInst &emi) const
+     {
+         Addr offset = displacement;
+         if (ripRelative)
+             offset += xc->pcState().as<PCState>().npc();
+         if (base >= 0)
+-            offset += xc->getRegOperand(this, base);
++            offset += xc->getRegOperand(si, base);
+         if (index >= 0)
+-            offset += xc->getRegOperand(this, index) << machInst.sib.scale;
+-        if (machInst.addrSize == 4)
++            offset += xc->getRegOperand(si, index) << emi.sib.scale;
++        if (emi.addrSize == 4)
+             offset = uint32_t(offset);
+         return offset + xc->readMiscReg(misc_reg::SegEffBaseBase + segment);
+     }
++};
++
++class O3VectorFp32LoadAlu final : public AceO3Inst, protected O3AddrMixin
++{
++    const MemFp32AluOp opKind;
++    const bool broadcast;
++    const bool unary;
++    const unsigned bytes;
++    const ZmmOperand src1;
++    const ZmmOperand dest;
+ 
+   public:
+     O3VectorFp32LoadAlu(const char *name, const ExtMachInst &emi, MemFp32AluOp op,
+                        bool bcast)
+-        : AceO3Inst(name, emi, MemReadOp), opKind(op), broadcast(bcast),
++        : AceO3Inst(name, emi, MemReadOp),
++          O3AddrMixin(emi, bcast ? 4 : 64),
++          opKind(op), broadcast(bcast),
++          unary(op == MemFp32AluOp::Sqrt),
+           bytes(bcast ? 4 : 64),
+-          ripRelative(emi.modRM.mod == 0 && emi.modRM.rm == 5),
+-          displacement(emi.displacement),
+-          src1(addZmmSrc(vIndex(emi))),
++          src1(unary ? ZmmOperand{} : addZmmSrc(vIndex(emi))),
+           dest(addZmmDest(regIndex(emi)))
+     {
+         flags[IsLoad] = true;
+         flags[IsVector] = true;
+-        if (emi.hasEvex() && emi.modRM.mod == 1)
+-            displacement *= bytes;
+-        const unsigned rm = emi.modRM.rm;
+-        if (rm == 4) {
+-            if (emi.modRM.mod != 0 || emi.sib.base != 5)
+-                addBase(emi.sib.base + 8 * emi.rex.b);
+-            if (emi.sib.index != 4 || emi.rex.x)
+-                index = addSrc(intRegClass[emi.sib.index + 8 * emi.rex.x]);
+-        } else if (!ripRelative) {
+-            addBase(rm + 8 * emi.rex.b);
+-        }
+-        if (emi.legacy.seg == FSOverride)
+-            segment = segment_idx::Fs;
+-        else if (emi.legacy.seg == GSOverride)
+-            segment = segment_idx::Gs;
++        initAddrRegs(emi, [this](RegId r) { return addSrc(r); });
+     }
+ 
+     Fault execute(ExecContext *, trace::InstRecord *) const override
+@@ -283,7 +304,7 @@ class O3VectorFp32LoadAlu final : public AceO3Inst
+     {
+         if (auto fault = checkState(xc, ace::XStateAvx512Mask, true))
+             return fault;
+-        const Addr ea = address(xc);
++        const Addr ea = computeAddr(this, xc, machInst);
+         const unsigned address_log = machInst.addrSize == 4 ? 2 : 3;
+         const Request::Flags req_flags =
+             segment | (address_log << AddrSizeFlagShift);
+@@ -295,19 +316,21 @@ class O3VectorFp32LoadAlu final : public AceO3Inst
+                       trace::InstRecord *) const override
+     {
+         assert(pkt && pkt->getSize() == bytes);
+-        const auto a = readZmm(xc, src1);
++        const auto a = unary ? Vector{} : readZmm(xc, src1);
+         const uint8_t *mptr = pkt->getConstPtr<uint8_t>();
+         Vector out{};
+         for (unsigned i = 0; i < 16; ++i) {
+             float fa = 0.0f, fb = 0.0f, fr = 0.0f;
+-            std::memcpy(&fa, a.data() + 4 * i, 4);
++            if (!unary) std::memcpy(&fa, a.data() + 4 * i, 4);
+             std::memcpy(&fb, mptr + (broadcast ? 0 : 4 * i), 4);
+             switch (opKind) {
+-              case MemFp32AluOp::Add: fr = fa + fb; break;
+-              case MemFp32AluOp::Mul: fr = fa * fb; break;
+-              case MemFp32AluOp::Sub: fr = fa - fb; break;
+-              case MemFp32AluOp::Min: fr = (fa < fb) ? fa : fb; break;
+-              case MemFp32AluOp::Max: fr = (fa > fb) ? fa : fb; break;
++              case MemFp32AluOp::Add:  fr = fa + fb; break;
++              case MemFp32AluOp::Mul:  fr = fa * fb; break;
++              case MemFp32AluOp::Sub:  fr = fa - fb; break;
++              case MemFp32AluOp::Min:  fr = (fa < fb) ? fa : fb; break;
++              case MemFp32AluOp::Max:  fr = (fa > fb) ? fa : fb; break;
++              case MemFp32AluOp::Div:  fr = fa / fb; break;
++              case MemFp32AluOp::Sqrt: fr = std::sqrt(fb); break;
+             }
+             std::memcpy(out.data() + 4 * i, &fr, 4);
+         }
+@@ -316,21 +339,339 @@ class O3VectorFp32LoadAlu final : public AceO3Inst
+     }
+ };
+ 
++class O3VectorFp32LoadFma final : public AceO3Inst, protected O3AddrMixin
++{
++    const unsigned order; // 0=132, 1=213, 2=231
++    const bool negProd;
++    const bool negAdd;
++    const bool broadcast;
++    const unsigned bytes;
++    const ZmmOperand opReg;
++    const ZmmOperand opV;
++    const ZmmOperand dest;
++
++  public:
++    O3VectorFp32LoadFma(const char *name, const ExtMachInst &emi,
++                       unsigned ord, bool np, bool na, bool bcast)
++        : AceO3Inst(name, emi, MemReadOp),
++          O3AddrMixin(emi, bcast ? 4 : 64),
++          order(ord), negProd(np), negAdd(na), broadcast(bcast),
++          bytes(bcast ? 4 : 64),
++          opReg(addZmmSrc(regIndex(emi))),
++          opV(addZmmSrc(vIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsLoad] = true;
++        flags[IsVector] = true;
++        initAddrRegs(emi, [this](RegId r) { return addSrc(r); });
++    }
++
++    Fault execute(ExecContext *, trace::InstRecord *) const override
++    {
++        return std::make_shared<InvalidOpcode>();
++    }
++
++    Fault initiateAcc(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask, true))
++            return fault;
++        const Addr ea = computeAddr(this, xc, machInst);
++        const unsigned address_log = machInst.addrSize == 4 ? 2 : 3;
++        const Request::Flags req_flags =
++            segment | (address_log << AddrSizeFlagShift);
++        const std::vector<bool> enabled(bytes, true);
++        return xc->initiateMemRead(ea, bytes, req_flags, enabled);
++    }
++
++    Fault completeAcc(PacketPtr pkt, ExecContext *xc,
++                      trace::InstRecord *) const override
++    {
++        assert(pkt && pkt->getSize() == bytes);
++        const auto vr = readZmm(xc, opReg);
++        const auto vv = readZmm(xc, opV);
++        const uint8_t *mptr = pkt->getConstPtr<uint8_t>();
++        Vector out{};
++        for (unsigned i = 0; i < 16; ++i) {
++            float fr = 0.0f, fv = 0.0f, fm = 0.0f;
++            std::memcpy(&fr, vr.data() + 4 * i, 4);
++            std::memcpy(&fv, vv.data() + 4 * i, 4);
++            std::memcpy(&fm, mptr + (broadcast ? 0 : 4 * i), 4);
++            float a = 0.0f, b = 0.0f, c = 0.0f;
++            if (order == 0)      { a = fr; b = fm; c = fv; } // 132
++            else if (order == 1) { a = fv; b = fr; c = fm; } // 213
++            else                 { a = fv; b = fm; c = fr; } // 231
++            float res = std::fmaf(negProd ? -a : a, b, negAdd ? -c : c);
++            std::memcpy(out.data() + 4 * i, &res, 4);
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class O3VectorBroadcast32Load final : public AceO3Inst, protected O3AddrMixin
++{
++    const ZmmOperand dest;
++
++  public:
++    O3VectorBroadcast32Load(const char *name, const ExtMachInst &emi)
++        : AceO3Inst(name, emi, MemReadOp),
++          O3AddrMixin(emi, 4),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsLoad] = true;
++        flags[IsVector] = true;
++        initAddrRegs(emi, [this](RegId r) { return addSrc(r); });
++    }
++
++    Fault execute(ExecContext *, trace::InstRecord *) const override
++    {
++        return std::make_shared<InvalidOpcode>();
++    }
++
++    Fault initiateAcc(ExecContext *xc, trace::InstRecord *) const override
++    {
++        if (auto fault = checkState(xc, ace::XStateAvx512Mask, true))
++            return fault;
++        const Addr ea = computeAddr(this, xc, machInst);
++        const unsigned address_log = machInst.addrSize == 4 ? 2 : 3;
++        const Request::Flags req_flags =
++            segment | (address_log << AddrSizeFlagShift);
++        const std::vector<bool> enabled(4, true);
++        return xc->initiateMemRead(ea, 4, req_flags, enabled);
++    }
++
++    Fault completeAcc(PacketPtr pkt, ExecContext *xc,
++                      trace::InstRecord *) const override
++    {
++        assert(pkt && pkt->getSize() == 4);
++        const uint8_t *mptr = pkt->getConstPtr<uint8_t>();
++        Vector out{};
++        for (unsigned i = 0; i < 16; ++i)
++            std::memcpy(out.data() + 4 * i, mptr, 4);
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++enum class MemInt32Op { Add, Sub, And, Or, Xor };
++
++class O3VectorInt32LoadAlu final : public AceO3Inst, protected O3AddrMixin
++{
++    const MemInt32Op opKind;
++    const bool broadcast;
++    const unsigned bytes;
++    const unsigned elems;
++    const ZmmOperand src1;
++    const ZmmOperand dest;
++
++  public:
++    O3VectorInt32LoadAlu(const char *name, const ExtMachInst &emi,
++                         MemInt32Op op, bool bcast, unsigned totalBytes)
++        : AceO3Inst(name, emi, MemReadOp),
++          O3AddrMixin(emi, bcast ? 4 : totalBytes),
++          opKind(op), broadcast(bcast),
++          bytes(bcast ? 4 : totalBytes),
++          elems(totalBytes / 4),
++          src1(addZmmSrc(vIndex(emi))),
++          dest(addZmmDest(regIndex(emi)))
++    {
++        flags[IsLoad] = true;
++        flags[IsVector] = true;
++        initAddrRegs(emi, [this](RegId r) { return addSrc(r); });
++    }
++
++    Fault execute(ExecContext *, trace::InstRecord *) const override
++    {
++        return std::make_shared<InvalidOpcode>();
++    }
++
++    Fault initiateAcc(ExecContext *xc, trace::InstRecord *) const override
++    {
++        const uint64_t mask = machInst.hasEvex() ? ace::XStateAvx512Mask : 0x6;
++        if (auto fault = checkState(xc, mask, true))
++            return fault;
++        const Addr ea = computeAddr(this, xc, machInst);
++        const unsigned address_log = machInst.addrSize == 4 ? 2 : 3;
++        const Request::Flags req_flags =
++            segment | (address_log << AddrSizeFlagShift);
++        const std::vector<bool> enabled(bytes, true);
++        return xc->initiateMemRead(ea, bytes, req_flags, enabled);
++    }
++
++    Fault completeAcc(PacketPtr pkt, ExecContext *xc,
++                      trace::InstRecord *) const override
++    {
++        assert(pkt && pkt->getSize() == bytes);
++        const auto a = readZmm(xc, src1);
++        const uint8_t *mptr = pkt->getConstPtr<uint8_t>();
++        Vector out{};
++        for (unsigned i = 0; i < elems; ++i) {
++            uint32_t ua = 0, ub = 0, ur = 0;
++            std::memcpy(&ua, a.data() + 4 * i, 4);
++            std::memcpy(&ub, mptr + (broadcast ? 0 : 4 * i), 4);
++            switch (opKind) {
++              case MemInt32Op::Add: ur = ua + ub; break;
++              case MemInt32Op::Sub: ur = ua - ub; break;
++              case MemInt32Op::And: ur = ua & ub; break;
++              case MemInt32Op::Or:  ur = ua | ub; break;
++              case MemInt32Op::Xor: ur = ua ^ ub; break;
++            }
++            std::memcpy(out.data() + 4 * i, &ur, 4);
++        }
++        writeZmm(xc, dest, out);
++        return NoFault;
++    }
++};
++
++class O3ScalarFp32Mem final : public AceO3Inst, protected O3AddrMixin
++{
++    const bool isStore;
++    const bool isAlu;
++    const MemFp32AluOp opKind;
++    const ZmmOperand src1;
++    const ZmmOperand regOp;
++
++  public:
++    O3ScalarFp32Mem(const char *name, const ExtMachInst &emi,
++                    bool store, bool alu, MemFp32AluOp op)
++        : AceO3Inst(name, emi, store ? MemWriteOp : MemReadOp),
++          O3AddrMixin(emi, 4),
++          isStore(store), isAlu(alu), opKind(op),
++          src1(alu ? addZmmSrc(vIndex(emi)) : ZmmOperand{}),
++          regOp(store ? addZmmSrc(regIndex(emi)) : addZmmDest(regIndex(emi)))
++    {
++        flags[store ? IsStore : IsLoad] = true;
++        flags[IsVector] = true;
++        initAddrRegs(emi, [this](RegId r) { return addSrc(r); });
++    }
++
++    Fault execute(ExecContext *, trace::InstRecord *) const override
++    {
++        return std::make_shared<InvalidOpcode>();
++    }
++
++    Fault initiateAcc(ExecContext *xc, trace::InstRecord *) const override
++    {
++        const uint64_t mask = machInst.hasEvex() ? ace::XStateAvx512Mask : 0x6;
++        if (auto fault = checkState(xc, mask, true))
++            return fault;
++        const Addr ea = computeAddr(this, xc, machInst);
++        const unsigned address_log = machInst.addrSize == 4 ? 2 : 3;
++        const Request::Flags req_flags =
++            segment | (address_log << AddrSizeFlagShift);
++        const std::vector<bool> enabled(4, true);
++        if (isStore) {
++            const auto v = readZmm(xc, regOp);
++            uint8_t buf[4];
++            std::memcpy(buf, v.data(), 4);
++            return xc->writeMem(buf, 4, ea, req_flags, nullptr, enabled);
++        }
++        return xc->initiateMemRead(ea, 4, req_flags, enabled);
++    }
++
++    Fault completeAcc(PacketPtr pkt, ExecContext *xc,
++                      trace::InstRecord *) const override
++    {
++        if (isStore)
++            return NoFault;
++        assert(pkt && pkt->getSize() == 4);
++        const uint8_t *mptr = pkt->getConstPtr<uint8_t>();
++        Vector out{};
++        if (!isAlu) {
++            std::memcpy(out.data(), mptr, 4);
++        } else {
++            const auto a = readZmm(xc, src1);
++            std::copy_n(a.data(), 16, out.data());
++            float fa = 0.0f, fb = 0.0f, fr = 0.0f;
++            std::memcpy(&fa, a.data(), 4);
++            std::memcpy(&fb, mptr, 4);
++            switch (opKind) {
++              case MemFp32AluOp::Add:  fr = fa + fb; break;
++              case MemFp32AluOp::Mul:  fr = fa * fb; break;
++              case MemFp32AluOp::Sub:  fr = fa - fb; break;
++              case MemFp32AluOp::Min:  fr = (fa < fb) ? fa : fb; break;
++              case MemFp32AluOp::Max:  fr = (fa > fb) ? fa : fb; break;
++              case MemFp32AluOp::Div:  fr = fa / fb; break;
++              case MemFp32AluOp::Sqrt: fr = std::sqrt(fb); break;
++            }
++            std::memcpy(out.data(), &fr, 4);
++        }
++        writeZmm(xc, regOp, out);
++        return NoFault;
++    }
++};
++
++StaticInstPtr
++decodeScalarFp32Mem(const ExtMachInst &emi)
++{
++    if (emi.modRM.mod == 3 || prefix(emi) != 2 || emi.rex.w)
++        return nullptr;
++    if (emi.hasEvex() && ((evexP2(emi) & 0x97) != 0))
++        return nullptr;
++    const unsigned op = emi.opcode.op;
++    if (op == 0x10 && vIndex(emi) == 0)
++        return new O3ScalarFp32Mem("vmovss", emi, false, false, MemFp32AluOp::Add);
++    if (op == 0x11 && vIndex(emi) == 0)
++        return new O3ScalarFp32Mem("vmovss", emi, true, false, MemFp32AluOp::Add);
++    if (op == 0x51) return new O3ScalarFp32Mem("vsqrtss", emi, false, true, MemFp32AluOp::Sqrt);
++    if (op == 0x58) return new O3ScalarFp32Mem("vaddss", emi, false, true, MemFp32AluOp::Add);
++    if (op == 0x59) return new O3ScalarFp32Mem("vmulss", emi, false, true, MemFp32AluOp::Mul);
++    if (op == 0x5c) return new O3ScalarFp32Mem("vsubss", emi, false, true, MemFp32AluOp::Sub);
++    if (op == 0x5d) return new O3ScalarFp32Mem("vminss", emi, false, true, MemFp32AluOp::Min);
++    if (op == 0x5e) return new O3ScalarFp32Mem("vdivss", emi, false, true, MemFp32AluOp::Div);
++    if (op == 0x5f) return new O3ScalarFp32Mem("vmaxss", emi, false, true, MemFp32AluOp::Max);
++    return nullptr;
++}
++
+ StaticInstPtr
+ decodeEvexFp32LoadAlu(const ExtMachInst &emi)
+ {
+-    if (emi.modRM.mod == 3 || emi.rex.w || prefix(emi) != 0)
++    if (emi.modRM.mod == 3 || emi.rex.w)
+         return nullptr;
++    const unsigned pp = prefix(emi);
++    if (pp == 2)
++        return decodeScalarFp32Mem(emi);
+     // Unmasked EVEX.512 (LL=10, z=0, aaa=0), b bit (0x10) allows {1to16} broadcast
+     if ((evexP2(emi) & 0x87) != 0 || ((evexP2(emi) >> 5) & 3) != 2)
+         return nullptr;
+     const bool bcast = (evexP2(emi) & 0x10) != 0;
+     const unsigned op = emi.opcode.op;
+-    if (op == 0x58) return new O3VectorFp32LoadAlu("vaddps", emi, MemFp32AluOp::Add, bcast);
+-    if (op == 0x59) return new O3VectorFp32LoadAlu("vmulps", emi, MemFp32AluOp::Mul, bcast);
+-    if (op == 0x5c) return new O3VectorFp32LoadAlu("vsubps", emi, MemFp32AluOp::Sub, bcast);
+-    if (op == 0x5d) return new O3VectorFp32LoadAlu("vminps", emi, MemFp32AluOp::Min, bcast);
+-    if (op == 0x5f) return new O3VectorFp32LoadAlu("vmaxps", emi, MemFp32AluOp::Max, bcast);
++    if (pp == 0) {
++        if (op == 0x51 && vIndex(emi) == 0) return new O3VectorFp32LoadAlu("vsqrtps", emi, MemFp32AluOp::Sqrt, bcast);
++        if (op == 0x57) return new O3VectorInt32LoadAlu("vxorps", emi, MemInt32Op::Xor, bcast, 64);
++        if (op == 0x58) return new O3VectorFp32LoadAlu("vaddps", emi, MemFp32AluOp::Add, bcast);
++        if (op == 0x59) return new O3VectorFp32LoadAlu("vmulps", emi, MemFp32AluOp::Mul, bcast);
++        if (op == 0x5c) return new O3VectorFp32LoadAlu("vsubps", emi, MemFp32AluOp::Sub, bcast);
++        if (op == 0x5d) return new O3VectorFp32LoadAlu("vminps", emi, MemFp32AluOp::Min, bcast);
++        if (op == 0x5e) return new O3VectorFp32LoadAlu("vdivps", emi, MemFp32AluOp::Div, bcast);
++        if (op == 0x5f) return new O3VectorFp32LoadAlu("vmaxps", emi, MemFp32AluOp::Max, bcast);
++    } else if (pp == 1) {
++        if (op == 0xfe) return new O3VectorInt32LoadAlu("vpaddd", emi, MemInt32Op::Add, bcast, 64);
++        if (op == 0xfa) return new O3VectorInt32LoadAlu("vpsubd", emi, MemInt32Op::Sub, bcast, 64);
++        if (op == 0xdb) return new O3VectorInt32LoadAlu("vpandd", emi, MemInt32Op::And, bcast, 64);
++        if (op == 0xeb) return new O3VectorInt32LoadAlu("vpord",  emi, MemInt32Op::Or,  bcast, 64);
++        if (op == 0xef) return new O3VectorInt32LoadAlu("vpxord", emi, MemInt32Op::Xor, bcast, 64);
++    }
++    return nullptr;
++}
++
++StaticInstPtr
++decodeEvexMap2Load(const ExtMachInst &emi)
++{
++    if (emi.modRM.mod == 3 || emi.rex.w || prefix(emi) != 1)
++        return nullptr;
++    if ((evexP2(emi) & 0x87) != 0 || ((evexP2(emi) >> 5) & 3) != 2)
++        return nullptr;
++    const unsigned op = emi.opcode.op;
++    const bool bcast = (evexP2(emi) & 0x10) != 0;
++    if ((op == 0x18 || op == 0x58) && !bcast && vIndex(emi) == 0)
++        return new O3VectorBroadcast32Load(op == 0x18 ? "vbroadcastss" : "vpbroadcastd", emi);
++    if ((op & 0xc1) == 0x80 && (op & 0x30) != 0 && (op & 0x08) != 0) {
++        const unsigned ord = ((op >> 4) & 3) - 1;
++        const bool np = (op & 0x04) != 0;
++        const bool na = (op & 0x02) != 0;
++        return new O3VectorFp32LoadFma("vfma_ps_mem", emi, ord, np, na, bcast);
++    }
+     return nullptr;
+ }
+ 
+@@ -386,17 +727,30 @@ decodeAceO3Memory(const ExtMachInst &emi)
+     if (emi.mode.submode != SixtyFourBitMode)
+         return nullptr;
+     if (emi.hasEvex()) {
+-        if (!emi.invalidEvex() && emi.evexMap() == 1) {
++        if (emi.invalidEvex())
++            return nullptr;
++        if (emi.evexMap() == 1) {
+             if (auto mv = decodeMove(emi))
+                 return mv;
+             return decodeEvexFp32LoadAlu(emi);
+         }
++        if (emi.evexMap() == 2) {
++            return decodeEvexMap2Load(emi);
++        }
+         return nullptr;
+     }
+     if (!emi.vex.present)
+         return nullptr;
+-    if (emi.opcode.type == TwoByteOpcode)
+-        return decodeMove(emi);
++    if (emi.opcode.type == TwoByteOpcode) {
++        if (auto mv = decodeMove(emi))
++            return mv;
++        if (auto sc = decodeScalarFp32Mem(emi))
++            return sc;
++        if (emi.modRM.mod != 3 && emi.opcode.op == 0x57 && prefix(emi) == 0)
++            return new O3VectorInt32LoadAlu("vxorps", emi, MemInt32Op::Xor, false,
++                                            vectorLength(emi));
++        return nullptr;
++    }
+     if (emi.opcode.type != ThreeByte0F38Opcode || emi.opcode.op != 0x49 ||
+         emi.rex.w || emi.vex.l || vIndex(emi) || regIndex(emi) ||
+         emi.modRM.mod == 3) {
+-- 
+2.53.0
+
