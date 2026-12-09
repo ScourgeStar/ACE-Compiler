@@ -21,6 +21,7 @@ Modern x86 processors introduce **AI Compute Extensions (ACE v1.15)**—an outer
 - [Pillar 1 ACE Codegen & Scheduling Ablation Report (`Exp 1`)](experiments/exp1_pillar1_codegen/results/PILLAR1_ABLATION_REPORT.md)
 - [Heterogeneous Pipeline Modes & Adaptive Channel-Isolation Report (`Exp 2`)](experiments/exp2_pipeline_modes/results/EXP2_PIPELINE_MODES_REPORT.md)
 - [2x2 Compiler Mechanism Ablation & Cost-Model Residual Audit (`Exp 3`)](experiments/exp3_compiler_ablation/results/EXP3_ABLATION_REPORT.md)
+- [Full-Graph Qwen2.5-7B Framework Verification & 12-Stage Breakdown Report (`Phase 1 / Exp 4 Baseline`)](experiments/exp4_full_graph/results/FULL_GRAPH_BREAKDOWN_REPORT.md)
 - [Operational & Verification Guide (`AGENTS.md`)](AGENTS.md)
 - [gem5 ACE v1.15 O3 & DDR DIMM-PIM Patches](third_party/gem5-patches/README.md)
 - [Toolchain Verification Baseline (2026-12-06)](docs/baselines/2026-12-06-bf16-smoke/README.md)
@@ -35,17 +36,20 @@ ACE-Compiler/
 ├── docs/
 │   ├── RESEARCH_PLAN.md             # ACE Prefill + DDR DIMM-PIM Decode research plan & milestones
 │   └── baselines/                   # Verified toolchain & kernel calibration records
+├── models/                          # HuggingFace model configs (Qwen2.5-7B, Qwen2.5-Tiny, Mixtral-8x7B)
 ├── include/ace/
-│   ├── Dialect/ACE/                 # MLIR `ace` dialect (`!ace.tile`, outer products, KV publish, PIM GEMV)
+│   ├── Dialect/ACE/                 # MLIR `ace` dialect (`!ace.tile`, outer products, KV publish, PIM GEMV, schedule_plan)
 │   ├── Transforms/                  # AMX-inspired tiling, KV layout epilogue fusion, PIM partitioning, profiling
 │   ├── Conversion/ACEToLLVM/        # Lowering to LLVM 24 `@llvm.x86.acev1.*.internal`
-│   └── Runtime/                     # Shared C/C++ ABI (`ace_ddr_pim_abi.h`)
+│   └── Runtime/                     # Shared C/C++ ABI (`ace_ddr_pim_abi.h`, `ace_hetero_runtime.h`)
 ├── lib/                             # C++20 MLIR dialect, heterogeneous transform, and lowering passes
+├── runtime/                         # Unified C11 heterogeneous runtime (`libace_hetero_rt.a`: doorbell, Ping-Pong KV, Transformer layer)
 ├── tools/ace-opt/                   # Modular MLIR optimizer driver
-├── python/ace_compiler/             # Analytical Roofline + DDR DIMM-PIM cost model & frontend tools
-├── third_party/gem5-patches/        # Clean `gem5 v26.0` ACE v1.15 O3 patches (`ace-v1-o3` branch)
+├── python/ace_compiler/             # Analytical Roofline/PIM cost model & HF-config -> MLIR/LIBXSMM kernel emitter
+├── experiments/                     # Exp 1–4 benchmarks, scripts, and verified gem5 O3 / SDE reports
+├── third_party/gem5-patches/        # Clean `gem5 v26.0` ACE v1.15 O3 + DDR DIMM-PIM patches (`ace-v1-ddr-pim`)
 ├── scripts/                         # `13950hx` environment, MLIR builder, and SDE + gem5 smoke runners
-├── tests/smoke/                     # Dense 4x2 multi-tile ACE Prefill BF16 kernel smoke test
+├── tests/                           # Smoke, E2E MLIR pipeline, and bit-exact 2-layer full-graph SDE verification
 └── archive/                         # Archived legacy MoE/BSR/SG-Prefetcher code and specs
 ```
 

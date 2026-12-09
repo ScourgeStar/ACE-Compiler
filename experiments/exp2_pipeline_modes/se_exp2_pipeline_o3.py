@@ -50,10 +50,9 @@ from m5.objects import (
 from m5.params import NULL
 from m5.util.convert import toMemorySize
 
-DOORBELL_PA = 0x80000000
+DOORBELL_VA = 0x80000000
 DOORBELL_SIZE = 4096
 PIM_KV_VA = 0x50000000
-PIM_KV_PA = 0x40000000  # 1 GiB -> start of Pool 1 (PIM channels in isolated_ch)
 PIM_KV_SIZE = 64 * 1024 * 1024  # 64 MiB
 
 
@@ -157,8 +156,9 @@ class AceDoorbellCacheHierarchy(PrivateL1SharedL2CacheHierarchy):
             cache.prefetcher = NULL
 
         drams = [ctrl.dram for ctrl in board.get_memory().get_memory_controllers()]
+        doorbell_pa = int(board.get_memory().get_size())
         self.pim_doorbell = AcePimDoorbell(
-            pio_addr=DOORBELL_PA,
+            pio_addr=doorbell_pa,
             pio_size=DOORBELL_SIZE,
             pio_latency="20ns",
             drams=drams,
@@ -350,8 +350,15 @@ def main():
     # Instantiate first so SE process object exists, then map MMIO Doorbell & PIM KV Window!
     sim._instantiate()
     proc = core.workload[0]
-    proc.map(DOORBELL_PA, DOORBELL_PA, DOORBELL_SIZE, cacheable=False)
-    proc.map(PIM_KV_VA, PIM_KV_PA, PIM_KV_SIZE, cacheable=True)
+    mem_bytes = int(memory.get_size())
+    doorbell_pa = mem_bytes
+    if args.placement == "isolated_ch":
+        pre_ch = args.prefill_channels if args.prefill_channels > 0 else (len(memory.get_memory_controllers()) // 2)
+        pim_kv_pa = (mem_bytes // len(memory.get_memory_controllers())) * pre_ch
+    else:
+        pim_kv_pa = mem_bytes // 2
+    proc.map(DOORBELL_VA, doorbell_pa, DOORBELL_SIZE, cacheable=False)
+    proc.map(PIM_KV_VA, pim_kv_pa, PIM_KV_SIZE, cacheable=True)
 
     sim.run(max_ticks=args.max_ticks)
     cause, code = sim.get_last_exit_event_cause(), sim.get_last_exit_event_code()

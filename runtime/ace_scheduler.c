@@ -1,0 +1,52 @@
+#include "ace/Runtime/ace_hetero_runtime.h"
+#include <string.h>
+
+static ace_scheduler_ctx_t g_sched_ctx;
+
+ace_scheduler_ctx_t *ace_scheduler_global(void) { return &g_sched_ctx; }
+
+void ace_scheduler_reset(void) { memset(&g_sched_ctx, 0, sizeof(g_sched_ctx)); }
+
+/* ---- Compiler-Lowered MLIR ABI Callbacks ---- */
+void ace_runtime_apply_schedule_plan(int32_t pipeline_mode, int32_t prefill_ch_mask,
+                                     int32_t pim_ch_mask, int32_t epoch_staged_kv,
+                                     int32_t kv_epilogue_fused, int64_t est_ace_ns,
+                                     int64_t est_pim_ns, int64_t est_makespan_ns) {
+    g_sched_ctx.plan_callbacks++;
+    g_sched_ctx.has_plan = 1;
+    g_sched_ctx.active_plan.pipeline_mode = (uint32_t)pipeline_mode;
+    g_sched_ctx.active_plan.prefill_ch_mask = (uint32_t)prefill_ch_mask;
+    g_sched_ctx.active_plan.pim_ch_mask = (uint32_t)pim_ch_mask;
+    g_sched_ctx.active_plan.epoch_staged_kv = (uint32_t)epoch_staged_kv;
+    if (kv_epilogue_fused)
+        g_sched_ctx.active_plan.kv_epilogue_fused = 1;
+    g_sched_ctx.active_plan.est_ace_ns = (uint64_t)est_ace_ns;
+    g_sched_ctx.active_plan.est_pim_ns = (uint64_t)est_pim_ns;
+    g_sched_ctx.active_plan.est_makespan_ns = (uint64_t)est_makespan_ns;
+}
+
+void ace_runtime_record_access_profile(int32_t chunk_id, int64_t flops,
+                                       int64_t rd_bytes, int64_t wr_bytes,
+                                       int64_t kv_bytes, int32_t ch_mask,
+                                       int32_t preemptible, int32_t overlap_ok) {
+    (void)chunk_id; (void)flops; (void)rd_bytes; (void)wr_bytes;
+    (void)kv_bytes; (void)ch_mask; (void)preemptible; (void)overlap_ok;
+    g_sched_ctx.profile_callbacks++;
+}
+
+void ace_runtime_kv_publish(void *kv_ptr, int32_t layer_id, int32_t head_begin,
+                            int32_t head_count, int32_t tok_begin,
+                            int32_t tok_count, int32_t layout_kind) {
+    (void)kv_ptr; (void)head_begin; (void)head_count; (void)layout_kind;
+    g_sched_ctx.kv_publish_callbacks++;
+    ace_kv_publish_fence(((uint64_t)(uint32_t)layer_id << 32) |
+                         (uint64_t)(uint32_t)(tok_begin + tok_count));
+}
+
+void ace_runtime_submit_ddr_pim_gemv(void *x, void *w, void *y,
+                                     int32_t m, int32_t n, int32_t k,
+                                     int32_t part, int32_t ch_mask) {
+    (void)x; (void)w; (void)y; (void)part;
+    g_sched_ctx.pim_submit_callbacks++;
+    ace_pim_submit_async((uint32_t)m, (uint32_t)n, (uint32_t)k, (uint32_t)ch_mask, 0x3u, 16u, 200u);
+}
