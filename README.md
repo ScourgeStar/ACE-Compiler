@@ -18,8 +18,10 @@ Modern x86 processors introduce **AI Compute Extensions (ACE v1.15)**—an outer
 ## Key Documents
 
 - [Research Plan & Experimental Methodology](docs/RESEARCH_PLAN.md)
+- [Pillar 1 ACE Codegen & Scheduling Ablation Report (`Exp 1`)](experiments/exp1_pillar1_codegen/results/PILLAR1_ABLATION_REPORT.md)
+- [Heterogeneous Pipeline Modes & Adaptive Channel-Isolation Report (`Exp 2`)](experiments/exp2_pipeline_modes/results/EXP2_PIPELINE_MODES_REPORT.md)
 - [Operational & Verification Guide (`AGENTS.md`)](AGENTS.md)
-- [gem5 ACE v1.15 O3 Patches](third_party/gem5-patches/README.md)
+- [gem5 ACE v1.15 O3 & DDR DIMM-PIM Patches](third_party/gem5-patches/README.md)
 - [Toolchain Verification Baseline (2026-12-06)](docs/baselines/2026-12-06-bf16-smoke/README.md)
 - [Archived Legacy Research (`archive/`)](archive/README.md)
 

@@ -51,6 +51,27 @@
 | **Mode B：子批层级交错流水** *(Sub-Batch Layer-Interleaved，类 NeuPIMs)* | 将批内请求拆为 Sub-batch 1/2：Sub-batch 1 在 PIM 执行 Attention/低复用 GEMV 时，Sub-batch 2 在 ACE 执行线性层/FFN GEMM，按层交错。 | 中大批量推理、同批内包含大量 Ready Decode 与 Prefill/FC 算子。 | 层间同步栅栏频繁；当批大小足够大时，投影层回到 CPU 反而更优。 |
 | **Mode C：单 Prompt 分块与在线 KV 递交流水** *(Single-Prompt Chunked-Prefill + Online KV-Layout Handoff)* | 超长单个 Prompt 切分为块 $C_0, C_1, \dots$；ACE 完成 $C_i$ 的 QKV/FFN 计算后，在 `TILEMOVROW` 尾声直接把 $C_i$ 的 KV 以 PIM 均衡布局写回并提交至 DDR DIMM，与下一块 $C_{i+1}$ 的计算/长前缀读密集 Attention 衔接，并在最终块结束后零重排切换至 PIM Decode。 | 单请求超长上下文（$S \ge 4096$）、低并发本地/边缘推理（TTFT 与首 token 交接敏感）。 | 单请求内真实计算重叠窗口小于多请求模式，主要收益来自消除 KV 二次重排与降低首 token 交接延迟。 |
 
+### 3.1 Exp 2 实测锁定的最优流水线模式相图（46 组闭环 gem5 O3 验证）
+
+基于真实 MLIR 编译的 `V4_full_fused` ACEv1 核（Qwen2.5-7B 2 层）+ 原生 `AcePimDoorbell` MMIO 异步派发 + 单仿真物理 DDR 通道隔离（`PartitionedChanneledMemory`），Exp 2 在 DDR5-4ch 与 DDR4-2ch 上完成 46 组对照实测（详见 `experiments/exp2_pipeline_modes/results/EXP2_PIPELINE_MODES_REPORT.md`），实证锁定以下编译决策相图与三项核心架构发现：
+
+1. **核心发现 1 — 跨池脏 KV 回写反压异常与编译器 Epoch-Staged KV 发布机制**：
+   - 即使物理上已将 Prefill 权重/激活严格限制在通道池 0（`Ch 0/1`，Pool 1 读流量 = `0 KiB`），若 `kv_proj` 在 Pool 1 正执行长上下文 PIM Decode 期间将新生成的 `128 KiB` KV 直接写入 Pool 1 地址空间，L2 脏行驱逐回写会撞上忙碌的 PIM Rank，引发 `2,170–5,306` 次主机写阻塞并将 Prefill 拖慢 `+840 us`（DDR5）至 `+1,008 us`（DDR4）。
+   - **编译器修复（Epoch-Staged KV Publishing）**：在 PIM 活跃期间将融合后的 PIM 原生 KV 暂存至 Pool 0（`RowConf = 0, HostBlk = 0`），待 PIM 屏障返回、Pool 1 空闲后再统一发布（或零拷贝 Ping-Pong 通道角色轮换），使 DDR5 `B=4, S=16K` 加速比由 `1.24x` 跃升至 **`1.35x`**、DDR4 `B=2, S=16K` 由 `1.10x` 跃升至 **`1.33x`**。
+2. **核心发现 2 — 模式优劣与非对称通道划分的必要性**：
+   - **未隔离共享 DDR（`shared_ddr`）全面失效**：所有多请求工况均慢于串行异构（`0.96x–1.00x`，`384–499` 次行缓冲冲突）。
+   - **Mode A 严格支配 Mode B**：`Mode B` 将 Prefill 切分为 `2×M=32`（`2×4` Tile），导致每层权重从 DDR 流式读取两倍且引入 `2L` 同步栅栏，在全部 DDR5/DDR4 工况下均落后于 `Mode A`（`0.80x–1.15x` vs `1.00x–1.38x`）。
+   - **重度 PIM 负载下静态对称 `2ch+2ch` 崩溃，自适应非对称 `1ch+3ch` 胜出**：在 `B=8, S=16384` 时，静态 `2ch+2ch` 因 PIM 通道减半退化至 **`0.93x`**（慢于串行），而编译器自适应切换为 **`1ch` Prefill（`0x1`）+ `3ch` PIM（`0xE`）** 后取得 **`1.38x`**（较静态 `2+2` 提速 **`1.48x`**，且达侵入式 Dual-Row-Buffer 硬件上界 `1.88x` 的 73%；在 `B=2/4, 16K` 达硬件上界的 88%–98%）；相比纯 `CPU-Only ACE` 端到端提速 **`2.43x–4.76x`**。
+3. **核心发现 3 — 单用户 Mode C 须采用动态全通道 + `TCVTROWPS2BF16` 零重排**：
+   - 单用户长上下文（$B=1$，无并发异请求 Decode）若静态切分 `2+2` 通道，会使 Chunk 0 Prefill 与串行首 token Decode 带宽减半（`6706 us` vs `5722 us`）；因此单用户模式必须采用 **Mode C（`TCVTROWPS2BF16` 融合零重排 + 动态全 4 通道）**，较非融合静态隔离提速 **`1.22x`**（`S=16384`）。
+
+| 工况区间 | 编译器锁定最优模式与通道策略 | DDR5-4ch / DDR4-2ch 实测增益 | 关键依据 |
+| :--- | :--- | :--- | :--- |
+| **单用户长上下文**（无并发 Decode，$B_{\text{dec}}=0$） | **`Mode C`**（`TCVTROWPS2BF16` 融合 + 动态全通道） | **`1.16x–1.22x`** vs 非融合静态隔离 | 消除 KV 二次重排（`-198~251 us` TTFT）且保留全通道首 token 带宽 |
+| **极轻多请求**（$T_{\text{pim}}(C) \le \Delta T_{\text{ace}}(C \to C_{\text{pre}})$，如 `B=1, S<=1K`） | **`Serial-Hetero`**（回退全通道串行） | `1.00x`（规避通道折半负收益） | PIM 重叠窗口小于通道减半开销，编译器自动回退 |
+| **中重多请求**（`B=2..4, S=4K..16K`） | **`Mode A` + 物理对称隔离（`2ch+2ch` / DDR4 `1ch+1ch`）+ Epoch-Staged KV** | **`1.06x–1.35x`** vs Serial（**`2.43x–4.76x`** vs CPU-Only） | `RowConf=0, HostBlk=0`，完全隐藏 Decode 延迟并消除跨池回写反压 |
+| **极重长上下文多请求**（$T_{\text{pim}}(C/2) > \max(T_{\text{ace}}(1), T_{\text{pim}}(C-1))$，如 `B>=5, S=16K`） | **`Mode A` + 自适应非对称隔离（`1ch+3ch`）+ Epoch-Staged KV** | **`1.38x`** vs Serial（**`1.48x`** vs 静态 `2+2`） | 打破静态 `2+2` 退化（`0.93x`），按 $\arg\min_c \max(T_{\text{ace}}(c), T_{\text{pim}}(C-c))$ 平衡双引擎 |
+
 ```mermaid
 flowchart LR
     subgraph Compiler["ACE-Compiler (MLIR / LLVM 24 Dual-Pillar Stack)"]

@@ -23,13 +23,20 @@ scons setconfig build/X86 RUBY=n
 taskset -c 16-31 scons -j12 build/X86/gem5.fast
 ```
 
-## 2. Validated DDR DIMM-PIM & Shared-Controller Extension (`ace-v1-ddr-pim` branch)
+## 2. Validated DDR DIMM-PIM, ACE Epilogue ISA & Async Doorbell Extensions (`ace-v1-ddr-pim` branch)
 
-On `ssh 13950hx`, branch `ace-v1-ddr-pim` (forked cleanly from `ace-v1-o3`) adds patch #4:
+On `ssh 13950hx`, branch `ace-v1-ddr-pim` (forked cleanly from `ace-v1-o3`) adds patches #4–#7:
 
 4. `0004-mem-dram-add-ddr-dimm-pim-rank-bankgroup-model.patch`
    - Extends `DRAMInterface` (`src/mem/DRAMInterface.py`, `src/mem/dram_interface.{hh,cc}`) with a cycle-accurate JEDEC DDR4/DDR5 DIMM-level PIM engine (`rank` / `bank_group` / `all_bank` granularity) sharing host DDR channels, ranks, row buffers, Command/Address (CA) bus (`verifySingleCmd`), and DQ data bus.
    - Models single-row-buffer rank exclusion & open-row precharge eviction (`pimRowConflictsCaused`, `hostPktsBlockedByPim`), non-preemptible PIM quanta with host wake-up (`restartScheduler`), periodic refresh deferral safety, and optional dual-row-buffer upper bound (`pim_dual_row_buffer=True`).
    - Exposes PyBind APIs (`submitPimGemv`, `getPimCompleteTick`, `isPimIdle`) and 10 native `DRAMStats` counters for closed-loop x86 ACE O3 + DDR DIMM-PIM co-simulation.
+5. `0005-arch-x86-ace-o3-add-tcvtrowps2bf16-and-vpord.patch`
+   - Implements EVEX ACE v1.15 `TCVTROWPS2BF16L/H` (in-register FP32→BF16 RNE conversion + even/odd lane formatting) and AVX-512 `VPORD`/`VORPS` vector bit-merge in gem5 x86 O3, enabling zero-repack fused KV-PIM epilogue simulation.
+6. `0006-arch-x86-ace-o3-add-tilemovcol-and-evex-fp32-alu.patch`
+   - Implements `TILEMOVCOL` (in-register 16×16 hardware transpose packing) and EVEX 512-bit FP32 ALU instructions (`VADDPS`, `VMINMAXPS`/`VMAXPS`) for Pillar 1 fused Linear+Bias+Residual+ReLU epilogues.
+7. `0007-mem-pim-add-ace-pim-doorbell-and-fifo-queue.patch`
+   - Adds an uncacheable MMIO Doorbell BAR device (`AcePimDoorbell` at `PA=0x80000000`, `20ns` PIO latency) attached to `membus` so guest x86-64 binaries asynchronously dispatch multi-layer DDR DIMM-PIM GEMV descriptors, poll per-channel busy masks, read hardware timestamps, and issue KV publish fences inside a single gem5 O3 simulation.
+   - Adds per-rank FIFO job queuing (`DRAMInterface::Rank::pimQueue`) so back-to-back async multi-layer PIM submissions queue cleanly without overwriting in-flight chunk schedules.
 
 *(Earlier `AceSGPrefetcher` skeleton from the legacy sparse-prefetch direction is archived under `archive/legacy-moe-sparse-prefetch/`.)*

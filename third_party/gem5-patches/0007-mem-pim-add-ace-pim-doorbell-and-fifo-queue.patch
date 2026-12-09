@@ -1,0 +1,364 @@
+From c116f4cbebbbb83887011a100464f39668d21e48 Mon Sep 17 00:00:00 2001
+From: ScourgeStar <scourgestar@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:25:25 +0800
+Subject: [PATCH] mem,pim: add AcePimDoorbell MMIO async dispatch device and
+ per-rank FIFO pimQueue
+
+---
+ src/mem/AcePimDoorbell.py   |  13 ++++
+ src/mem/SConscript          |   2 +
+ src/mem/ace_pim_doorbell.cc | 150 ++++++++++++++++++++++++++++++++++++
+ src/mem/ace_pim_doorbell.hh |  55 +++++++++++++
+ src/mem/dram_interface.cc   |  38 ++++++---
+ src/mem/dram_interface.hh   |  12 +++
+ 6 files changed, 260 insertions(+), 10 deletions(-)
+ create mode 100644 src/mem/AcePimDoorbell.py
+ create mode 100644 src/mem/ace_pim_doorbell.cc
+ create mode 100644 src/mem/ace_pim_doorbell.hh
+
+diff --git a/src/mem/AcePimDoorbell.py b/src/mem/AcePimDoorbell.py
+new file mode 100644
+index 0000000000..eb689a8a07
+--- /dev/null
++++ b/src/mem/AcePimDoorbell.py
+@@ -0,0 +1,13 @@
++from m5.objects.Device import BasicPioDevice
++from m5.params import *
++
++
++class AcePimDoorbell(BasicPioDevice):
++    type = "AcePimDoorbell"
++    cxx_header = "mem/ace_pim_doorbell.hh"
++    cxx_class = "gem5::memory::AcePimDoorbell"
++
++    pio_size = Param.Addr(4096, "MMIO doorbell BAR size")
++    drams = VectorParam.DRAMInterface(
++        [], "DDR channel DRAMInterface controllers managed by this doorbell"
++    )
+diff --git a/src/mem/SConscript b/src/mem/SConscript
+index 9448e106d8..d8a02365a0 100644
+--- a/src/mem/SConscript
++++ b/src/mem/SConscript
+@@ -55,6 +55,7 @@ SimObject('HBMCtrl.py', sim_objects=['HBMCtrl'])
+ SimObject('MemInterface.py', sim_objects=['MemInterface'], enums=['AddrMap'])
+ SimObject('DRAMInterface.py', sim_objects=['DRAMInterface'],
+         enums=['PageManage'])
++SimObject('AcePimDoorbell.py', sim_objects=['AcePimDoorbell'])
+ SimObject('NVMInterface.py', sim_objects=['NVMInterface'])
+ SimObject('ExternalMaster.py', sim_objects=['ExternalMaster'])
+ SimObject('ExternalSlave.py', sim_objects=['ExternalSlave'])
+@@ -84,6 +85,7 @@ Source('hetero_mem_ctrl.cc')
+ Source('hbm_ctrl.cc')
+ Source('mem_interface.cc')
+ Source('dram_interface.cc')
++Source('ace_pim_doorbell.cc')
+ Source('nvm_interface.cc')
+ Source('noncoherent_xbar.cc')
+ Source('packet.cc')
+diff --git a/src/mem/ace_pim_doorbell.cc b/src/mem/ace_pim_doorbell.cc
+new file mode 100644
+index 0000000000..1e622604bd
+--- /dev/null
++++ b/src/mem/ace_pim_doorbell.cc
+@@ -0,0 +1,150 @@
++#include "mem/ace_pim_doorbell.hh"
++
++#include <algorithm>
++
++#include "base/intmath.hh"
++#include "mem/packet_access.hh"
++
++namespace gem5
++{
++namespace memory
++{
++
++AcePimDoorbell::AcePimDoorbell(const Params &p)
++    : BasicPioDevice(p, p.pio_size), drams(p.drams)
++{}
++
++Tick
++AcePimDoorbell::read(PacketPtr pkt)
++{
++    const Addr offset = pkt->getAddr() - pioAddr;
++    uint64_t val = 0;
++
++    switch (offset) {
++      case 0x28: { // STATUS_BUSY_MASK
++        for (size_t c = 0; c < drams.size() && c < 64; ++c) {
++            if (drams[c] && !drams[c]->isPimIdle()) {
++                val |= (1ULL << c);
++            }
++        }
++        break;
++      }
++      case 0x30: { // CUR_TICK (ps)
++        val = static_cast<uint64_t>(curTick());
++        break;
++      }
++      case 0x38: { // PIM_COMPLETE_TICK (ps)
++        Tick latest = 0;
++        for (auto *d : drams) {
++            if (d) {
++                latest = std::max(latest, d->getPimCompleteTick());
++            }
++        }
++        val = static_cast<uint64_t>(latest);
++        break;
++      }
++      case 0x48: { // NUM_CHANNELS
++        val = static_cast<uint64_t>(drams.size());
++        break;
++      }
++      case 0x50: { // SUBMIT_COUNT
++        val = submitCount;
++        break;
++      }
++      case 0x58: { // KV_PUBLISH_COUNT
++        val = kvPublishCount;
++        break;
++      }
++      default:
++        val = 0;
++        break;
++    }
++
++    if (pkt->getSize() == 8) {
++        pkt->setLE<uint64_t>(val);
++    } else if (pkt->getSize() == 4) {
++        pkt->setLE<uint32_t>(static_cast<uint32_t>(val));
++    }
++    pkt->makeResponse();
++    return pioDelay;
++}
++
++Tick
++AcePimDoorbell::write(PacketPtr pkt)
++{
++    const Addr offset = pkt->getAddr() - pioAddr;
++    uint64_t val = 0;
++    if (pkt->getSize() == 8) {
++        val = pkt->getLE<uint64_t>();
++    } else if (pkt->getSize() == 4) {
++        val = pkt->getLE<uint32_t>();
++    }
++
++    switch (offset) {
++      case 0x00:
++        regMN = val;
++        break;
++      case 0x08:
++        regKElem = val;
++        break;
++      case 0x10:
++        regChRank = val;
++        break;
++      case 0x18:
++        regChunksGap = val;
++        break;
++      case 0x20: { // DOORBELL_SUBMIT
++        const uint64_t m_eff = std::max<uint64_t>(1, regMN & 0xffffffffULL);
++        const uint64_t n_dim = std::max<uint64_t>(1, (regMN >> 32) & 0xffffffffULL);
++        const uint64_t k_dim = std::max<uint64_t>(1, regKElem & 0xffffffffULL);
++        const uint64_t elem_bytes = std::max<uint64_t>(1, (regKElem >> 32) & 0xffffffffULL);
++        uint32_t ch_mask = static_cast<uint32_t>(regChRank & 0xffffffffULL);
++        uint32_t rank_mask = static_cast<uint32_t>((regChRank >> 32) & 0xffffffffULL);
++        uint32_t num_chunks = std::max<uint32_t>(1, static_cast<uint32_t>(regChunksGap & 0xffffffffULL));
++        uint64_t gap_ns = (regChunksGap >> 32) & 0xffffffffULL;
++
++        if (rank_mask == 0) rank_mask = 0x3;
++        if (ch_mask == 0 && !drams.empty()) {
++            ch_mask = (1u << drams.size()) - 1u;
++        }
++
++        std::vector<DRAMInterface *> targets;
++        for (size_t c = 0; c < drams.size() && c < 32; ++c) {
++            if (drams[c] && ((ch_mask >> c) & 1u)) {
++                targets.push_back(drams[c]);
++            }
++        }
++        if (!targets.empty()) {
++            const uint64_t n_tgt = targets.size();
++            const uint64_t total_macs = m_eff * n_dim * k_dim;
++            const uint64_t total_mat_bytes = n_dim * k_dim * elem_bytes;
++            const uint64_t in_bytes = m_eff * k_dim * elem_bytes;
++            const uint64_t out_bytes = m_eff * n_dim * elem_bytes;
++            const uint64_t per_ch_macs = divCeil(total_macs, n_tgt);
++            const uint64_t per_ch_bytes = divCeil(total_mat_bytes, n_tgt);
++            const uint64_t per_ch_out = divCeil(out_bytes, n_tgt);
++            const Tick gap_ticks = static_cast<Tick>(gap_ns) * 1000ULL;
++
++            for (auto *d : targets) {
++                d->submitPimGemv(rank_mask, per_ch_macs, per_ch_bytes,
++                                 in_bytes, per_ch_out, num_chunks, gap_ticks, 0);
++            }
++            submitCount++;
++        }
++        break;
++      }
++      case 0x40: { // KV_PUBLISH_FENCE
++        kvPublishCount++;
++        lastKvPublishTick = curTick();
++        break;
++      }
++      default:
++        break;
++    }
++
++    pkt->makeResponse();
++    return pioDelay;
++}
++
++} // namespace memory
++} // namespace gem5
+diff --git a/src/mem/ace_pim_doorbell.hh b/src/mem/ace_pim_doorbell.hh
+new file mode 100644
+index 0000000000..b1fe2dc69c
+--- /dev/null
++++ b/src/mem/ace_pim_doorbell.hh
+@@ -0,0 +1,55 @@
++#ifndef __MEM_ACE_PIM_DOORBELL_HH__
++#define __MEM_ACE_PIM_DOORBELL_HH__
++
++#include <cstdint>
++#include <vector>
++
++#include "dev/io_device.hh"
++#include "mem/dram_interface.hh"
++#include "params/AcePimDoorbell.hh"
++
++namespace gem5
++{
++namespace memory
++{
++
++/**
++ * Uncacheable MMIO Doorbell Device for Asynchronous CPU-ACE -> DDR-DIMM-PIM
++ * Command Dispatch, Completion Polling, KV Publication Fence, and Hardware Tick Read.
++ *
++ * Register Map (64-bit LE accesses):
++ *   0x00 (W): regMN         = low32(m_eff) | (high32(n_dim) << 32)
++ *   0x08 (W): regKElem      = low32(k_dim) | (high32(elem_bytes) << 32)
++ *   0x10 (W): regChRank     = low32(ch_mask) | (high32(rank_mask) << 32)
++ *   0x18 (W): regChunksGap  = low32(num_chunks) | (high32(gap_ns) << 32)
++ *   0x20 (W): DOORBELL_SUBMIT -> async submitPimGemv() to channels in ch_mask
++ *   0x28 (R): STATUS_BUSY_MASK -> bitmask of channels currently executing PIM
++ *   0x30 (R): CUR_TICK         -> current hardware simulation tick (ps)
++ *   0x38 (R): PIM_COMPLETE_TICK -> max completion tick across all channels
++ *   0x40 (W): KV_PUBLISH_FENCE -> mark KV chunk visible to PIM channels
++ *   0x48 (R): NUM_CHANNELS     -> number of attached DDR channels
++ */
++class AcePimDoorbell : public BasicPioDevice
++{
++  private:
++    std::vector<DRAMInterface *> drams;
++    uint64_t regMN = 0;
++    uint64_t regKElem = 0;
++    uint64_t regChRank = 0;
++    uint64_t regChunksGap = 0;
++    uint64_t submitCount = 0;
++    uint64_t kvPublishCount = 0;
++    Tick lastKvPublishTick = 0;
++
++  public:
++    PARAMS(AcePimDoorbell);
++    explicit AcePimDoorbell(const Params &p);
++
++    Tick read(PacketPtr pkt) override;
++    Tick write(PacketPtr pkt) override;
++};
++
++} // namespace memory
++} // namespace gem5
++
++#endif // __MEM_ACE_PIM_DOORBELL_HH__
+diff --git a/src/mem/dram_interface.cc b/src/mem/dram_interface.cc
+index b5bc1d68f5..8fc2951bbd 100644
+--- a/src/mem/dram_interface.cc
++++ b/src/mem/dram_interface.cc
+@@ -2180,6 +2180,18 @@ DRAMInterface::Rank::processPimEvent()
+             dram.ctrl->restartScheduler(curTick(), dram.pseudoChannel);
+         }
+ 
++        if (pimChunksRemaining == 0 && !pimQueue.empty()) {
++            const auto next = pimQueue.front();
++            pimQueue.pop_front();
++            pimChunksRemaining = next.numChunks;
++            pimChunkDuration = next.chunkDuration;
++            pimInterChunkGap = next.interChunkGap;
++            pimChunkMacs = next.chunkMacs;
++            pimChunkMatrixBytes = next.chunkMatrixBytes;
++            pimChunkInputBytes = next.chunkInputBytes;
++            pimChunkOutputBytes = next.chunkOutputBytes;
++            pimChunkCaCmds = next.chunkCaCmds;
++        }
+         if (pimChunksRemaining > 0) {
+             schedule(pimEvent, curTick() + pimInterChunkGap);
+         }
+@@ -2260,16 +2272,22 @@ DRAMInterface::submitPimGemv(uint32_t rank_mask, uint64_t total_macs,
+             continue;
+         }
+         Rank *rk = ranks[r];
+-        rk->pimChunksRemaining += num_chunks;
+-        rk->pimChunkDuration = chunk_dur;
+-        rk->pimInterChunkGap = inter_chunk_gap_ticks;
+-        rk->pimChunkMacs = chunk_macs;
+-        rk->pimChunkMatrixBytes = chunk_bytes;
+-        rk->pimChunkInputBytes = chunk_in;
+-        rk->pimChunkOutputBytes = chunk_out;
+-        rk->pimChunkCaCmds = chunk_ca_cmds;
+-        if (!rk->pimEvent.scheduled()) {
++        if (rk->inPimIdleState() && rk->pimChunksRemaining == 0 &&
++            !rk->pimEvent.scheduled() && rk->pimQueue.empty()) {
++            rk->pimChunksRemaining = num_chunks;
++            rk->pimChunkDuration = chunk_dur;
++            rk->pimInterChunkGap = inter_chunk_gap_ticks;
++            rk->pimChunkMacs = chunk_macs;
++            rk->pimChunkMatrixBytes = chunk_bytes;
++            rk->pimChunkInputBytes = chunk_in;
++            rk->pimChunkOutputBytes = chunk_out;
++            rk->pimChunkCaCmds = chunk_ca_cmds;
+             schedule(rk->pimEvent, curTick() + start_delay_ticks);
++        } else {
++            rk->pimQueue.push_back(Rank::PimJob{
++                num_chunks, chunk_dur, inter_chunk_gap_ticks,
++                chunk_macs, chunk_bytes, chunk_in, chunk_out, chunk_ca_cmds
++            });
+         }
+     }
+ }
+@@ -2291,7 +2309,7 @@ DRAMInterface::isPimIdle() const
+ {
+     for (const auto *rk : ranks) {
+         if (!rk->inPimIdleState() || rk->pimChunksRemaining > 0 ||
+-            rk->pimEvent.scheduled()) {
++            !rk->pimQueue.empty() || rk->pimEvent.scheduled()) {
+             return false;
+         }
+     }
+diff --git a/src/mem/dram_interface.hh b/src/mem/dram_interface.hh
+index ae25c95993..949d323bd5 100644
+--- a/src/mem/dram_interface.hh
++++ b/src/mem/dram_interface.hh
+@@ -395,6 +395,18 @@ class DRAMInterface : public MemInterface
+         uint64_t pimChunkInputBytes;
+         uint64_t pimChunkOutputBytes;
+         uint32_t pimChunkCaCmds;
++        struct PimJob
++        {
++            uint32_t numChunks;
++            Tick chunkDuration;
++            Tick interChunkGap;
++            uint64_t chunkMacs;
++            uint64_t chunkMatrixBytes;
++            uint64_t chunkInputBytes;
++            uint64_t chunkOutputBytes;
++            uint32_t chunkCaCmds;
++        };
++        std::deque<PimJob> pimQueue;
+         EventFunctionWrapper pimEvent;
+         void processPimEvent();
+         bool inPimIdleState() const { return pimState == PIM_IDLE; }
+-- 
+2.53.0
+
