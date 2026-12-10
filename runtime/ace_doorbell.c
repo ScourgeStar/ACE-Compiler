@@ -139,3 +139,35 @@ void ace_pim_submit_full_decode_layer(const ace_model_config_t *cfg,
     /* 4) SwiGLU FFN Down projection (D x I) */
     ace_pim_submit_async((uint32_t)b_dec, d, inter, ch_mask, 0x3u, 16u, 200u);
 }
+
+void ace_pim_submit_moe_decode_layer(const ace_model_config_t *cfg,
+                                     int num_experts, int top_k,
+                                     int b_dec, int s_dec, uint32_t ch_mask) {
+    if (b_dec <= 0 || ch_mask == 0) return;
+    const uint32_t d = (uint32_t)cfg->hidden_size;
+    const uint32_t q_dim = (uint32_t)(cfg->num_q_heads * cfg->head_dim);
+    const uint32_t kv_dim = (uint32_t)(cfg->num_kv_heads * cfg->head_dim);
+    const uint32_t inter = (uint32_t)cfg->intermediate_size;
+    const uint32_t gqa_ratio = (uint32_t)(cfg->num_q_heads / cfg->num_kv_heads);
+
+    /* 1) Attention linear projections (Q + K + V + O) */
+    ace_pim_submit_async((uint32_t)b_dec, q_dim + 2u * kv_dim + d, d, ch_mask, 0x3u, 16u, 200u);
+    /* 2) Per-request GQA KV-Cache Attention (2 * B_dec * S_dec x kv_dim, M_eff = Hq/Hkv) */
+    uint32_t kv_rows = (uint32_t)(b_dec * 2 * s_dec);
+    uint32_t att_chunks = (kv_rows >= 8192u) ? 32u : 16u;
+    ace_pim_submit_async(gqa_ratio, kv_rows, kv_dim, ch_mask, 0x3u, att_chunks, 200u);
+
+    /* 3) MoE Top-K Expert FFN: expected unique activated experts E_act across batch B_dec
+     *    E_act = round(E * (1 - ((E - K)/E)^B_dec)), each serving ceil(B_dec * K / E_act) tokens! */
+    double p_miss = 1.0;
+    double single_miss = (double)(num_experts - top_k) / (double)num_experts;
+    for (int i = 0; i < b_dec; ++i) p_miss *= single_miss;
+    int e_act = (int)((double)num_experts * (1.0 - p_miss) + 0.5);
+    if (e_act < top_k) e_act = top_k;
+    if (e_act > num_experts) e_act = num_experts;
+    uint32_t b_per_exp = (uint32_t)((b_dec * top_k + e_act - 1) / e_act);
+
+    /* Submit aggregated active-expert Gate+Up (E_act * 2*I x D) and Down (E_act * D x I) */
+    ace_pim_submit_async(b_per_exp, (uint32_t)e_act * 2u * inter, d, ch_mask, 0x3u, 64u, 200u);
+    ace_pim_submit_async(b_per_exp, (uint32_t)e_act * d, inter, ch_mask, 0x3u, 32u, 200u);
+}

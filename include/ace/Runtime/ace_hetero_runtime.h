@@ -158,6 +158,9 @@ uint64_t ace_pim_get_submit_count(void);
 void     ace_pim_reset_counters(void);
 void     ace_pim_submit_full_decode_layer(const ace_model_config_t *cfg,
                                           int b_dec, int s_dec, uint32_t ch_mask);
+void     ace_pim_submit_moe_decode_layer(const ace_model_config_t *cfg,
+                                         int num_experts, int top_k,
+                                         int b_dec, int s_dec, uint32_t ch_mask);
 
 /* ---- Paged KV-Cache Pool Manager (`runtime/ace_kv_pool.c`) ---- */
 void ace_kv_pool_init(ace_kv_pool_t *pool, ace_kv_pool_policy_t policy,

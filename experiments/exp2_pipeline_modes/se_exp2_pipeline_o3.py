@@ -169,6 +169,10 @@ class AceDoorbellCacheHierarchy(PrivateL1SharedL2CacheHierarchy):
 def build_memory(args):
     if args.dram == "ddr5_4ch":
         cls, n_ch = DDR5_4400_ServerDIMM, 4
+    elif args.dram == "ddr5_8ch":
+        cls, n_ch = DDR5_4400_ServerDIMM, 8
+    elif args.dram == "ddr4_4ch":
+        cls, n_ch = DDR4_2400_16x4, 4
     elif args.dram == "ddr4_2ch":
         cls, n_ch = DDR4_2400_16x4, 2
     else:
@@ -277,7 +281,7 @@ def parse_stats_block(stats_path: Path, n_ch: int = 4, block_idx: int = 1) -> di
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dram", choices=("ddr5_4ch", "ddr4_2ch"), default="ddr5_4ch")
+    parser.add_argument("--dram", choices=("ddr5_4ch", "ddr5_8ch", "ddr4_4ch", "ddr4_2ch"), default="ddr5_4ch")
     parser.add_argument(
         "--placement",
         choices=("shared_ddr", "isolated_ch", "dual_row_buffer"),
