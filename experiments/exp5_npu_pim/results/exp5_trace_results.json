@@ -1,0 +1,1019 @@
+{
+  "qwen_conv_platforms": [
+    {
+      "hw_key": "x86_ace_ddr5_4ch",
+      "hw_name": "x86 ACE (16-Core) + DDR5-4ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 34.2,
+          "goodput_rps": 0.03419990187072118,
+          "tok_s": 147.7033061970613,
+          "ttft_p95_ms": 11517.64147631824,
+          "tpot_p95_ms": 228.17803685661335,
+          "fallback_pct": 98.51401231139498,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 10274,
+            "host_only": 681118
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 61.58,
+          "goodput_rps": 0.09853204497625483,
+          "tok_s": 236.33567014486195,
+          "ttft_p95_ms": 17662.522225886583,
+          "tpot_p95_ms": 277.3586166367102,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 22250,
+            "serial_3e": 81002,
+            "pim_all_ch": 800573
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 56.64,
+          "goodput_rps": 0.09062779171470545,
+          "tok_s": 236.3358558955701,
+          "ttft_p95_ms": 29501.637415394187,
+          "tpot_p95_ms": 84.61006531134552,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 5.375578497686009,
+          "mode_counts": {
+            "mode_c_full": 13281,
+            "shared_uniso": 39260,
+            "pim_all_ch": 677799
+          }
+        },
+        "static_iso": {
+          "slo_pct": 57.39,
+          "goodput_rps": 0.12625414026809428,
+          "tok_s": 324.9382722693976,
+          "ttft_p95_ms": 29130.72737378627,
+          "tpot_p95_ms": 63.88872428503755,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "iso_2+2_idle": 5022,
+            "static_2+2": 47236,
+            "iso_2+2_dec": 323434
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 58.15,
+          "goodput_rps": 0.12793256219399698,
+          "tok_s": 324.95471409304105,
+          "ttft_p95_ms": 27855.924523457885,
+          "tpot_p95_ms": 63.81446931416599,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 9253,
+            "iso_2+2_3e_pp": 42974,
+            "pim_all_ch": 523221,
+            "iso_1+3_3e_pp": 73
+          }
+        }
+      }
+    },
+    {
+      "hw_key": "int_npu_lpddr5x_8ch",
+      "hw_name": "CPU + Integrated NPU (32 TF) + LPDDR5X-8ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 0.0,
+          "goodput_rps": 0.0,
+          "tok_s": 177.23759064637576,
+          "ttft_p95_ms": 5949.029336169362,
+          "tpot_p95_ms": 154.40310609391565,
+          "fallback_pct": 99.01206900975956,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 5775,
+            "host_only": 578780
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 73.51,
+          "goodput_rps": 0.14702410259174228,
+          "tok_s": 295.41570334244324,
+          "ttft_p95_ms": 11003.597540408373,
+          "tpot_p95_ms": 196.8281950680539,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 16475,
+            "serial_3e": 87043,
+            "pim_all_ch": 701122
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 81.23,
+          "goodput_rps": 0.24369009941875344,
+          "tok_s": 443.11137077706167,
+          "ttft_p95_ms": 11919.09815672785,
+          "tpot_p95_ms": 47.04556735619903,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 9.192233964511944,
+          "mode_counts": {
+            "mode_c_full": 6704,
+            "shared_uniso": 45987,
+            "pim_all_ch": 447590
+          }
+        },
+        "static_iso": {
+          "slo_pct": 79.48,
+          "goodput_rps": 0.23841886240409682,
+          "tok_s": 443.0719083976078,
+          "ttft_p95_ms": 12600.303697045892,
+          "tpot_p95_ms": 89.91765320106248,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "iso_4+4_idle": 1370,
+            "static_4+4": 51240,
+            "iso_4+4_dec": 239888
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 65.31,
+          "goodput_rps": 0.27428950821112336,
+          "tok_s": 620.3274148315502,
+          "ttft_p95_ms": 31979.0067964606,
+          "tpot_p95_ms": 69.25180316118008,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 1447,
+            "iso_4+4_3e_pp": 44200,
+            "pim_all_ch": 232175,
+            "iso_2+6_3e_pp": 6224
+          }
+        }
+      }
+    },
+    {
+      "hw_key": "int_npu_ddr5_4ch",
+      "hw_name": "CPU + Integrated NPU (48 TF) + DDR5-4ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 67.21,
+          "goodput_rps": 0.20156415963348015,
+          "tok_s": 442.96649623836413,
+          "ttft_p95_ms": 7244.555482477881,
+          "tpot_p95_ms": 128.72424578453814,
+          "fallback_pct": 99.91234467476369,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 250,
+            "host_only": 284958
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 79.04,
+          "goodput_rps": 0.23712286005744554,
+          "tok_s": 443.1165346502115,
+          "ttft_p95_ms": 10175.235194090754,
+          "tpot_p95_ms": 152.18662072845868,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 10176,
+            "serial_3e": 92994,
+            "pim_all_ch": 548252
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 67.42,
+          "goodput_rps": 0.4044909918330511,
+          "tok_s": 886.1588289104299,
+          "ttft_p95_ms": 38699.21528116055,
+          "tpot_p95_ms": 41.457769327695765,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 20.74282317390335,
+          "mode_counts": {
+            "mode_c_full": 1456,
+            "shared_uniso": 50247,
+            "pim_all_ch": 190535
+          }
+        },
+        "static_iso": {
+          "slo_pct": 81.42,
+          "goodput_rps": 0.3582029537036039,
+          "tok_s": 649.8146936752593,
+          "ttft_p95_ms": 12504.919602185488,
+          "tpot_p95_ms": 81.96811895238255,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "iso_2+2_idle": 496,
+            "static_2+2": 51839,
+            "iso_2+2_dec": 173325
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 85.6,
+          "goodput_rps": 0.376634860732678,
+          "tok_s": 649.8875441384004,
+          "ttft_p95_ms": 10783.44734006375,
+          "tpot_p95_ms": 55.636365276740655,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 2927,
+            "iso_2+2_3e_pp": 45178,
+            "pim_all_ch": 347087,
+            "iso_1+3_3e_pp": 4467
+          }
+        }
+      }
+    },
+    {
+      "hw_key": "pcie5_npu_ddr5_4ch",
+      "hw_name": "CPU + Discrete PCIe5 NPU (48 TF, 32 GB/s) + DDR5-4ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 93.8,
+          "goodput_rps": 0.6940228372969836,
+          "tok_s": 1092.8546031337696,
+          "ttft_p95_ms": 6511.059950204566,
+          "tpot_p95_ms": 72.7135173885829,
+          "fallback_pct": 99.88056093702788,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 336,
+            "host_only": 280979
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 81.19,
+          "goodput_rps": 0.4546383898306414,
+          "tok_s": 827.0942970708192,
+          "ttft_p95_ms": 17713.610562618822,
+          "tpot_p95_ms": 116.93225506045634,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 1712,
+            "serial_3e": 100784,
+            "pim_all_ch": 258453
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 96.65,
+          "goodput_rps": 0.7151439788131863,
+          "tok_s": 1092.9067062364054,
+          "ttft_p95_ms": 5054.951989006251,
+          "tpot_p95_ms": 39.01646099209844,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 1007,
+            "pcie_unmanaged": 51619,
+            "pim_all_ch": 243042
+          }
+        },
+        "static_iso": {
+          "slo_pct": 96.65,
+          "goodput_rps": 0.7151440252558454,
+          "tok_s": 1092.9067772116148,
+          "ttft_p95_ms": 5054.951989006251,
+          "tpot_p95_ms": 35.036220652511815,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 1020,
+            "pcie_2engine": 51605,
+            "pim_all_ch": 243822
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 99.42,
+          "goodput_rps": 0.7356435998816012,
+          "tok_s": 1092.9119257004631,
+          "ttft_p95_ms": 3173.7194448877126,
+          "tpot_p95_ms": 35.97350187551487,
+          "fallback_pct": 1.0752561396889775,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 1248,
+            "pcie_3e_allch": 51797,
+            "pim_all_ch": 282575,
+            "fallback_npu": 33,
+            "fallback_host": 3615
+          }
+        }
+      }
+    },
+    {
+      "hw_key": "cxl3_npu_ddr5_4ch",
+      "hw_name": "CPU + Discrete CXL 3.0 NPU (48 TF, 64 GB/s) + DDR5-4ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 86.13,
+          "goodput_rps": 0.7319065597999881,
+          "tok_s": 1255.1414012995042,
+          "ttft_p95_ms": 11486.622821049765,
+          "tpot_p95_ms": 73.25324174715206,
+          "fallback_pct": 99.94727253241882,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 123,
+            "host_only": 233152
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 94.19,
+          "goodput_rps": 0.43326381376058604,
+          "tok_s": 679.4211844831074,
+          "ttft_p95_ms": 6370.202703017741,
+          "tpot_p95_ms": 97.52638896766963,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 4740,
+            "serial_3e": 98463,
+            "pim_all_ch": 405720
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 93.54,
+          "goodput_rps": 0.7949934207302881,
+          "tok_s": 1255.329202130884,
+          "ttft_p95_ms": 6784.136419583112,
+          "tpot_p95_ms": 53.4393415894698,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 516,
+            "pcie_unmanaged": 51791,
+            "pim_all_ch": 182035
+          }
+        },
+        "static_iso": {
+          "slo_pct": 93.54,
+          "goodput_rps": 0.7949937717537303,
+          "tok_s": 1255.3297564121724,
+          "ttft_p95_ms": 6798.543047444895,
+          "tpot_p95_ms": 40.961406469774936,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 534,
+            "pcie_2engine": 51766,
+            "pim_all_ch": 184476
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 98.76,
+          "goodput_rps": 0.8393647085308727,
+          "tok_s": 1255.3391887441549,
+          "ttft_p95_ms": 3526.750627057627,
+          "tpot_p95_ms": 38.738367135599255,
+          "fallback_pct": 2.8154179002505124,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 545,
+            "pcie_3e_allch": 52220,
+            "pim_all_ch": 220347,
+            "fallback_host": 7872,
+            "fallback_npu": 40
+          }
+        }
+      }
+    }
+  ],
+  "qwen_code_platforms": [
+    {
+      "hw_key": "x86_ace_ddr5_4ch",
+      "hw_name": "x86 ACE (16-Core) + DDR5-4ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 21.2870610739172,
+          "goodput_rps": 0.008515077954293973,
+          "tok_s": 82.80292442222515,
+          "ttft_p95_ms": 436129.02838855237,
+          "tpot_p95_ms": 277.74506373568016,
+          "fallback_pct": 73.35915050155432,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 45335,
+            "host_only": 124836
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 27.91364940565651,
+          "goodput_rps": 0.01116663682193776,
+          "tok_s": 82.80918788056844,
+          "ttft_p95_ms": 434344.97634992003,
+          "tpot_p95_ms": 281.0230049913128,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 50590,
+            "pim_all_ch": 63843,
+            "serial_3e": 67139
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 47.99836043175297,
+          "goodput_rps": 0.01920134897205926,
+          "tok_s": 82.80910511960496,
+          "ttft_p95_ms": 440155.71039942093,
+          "tpot_p95_ms": 83.22932976074351,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 14.347361864934603,
+          "mode_counts": {
+            "mode_c_full": 43263,
+            "pim_all_ch": 53002,
+            "shared_uniso": 16125
+          }
+        },
+        "static_iso": {
+          "slo_pct": 50.12979915288974,
+          "goodput_rps": 0.02005351700138167,
+          "tok_s": 82.80705498145839,
+          "ttft_p95_ms": 393826.34748517536,
+          "tpot_p95_ms": 63.542222484857554,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "iso_2+2_idle": 43136,
+            "iso_2+2_dec": 51498,
+            "static_2+2": 16301
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 54.16040442683427,
+          "goodput_rps": 0.021666449481025373,
+          "tok_s": 82.80920271130665,
+          "ttft_p95_ms": 365280.91702201776,
+          "tpot_p95_ms": 63.45345840268468,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 44013,
+            "pim_all_ch": 59183,
+            "iso_2+2_3e_pp": 15470,
+            "iso_1+3_3e_pp": 8
+          }
+        }
+      }
+    },
+    {
+      "hw_key": "int_npu_lpddr5x_8ch",
+      "hw_name": "CPU + Integrated NPU (32 TF) + LPDDR5X-8ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 0.0,
+          "goodput_rps": 0.0,
+          "tok_s": 62.10301436847874,
+          "ttft_p95_ms": 53805.473281003535,
+          "tpot_p95_ms": 167.84237407147884,
+          "fallback_pct": 69.63452397578583,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 63053,
+            "host_only": 144594
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 28.979368766224894,
+          "goodput_rps": 0.01738870528927827,
+          "tok_s": 124.20843189842316,
+          "ttft_p95_ms": 312782.5133158881,
+          "tpot_p95_ms": 201.67700367917618,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 47930,
+            "pim_all_ch": 58110,
+            "serial_3e": 69762
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 50.85394179532723,
+          "goodput_rps": 0.05080820344688922,
+          "tok_s": 206.81496959070358,
+          "ttft_p95_ms": 238033.06945047434,
+          "tpot_p95_ms": 46.966949157069855,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 21.431639534384264,
+          "mode_counts": {
+            "mode_c_full": 39139,
+            "pim_all_ch": 34027,
+            "shared_uniso": 19958
+          }
+        },
+        "static_iso": {
+          "slo_pct": 62.97308375461129,
+          "goodput_rps": 0.03778532198148057,
+          "tok_s": 124.20552639243458,
+          "ttft_p95_ms": 244734.49993643723,
+          "tpot_p95_ms": 79.36276499691762,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "iso_4+4_idle": 36335,
+            "iso_4+4_dec": 50175,
+            "static_4+4": 23149
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 61.16955868288017,
+          "goodput_rps": 0.06115323457010937,
+          "tok_s": 206.94590600318716,
+          "ttft_p95_ms": 190659.93651201017,
+          "tpot_p95_ms": 69.178349275444,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 32737,
+            "pim_all_ch": 45590,
+            "iso_4+4_3e_pp": 26433,
+            "iso_2+6_3e_pp": 147
+          }
+        }
+      }
+    },
+    {
+      "hw_key": "int_npu_ddr5_4ch",
+      "hw_name": "CPU + Integrated NPU (48 TF) + DDR5-4ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 49.47397185407843,
+          "goodput_rps": 0.02473715350699373,
+          "tok_s": 103.50127501035816,
+          "ttft_p95_ms": 72545.2755439058,
+          "tpot_p95_ms": 127.82006541704042,
+          "fallback_pct": 71.06525911708253,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 55476,
+            "host_only": 136252
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 48.69517693673999,
+          "goodput_rps": 0.02435005139759818,
+          "tok_s": 103.51104365737683,
+          "ttft_p95_ms": 112028.24078040384,
+          "tpot_p95_ms": 155.11713611600655,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 62680,
+            "pim_all_ch": 88689,
+            "serial_3e": 55546
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 50.6899849706244,
+          "goodput_rps": 0.08097946712599759,
+          "tok_s": 330.69338341192815,
+          "ttft_p95_ms": 170460.6212278423,
+          "tpot_p95_ms": 36.983511371967886,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 26.720996565574247,
+          "mode_counts": {
+            "mode_c_full": 36009,
+            "pim_all_ch": 26934,
+            "shared_uniso": 22952
+          }
+        },
+        "static_iso": {
+          "slo_pct": 56.42847383522339,
+          "goodput_rps": 0.056409096701033015,
+          "tok_s": 206.93006498466934,
+          "ttft_p95_ms": 220740.01122669037,
+          "tpot_p95_ms": 61.742232840621114,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "iso_2+2_idle": 30800,
+            "iso_2+2_dec": 35836,
+            "static_2+2": 28367
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 52.466183904905044,
+          "goodput_rps": 0.0838157112611268,
+          "tok_s": 330.6882097162847,
+          "ttft_p95_ms": 163392.5812167949,
+          "tpot_p95_ms": 55.62544358785697,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 29964,
+            "pim_all_ch": 29636,
+            "iso_2+2_3e_pp": 28758,
+            "iso_1+3_3e_pp": 302
+          }
+        }
+      }
+    },
+    {
+      "hw_key": "pcie5_npu_ddr5_4ch",
+      "hw_name": "CPU + Discrete PCIe5 NPU (48 TF, 32 GB/s) + DDR5-4ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 61.22421095778112,
+          "goodput_rps": 0.1223309593908515,
+          "tok_s": 413.6051505888391,
+          "ttft_p95_ms": 130426.97304876428,
+          "tpot_p95_ms": 70.24167329072952,
+          "fallback_pct": 75.65500722582027,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 36387,
+            "host_only": 113077
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 71.00696816504987,
+          "goodput_rps": 0.08521314694001494,
+          "tok_s": 248.4153269932768,
+          "ttft_p95_ms": 145719.1260168217,
+          "tpot_p95_ms": 102.04022916716833,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 47680,
+            "pim_all_ch": 57007,
+            "serial_3e": 70087
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 64.62631507036481,
+          "goodput_rps": 0.1291674904810861,
+          "tok_s": 413.7295890337238,
+          "ttft_p95_ms": 121453.1559411562,
+          "tpot_p95_ms": 32.99730029676674,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 30278,
+            "pim_all_ch": 33430,
+            "pcie_unmanaged": 28807
+          }
+        },
+        "static_iso": {
+          "slo_pct": 64.62631507036481,
+          "goodput_rps": 0.1291674904810861,
+          "tok_s": 413.7295890337238,
+          "ttft_p95_ms": 121453.1559411562,
+          "tpot_p95_ms": 32.89416523620246,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 30287,
+            "pim_all_ch": 33388,
+            "pcie_2engine": 28798
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 55.34909140592977,
+          "goodput_rps": 0.1656741032731565,
+          "tok_s": 619.6078137909345,
+          "ttft_p95_ms": 129090.6854860587,
+          "tpot_p95_ms": 35.47942223662558,
+          "fallback_pct": 0.008844637622561408,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 26389,
+            "pim_all_ch": 20296,
+            "pcie_3e_allch": 32452,
+            "fallback_npu": 7
+          }
+        }
+      }
+    },
+    {
+      "hw_key": "cxl3_npu_ddr5_4ch",
+      "hw_name": "CPU + Discrete CXL 3.0 NPU (48 TF, 64 GB/s) + DDR5-4ch PIM",
+      "peaks": {
+        "host_only": {
+          "slo_pct": 50.8812679327777,
+          "goodput_rps": 0.12182328121126987,
+          "tok_s": 495.61577475541355,
+          "ttft_p95_ms": 169760.55672472063,
+          "tpot_p95_ms": 69.72947345235416,
+          "fallback_pct": 77.10236311156218,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 31811,
+            "host_only": 107116
+          }
+        },
+        "serial_3e": {
+          "slo_pct": 58.30031425058068,
+          "goodput_rps": 0.08737298101954319,
+          "tok_s": 310.2265842184723,
+          "ttft_p95_ms": 160448.71476704068,
+          "tpot_p95_ms": 100.798692506738,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 40706,
+            "pim_all_ch": 40724,
+            "serial_3e": 76783
+          }
+        },
+        "shared_uniso": {
+          "slo_pct": 53.83249077742861,
+          "goodput_rps": 0.12895877025891891,
+          "tok_s": 495.88293359226105,
+          "ttft_p95_ms": 137954.55375204002,
+          "tpot_p95_ms": 32.42104867627708,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 28484,
+            "pim_all_ch": 23343,
+            "pcie_unmanaged": 30412
+          }
+        },
+        "static_iso": {
+          "slo_pct": 53.83249077742861,
+          "goodput_rps": 0.12895877025891891,
+          "tok_s": 495.88293359226105,
+          "ttft_p95_ms": 137954.55375204002,
+          "tpot_p95_ms": 32.32857189488572,
+          "fallback_pct": 0.0,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 28486,
+            "pim_all_ch": 23310,
+            "pcie_2engine": 30410
+          }
+        },
+        "ace_compiler": {
+          "slo_pct": 48.25795873753245,
+          "goodput_rps": 0.17306971840341345,
+          "tok_s": 742.3776570427897,
+          "ttft_p95_ms": 182112.24776952155,
+          "tpot_p95_ms": 35.09940967839039,
+          "fallback_pct": 0.010976948408342482,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 21485,
+            "pim_all_ch": 14189,
+            "pcie_3e_allch": 37198,
+            "fallback_npu": 8
+          }
+        }
+      }
+    }
+  ],
+  "pcie_sensitivity": {
+    "integrated_ref_goodput": 0.0838157112611268,
+    "links": [
+      {
+        "label": "PCIe Gen4 x8 (16 GB/s, 2.5 us)",
+        "bw_gbps": 16.0,
+        "ace_peak": {
+          "slo_pct": 53.80516463997814,
+          "goodput_rps": 0.1610103163765308,
+          "tok_s": 619.4446296026972,
+          "ttft_p95_ms": 143190.25715525402,
+          "tpot_p95_ms": 27.90250887494625,
+          "fallback_pct": 0.007737342996415031,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 27618,
+            "pim_all_ch": 18739,
+            "pcie_3e_allch": 31183,
+            "fallback_npu": 6
+          }
+        }
+      },
+      {
+        "label": "PCIe Gen5 x8 (32 GB/s, 1.5 us)",
+        "bw_gbps": 32.0,
+        "ace_peak": {
+          "slo_pct": 55.5130482306326,
+          "goodput_rps": 0.16617052835408277,
+          "tok_s": 619.6289193116153,
+          "ttft_p95_ms": 127118.78548640851,
+          "tpot_p95_ms": 35.491097941409265,
+          "fallback_pct": 0.006287251967909866,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 25860,
+            "pim_all_ch": 20674,
+            "pcie_3e_allch": 32987,
+            "fallback_npu": 5
+          }
+        }
+      },
+      {
+        "label": "CXL 3.0 / PCIe5 x16 (64 GB/s, 0.9 us)",
+        "bw_gbps": 64.0,
+        "ace_peak": {
+          "slo_pct": 42.86104659106435,
+          "goodput_rps": 0.1705931015426875,
+          "tok_s": 823.8942027146172,
+          "ttft_p95_ms": 228504.87229359872,
+          "tpot_p95_ms": 35.16118117189035,
+          "fallback_pct": 0.0100726670983524,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 20904,
+            "pcie_3e_allch": 37714,
+            "pim_all_ch": 10870,
+            "fallback_npu": 7
+          }
+        }
+      },
+      {
+        "label": "CXL 3.1 / Coherent Fabric (128 GB/s, 0.5 us)",
+        "bw_gbps": 128.0,
+        "ace_peak": {
+          "slo_pct": 43.708156852028964,
+          "goodput_rps": 0.17398213390497774,
+          "tok_s": 823.9766668533446,
+          "ttft_p95_ms": 223104.9284334071,
+          "tpot_p95_ms": 34.858814093531166,
+          "fallback_pct": 0.008616604196286244,
+          "jedec_unsafe_pct": 0.0,
+          "mode_counts": {
+            "mode_c_full": 20929,
+            "pcie_3e_allch": 37695,
+            "pim_all_ch": 11003,
+            "fallback_npu": 6
+          }
+        }
+      }
+    ]
+  },
+  "phase_diagram_lpddr5x": [
+    {
+      "s_dec": 128,
+      "b_dec": 1,
+      "async_steps": 4,
+      "host_only_ms": 616.2,
+      "serial_3e_ms": 359.5,
+      "shared_unsafe": true,
+      "static_2e_ms": 327.4,
+      "ace_3e_ms": 277.3,
+      "ace_mode": "iso_4+4_3e_pp",
+      "vs_host": 2.22,
+      "vs_serial": 1.3,
+      "vs_static_2e": 1.18
+    },
+    {
+      "s_dec": 128,
+      "b_dec": 16,
+      "async_steps": 2,
+      "host_only_ms": 368.6,
+      "serial_3e_ms": 368.5,
+      "shared_unsafe": true,
+      "static_2e_ms": 327.4,
+      "ace_3e_ms": 277.3,
+      "ace_mode": "iso_4+4_3e_pp",
+      "vs_host": 1.33,
+      "vs_serial": 1.33,
+      "vs_static_2e": 1.18
+    },
+    {
+      "s_dec": 128,
+      "b_dec": 64,
+      "async_steps": 1,
+      "host_only_ms": 263.8,
+      "serial_3e_ms": 505.0,
+      "shared_unsafe": true,
+      "static_2e_ms": 546.7,
+      "ace_3e_ms": 263.8,
+      "ace_mode": "fallback_npu",
+      "vs_host": 1.0,
+      "vs_serial": 1.91,
+      "vs_static_2e": 2.07
+    },
+    {
+      "s_dec": 128,
+      "b_dec": 128,
+      "async_steps": 1,
+      "host_only_ms": 298.0,
+      "serial_3e_ms": 778.0,
+      "shared_unsafe": true,
+      "static_2e_ms": 1092.7,
+      "ace_3e_ms": 298.0,
+      "ace_mode": "fallback_npu",
+      "vs_host": 1.0,
+      "vs_serial": 2.61,
+      "vs_static_2e": 3.67
+    },
+    {
+      "s_dec": 2048,
+      "b_dec": 1,
+      "async_steps": 4,
+      "host_only_ms": 620.0,
+      "serial_3e_ms": 360.6,
+      "shared_unsafe": true,
+      "static_2e_ms": 327.4,
+      "ace_3e_ms": 277.3,
+      "ace_mode": "iso_4+4_3e_pp",
+      "vs_host": 2.24,
+      "vs_serial": 1.3,
+      "vs_static_2e": 1.18
+    },
+    {
+      "s_dec": 2048,
+      "b_dec": 16,
+      "async_steps": 5,
+      "host_only_ms": 833.6,
+      "serial_3e_ms": 594.9,
+      "shared_unsafe": true,
+      "static_2e_ms": 726.3,
+      "ace_3e_ms": 522.3,
+      "ace_mode": "iso_2+6_3e_pp",
+      "vs_host": 1.6,
+      "vs_serial": 1.14,
+      "vs_static_2e": 1.39
+    },
+    {
+      "s_dec": 2048,
+      "b_dec": 64,
+      "async_steps": 1,
+      "host_only_ms": 301.3,
+      "serial_3e_ms": 522.2,
+      "shared_unsafe": true,
+      "static_2e_ms": 581.1,
+      "ace_3e_ms": 301.3,
+      "ace_mode": "fallback_npu",
+      "vs_host": 1.0,
+      "vs_serial": 1.73,
+      "vs_static_2e": 1.93
+    },
+    {
+      "s_dec": 2048,
+      "b_dec": 128,
+      "async_steps": 1,
+      "host_only_ms": 374.1,
+      "serial_3e_ms": 812.4,
+      "shared_unsafe": true,
+      "static_2e_ms": 1161.6,
+      "ace_3e_ms": 374.1,
+      "ace_mode": "fallback_npu",
+      "vs_host": 1.0,
+      "vs_serial": 2.17,
+      "vs_static_2e": 3.1
+    },
+    {
+      "s_dec": 16384,
+      "b_dec": 1,
+      "async_steps": 4,
+      "host_only_ms": 648.5,
+      "serial_3e_ms": 368.7,
+      "shared_unsafe": true,
+      "static_2e_ms": 327.4,
+      "ace_3e_ms": 277.3,
+      "ace_mode": "iso_4+4_3e_pp",
+      "vs_host": 2.34,
+      "vs_serial": 1.33,
+      "vs_static_2e": 1.18
+    },
+    {
+      "s_dec": 16384,
+      "b_dec": 16,
+      "async_steps": 1,
+      "host_only_ms": 347.6,
+      "serial_3e_ms": 336.6,
+      "shared_unsafe": true,
+      "static_2e_ms": 327.4,
+      "ace_3e_ms": 277.3,
+      "ace_mode": "iso_4+4_3e_pp",
+      "vs_host": 1.25,
+      "vs_serial": 1.21,
+      "vs_static_2e": 1.18
+    },
+    {
+      "s_dec": 16384,
+      "b_dec": 64,
+      "async_steps": 1,
+      "host_only_ms": 776.2,
+      "serial_3e_ms": 650.6,
+      "shared_unsafe": true,
+      "static_2e_ms": 838.0,
+      "ace_3e_ms": 558.3,
+      "ace_mode": "iso_2+6_3e_pp",
+      "vs_host": 1.39,
+      "vs_serial": 1.17,
+      "vs_static_2e": 1.5
+    },
+    {
+      "s_dec": 16384,
+      "b_dec": 128,
+      "async_steps": 1,
+      "host_only_ms": 1361.6,
+      "serial_3e_ms": 1069.3,
+      "shared_unsafe": true,
+      "static_2e_ms": 1675.4,
+      "ace_3e_ms": 1031.7,
+      "ace_mode": "iso_1+7_3e_pp",
+      "vs_host": 1.32,
+      "vs_serial": 1.04,
+      "vs_static_2e": 1.62
+    }
+  ]
+}

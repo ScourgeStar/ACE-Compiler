@@ -186,6 +186,70 @@ def ACE_SchedulePlanOp : ACE_Op<"schedule_plan", []> {
   );
 }
 
+def ACE_NPUGEMMOp : ACE_Op<"npu_gemm", []> {
+  let summary = "Offload a compute-bound Prefill GEMM to an Integrated or PCIe/CXL NPU systolic engine";
+  let description = [{
+    Generalizes ACE-Compiler's Prefill compute target beyond x86 ACE to on-die
+    Integrated NPUs (sharing DDR/LPDDR channels with PIM) and discrete PCIe/CXL
+    NPUs (private memory + explicit link KV transfer). Carries on-chip SRAM
+    double-buffering budget, channel mask, interconnect mode, and fused PIM-KV
+    DMA scatter-gather metadata. Lowers to `ace_runtime_submit_npu_gemm`.
+  }];
+  let arguments = (ins
+    AnyMemRef:$lhs,
+    AnyMemRef:$rhs,
+    AnyMemRef:$out,
+    I32Attr:$m_dim,
+    I32Attr:$n_dim,
+    I32Attr:$k_dim,
+    I32Attr:$host_engine_kind,
+    I32Attr:$channel_mask,
+    I32Attr:$sram_bytes,
+    BoolAttr:$fused_pim_kv_dma
+  );
+}
+
+def ACE_DMABarrierOp : ACE_Op<"dma_barrier", []> {
+  let summary = "Non-coherent NPU SRAM/DMA synchronization fence and cross-pool KV visibility barrier";
+  let description = [{
+    Generalizes host CLWB/SFENCE KV publication to software-managed NPU SRAM and
+    non-coherent DMA engines. Enforces DMA completion before flipping Ping-Pong
+    pools or triggering Epoch-Staged KV DMA transfer across DRAM pools / PCIe/CXL.
+  }];
+  let arguments = (ins
+    I32Attr:$engine_mask,
+    I32Attr:$dma_kv_policy,
+    I32Attr:$layer_id,
+    I64Attr:$kv_bytes
+  );
+}
+
+def ACE_HeteroDevicePlanOp : ACE_Op<"hetero_device_plan", []> {
+  let summary = "Generalized 3-engine (CPU Control/Non-GEMM + Host ACE/NPU + DDR/LPDDR-PIM) schedule plan";
+  let description = [{
+    Additive extension of `ace.schedule_plan` for multi-backend CPU/NPU + PIM
+    parallelism. Encodes host matrix engine (`0=x86_ace`, `1=integrated_npu`,
+    `2=pcie_npu`), DRAM topology (`0=ddr5`, `1=ddr4`, `2=lpddr5x`), adaptive
+    channel split masks, on-chip SRAM double-buffer budget, non-coherent DMA KV
+    policy (`0=direct`, `1=epoch_staged`, `2=pingpong`), link bandwidth, and
+    3-engine latency predictions (CPU Non-GEMM, Host Matrix/NPU, PIM Decode).
+  }];
+  let arguments = (ins
+    I32Attr:$host_engine_kind,
+    I32Attr:$dram_kind,
+    I32Attr:$pipeline_mode,
+    I32Attr:$prefill_channel_mask,
+    I32Attr:$pim_channel_mask,
+    I32Attr:$sram_double_buf_bytes,
+    I32Attr:$dma_kv_policy,
+    I32Attr:$pcie_link_gbps,
+    I64Attr:$est_cpu_ns,
+    I64Attr:$est_npu_ns,
+    I64Attr:$est_pim_ns,
+    I64Attr:$est_makespan_ns
+  );
+}
+
 def ACE_HeteroStageOp : ACE_Op<"hetero_stage", [SingleBlockImplicitTerminator<"YieldOp">]> {
   let summary = "Structured region marking a Prefill or Decode stage in the ACE/DDR-PIM pipeline";
   let arguments = (ins

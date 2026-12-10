@@ -45,6 +45,61 @@ typedef enum ace_dtype_kind {
     ACE_DTYPE_INT8 = 2
 } ace_dtype_kind_t;
 
+/* Generalized CPU/NPU + DDR/LPDDR-PIM Multi-Backend Enums (Exp 5 Additive Extension) */
+typedef enum ace_host_engine_kind {
+    ACE_ENGINE_X86_ACE        = 0, /* Host x86 CPU ACE v1.15 Palette 2 matrix engine */
+    ACE_ENGINE_INTEGRATED_NPU = 1, /* On-die Integrated NPU sharing DDR/LPDDR channels with PIM */
+    ACE_ENGINE_PCIE_NPU       = 2  /* Discrete PCIe Gen5 / CXL 3.0 NPU (private mem + link KV DMA) */
+} ace_host_engine_kind_t;
+
+typedef enum ace_dram_kind {
+    ACE_DRAM_DDR5    = 0, /* Server DDR5 32-bit sub-channels */
+    ACE_DRAM_DDR4    = 1, /* Server DDR4 64-bit channels */
+    ACE_DRAM_LPDDR5X = 2  /* AI PC / SoC narrow 16-bit LPDDR5X channels (e.g. 8x16-bit) */
+} ace_dram_kind_t;
+
+typedef enum ace_dma_kv_policy {
+    ACE_DMA_KV_DIRECT       = 0, /* Direct DMA write into Pool 1 (contends with active PIM!) */
+    ACE_DMA_KV_EPOCH_STAGED = 1, /* Stage in Pool 0 / SRAM, DMA copy to Pool 1 post-PIM barrier */
+    ACE_DMA_KV_PINGPONG     = 2  /* Zero-copy Ping-Pong pool rotation (0 cross-pool DMA traffic) */
+} ace_dma_kv_policy_t;
+
+/*
+ * Generalized 3-Engine Schedule Plan emitted by `ace.hetero_device_plan`.
+ * Coordinates CPU (Control/Non-GEMM/Router) + Host Matrix Engine (ACE/NPU) + DDR/LPDDR-PIM.
+ */
+typedef struct __attribute__((aligned(64))) ace_hetero_device_plan {
+    uint32_t host_engine_kind;       /* enum ace_host_engine_kind */
+    uint32_t dram_kind;              /* enum ace_dram_kind */
+    uint32_t pipeline_mode;          /* enum ace_pipeline_mode */
+    uint32_t prefill_ch_mask;        /* Physical DRAM channels for Host ACE / Integrated NPU */
+    uint32_t pim_ch_mask;            /* Complementary physical DRAM channels for PIM Decode */
+    uint32_t sram_double_buf_bytes;  /* On-chip NPU double-buffered SRAM capacity (bytes) */
+    uint32_t dma_kv_policy;          /* enum ace_dma_kv_policy */
+    uint32_t pcie_link_gbps;         /* Discrete NPU interconnect BW (GB/s), 0 if integrated */
+    uint64_t est_cpu_ns;             /* Predicted CPU AVX10.2 Non-GEMM / Router latency (ns) */
+    uint64_t est_npu_ns;             /* Predicted Host ACE / NPU Prefill GEMM + DMA latency (ns) */
+    uint64_t est_pim_ns;             /* Predicted DDR/LPDDR-PIM Decode latency (ns) */
+    uint64_t est_makespan_ns;        /* Predicted 3-engine end-to-end makespan (ns) */
+} ace_hetero_device_plan_t;
+
+/*
+ * NPU Systolic GEMM + Non-Coherent DMA Descriptor (`ace.npu_gemm` -> MMIO BAR).
+ */
+typedef struct __attribute__((aligned(64))) ace_npu_gemm_desc {
+    uint32_t m_dim;
+    uint32_t n_dim;
+    uint32_t k_dim;
+    uint32_t host_engine_kind;       /* 1=integrated_npu, 2=pcie_npu */
+    uint32_t channel_mask;           /* Physical channels for DMA weight/act reads */
+    uint32_t sram_bytes;             /* Double-buffered SRAM tile budget */
+    uint32_t flags;                  /* bit0=fused_pim_kv_dma, bit1=is_pcie_link, bit2=kv_to_pool1 */
+    uint32_t kv_bytes;               /* Fused KV DMA writeback volume (bytes) */
+    uint64_t dma_read_addr;          /* Physical base address for DMA weight/act read bursts */
+    uint64_t dma_write_addr;         /* Physical base address for DMA output / KV writeback */
+    uint64_t dma_read_bytes;         /* Total DRAM read bytes streamed into NPU SRAM */
+} ace_npu_gemm_desc_t;
+
 /*
  * Compiler-emitted memory access profile for a candidate Prefill chunk.
  * Used by the heterogeneous scheduler to estimate shared-DDR contention before

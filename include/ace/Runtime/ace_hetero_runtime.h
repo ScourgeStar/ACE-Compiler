@@ -135,11 +135,33 @@ typedef struct ace_layer_breakdown {
 typedef struct ace_scheduler_ctx {
     ace_schedule_plan_t active_plan;
     int has_plan;
+    ace_hetero_device_plan_t active_device_plan;
+    int has_device_plan;
     uint64_t profile_callbacks;
     uint64_t plan_callbacks;
+    uint64_t device_plan_callbacks;
     uint64_t kv_publish_callbacks;
     uint64_t pim_submit_callbacks;
+    uint64_t npu_submit_callbacks;
+    uint64_t dma_barrier_callbacks;
 } ace_scheduler_ctx_t;
+
+typedef struct ace_async_dag_stats {
+    uint64_t makespan_ticks;
+    uint64_t prefill_done_ticks;
+    uint64_t decode_done_ticks;
+    uint64_t cpu_nongemm_ticks;
+    uint64_t npu_wait_ticks;
+    uint64_t npu_busy_ticks;
+    uint64_t npu_dma_stall_ticks;
+    uint64_t pim_wait_ticks;
+    uint64_t kv_publish_ticks;
+    uint64_t npu_dma_read_bytes;
+    uint64_t npu_dma_write_bytes;
+    uint64_t npu_submits;
+    uint64_t pim_submits;
+    float    h0_checksum;
+} ace_async_dag_stats_t;
 
 /* ---- Allocation utility ---- */
 void *ace_aligned64_alloc(size_t bytes, uint8_t fill_pat);
@@ -224,6 +246,39 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
                                        int layer_id, int pos_offset,
                                        const float *h_in_fp32, float *h_out_fp32,
                                        ace_layer_breakdown_t *bd);
+
+/* ---- NPU Accelerator MMIO Doorbell & Non-Coherent DMA HAL (`runtime/ace_npu_doorbell.c`) ---- */
+uint64_t ace_npu_get_pool0_pa(void);
+uint64_t ace_npu_get_pool1_pa(void);
+uint64_t ace_npu_get_done_tick(void);
+uint64_t ace_npu_get_busy_ticks(void);
+uint64_t ace_npu_get_dma_stall_ticks(void);
+uint64_t ace_npu_get_dma_read_bytes(void);
+uint64_t ace_npu_get_dma_write_bytes(void);
+int      ace_npu_is_busy(void);
+void     ace_npu_submit_gemm_async(uint32_t m_dim, uint32_t n_dim, uint32_t k_dim,
+                                   uint64_t dma_read_pa, uint64_t dma_write_pa,
+                                   uint64_t dma_read_bytes, uint32_t kv_write_bytes,
+                                   uint32_t flags);
+void     ace_npu_dma_kv_transfer_async(uint64_t src_pa, uint64_t dst_pa,
+                                       uint32_t kv_bytes, uint32_t is_pcie_link);
+uint64_t ace_npu_wait_idle(void);
+uint64_t ace_npu_get_submit_count(void);
+void     ace_npu_reset_counters(void);
+
+/* ---- 3-Engine Async DAG Orchestrator (`runtime/ace_async_dag.c`) ---- */
+void ace_run_3engine_layer_epoch(const ace_model_config_t *cfg,
+                                 const ace_layer_weights_t *w,
+                                 ace_layer_workspace_t *ws,
+                                 ace_kv_pool_t *kv_pool,
+                                 int is_moe, int num_experts, int top_k,
+                                 int b_dec, int s_dec,
+                                 uint32_t pim_ch_mask,
+                                 ace_host_engine_kind_t host_engine,
+                                 ace_dma_kv_policy_t dma_kv_policy,
+                                 int serial_mode,
+                                 const float *h_in_fp32, float *h_out_fp32,
+                                 ace_async_dag_stats_t *st);
 
 /* ---- Scheduler Context (`runtime/ace_scheduler.c`) ---- */
 ace_scheduler_ctx_t *ace_scheduler_global(void);

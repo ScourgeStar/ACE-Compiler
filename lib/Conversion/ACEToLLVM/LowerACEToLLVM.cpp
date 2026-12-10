@@ -362,6 +362,86 @@ struct SchedulePlanLowering : public ConvertOpToLLVMPattern<ace::SchedulePlanOp>
   }
 };
 
+struct NPUGEMMLowering : public ConvertOpToLLVMPattern<ace::NPUGEMMOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+  LogicalResult matchAndRewrite(ace::NPUGEMMOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    ModuleOp mod = op->getParentOfType<ModuleOp>();
+    Type ptrTy = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Type i32Ty = rewriter.getI32Type();
+    auto fn = getOrInsertLLVMFunc(
+        mod, rewriter, loc, "ace_runtime_submit_npu_gemm", nullptr,
+        {ptrTy, ptrTy, ptrTy, i32Ty, i32Ty, i32Ty, i32Ty, i32Ty, i32Ty, i32Ty});
+    Value lhsPtr = extractAlignedPtr(rewriter, loc, adaptor.getLhs());
+    Value rhsPtr = extractAlignedPtr(rewriter, loc, adaptor.getRhs());
+    Value outPtr = extractAlignedPtr(rewriter, loc, adaptor.getOut());
+    Value mV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getMDimAttr());
+    Value nV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getNDimAttr());
+    Value kV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getKDimAttr());
+    Value engV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getHostEngineKindAttr());
+    Value chV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getChannelMaskAttr());
+    Value srV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getSramBytesAttr());
+    Value kvV = rewriter.create<LLVM::ConstantOp>(
+        loc, i32Ty, rewriter.getI32IntegerAttr(op.getFusedPimKvDma() ? 1 : 0));
+    rewriter.create<LLVM::CallOp>(
+        loc, fn, ValueRange{lhsPtr, rhsPtr, outPtr, mV, nV, kV, engV, chV, srV, kvV});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct DMABarrierLowering : public ConvertOpToLLVMPattern<ace::DMABarrierOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+  LogicalResult matchAndRewrite(ace::DMABarrierOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    ModuleOp mod = op->getParentOfType<ModuleOp>();
+    Type i32Ty = rewriter.getI32Type();
+    Type i64Ty = rewriter.getI64Type();
+    auto fn = getOrInsertLLVMFunc(
+        mod, rewriter, loc, "ace_runtime_dma_barrier", nullptr,
+        {i32Ty, i32Ty, i32Ty, i64Ty});
+    Value engV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getEngineMaskAttr());
+    Value polV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getDmaKvPolicyAttr());
+    Value layV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getLayerIdAttr());
+    Value kvV = rewriter.create<LLVM::ConstantOp>(loc, i64Ty, op.getKvBytesAttr());
+    rewriter.create<LLVM::CallOp>(loc, fn, ValueRange{engV, polV, layV, kvV});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct HeteroDevicePlanLowering : public ConvertOpToLLVMPattern<ace::HeteroDevicePlanOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+  LogicalResult matchAndRewrite(ace::HeteroDevicePlanOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    ModuleOp mod = op->getParentOfType<ModuleOp>();
+    Type i32Ty = rewriter.getI32Type();
+    Type i64Ty = rewriter.getI64Type();
+    auto fn = getOrInsertLLVMFunc(
+        mod, rewriter, loc, "ace_runtime_apply_device_plan", nullptr,
+        {i32Ty, i32Ty, i32Ty, i32Ty, i32Ty, i32Ty, i32Ty, i32Ty, i64Ty, i64Ty, i64Ty, i64Ty});
+    Value hEng = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getHostEngineKindAttr());
+    Value dKind = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getDramKindAttr());
+    Value modeV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getPipelineModeAttr());
+    Value preV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getPrefillChannelMaskAttr());
+    Value pimV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getPimChannelMaskAttr());
+    Value sramV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getSramDoubleBufBytesAttr());
+    Value kvPol = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getDmaKvPolicyAttr());
+    Value linkV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getPcieLinkGbpsAttr());
+    Value cpuNs = rewriter.create<LLVM::ConstantOp>(loc, i64Ty, op.getEstCpuNsAttr());
+    Value npuNs = rewriter.create<LLVM::ConstantOp>(loc, i64Ty, op.getEstNpuNsAttr());
+    Value pimNs = rewriter.create<LLVM::ConstantOp>(loc, i64Ty, op.getEstPimNsAttr());
+    Value msNs = rewriter.create<LLVM::ConstantOp>(loc, i64Ty, op.getEstMakespanNsAttr());
+    rewriter.create<LLVM::CallOp>(
+        loc, fn, ValueRange{hEng, dKind, modeV, preV, pimV, sramV, kvPol, linkV, cpuNs, npuNs, pimNs, msNs});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 struct LowerACEToLLVMPass
     : public PassWrapper<LowerACEToLLVMPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerACEToLLVMPass)
@@ -444,7 +524,9 @@ void populateACEToLLVMConversionPatterns(LLVMTypeConverter &converter,
                TileMovRowLowering, TileMovRowInsertLowering,
                TileMovColInsertLowering, PrefetchLowering,
                TCvtRowPS2BF16Lowering, DDRPIMGEMVLowering, KVPublishLowering,
-               AccessProfileLowering, SchedulePlanLowering>(converter);
+               AccessProfileLowering, SchedulePlanLowering,
+               NPUGEMMLowering, DMABarrierLowering,
+               HeteroDevicePlanLowering>(converter);
 }
 
 std::unique_ptr<Pass> createLowerACEToLLVMPass() {

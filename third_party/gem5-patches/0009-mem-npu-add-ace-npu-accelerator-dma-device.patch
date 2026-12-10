@@ -1,0 +1,502 @@
+From 601bdb9efe7eb4eeb2ee4995f9c1edfbce6f3b13 Mon Sep 17 00:00:00 2001
+From: ScourgeStar <scourgestar@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 16:39:17 +0800
+Subject: [PATCH] mem,npu: add AceNpuAccelerator DmaDevice for 3-engine CPU/NPU
+ + PIM co-simulation
+
+---
+ src/mem/AceNpuAccelerator.py   |  26 +++
+ src/mem/SConscript             |   2 +
+ src/mem/ace_npu_accelerator.cc | 304 +++++++++++++++++++++++++++++++++
+ src/mem/ace_npu_accelerator.hh | 115 +++++++++++++
+ 4 files changed, 447 insertions(+)
+ create mode 100644 src/mem/AceNpuAccelerator.py
+ create mode 100644 src/mem/ace_npu_accelerator.cc
+ create mode 100644 src/mem/ace_npu_accelerator.hh
+
+diff --git a/src/mem/AceNpuAccelerator.py b/src/mem/AceNpuAccelerator.py
+new file mode 100644
+index 0000000000..52c26b0ffb
+--- /dev/null
++++ b/src/mem/AceNpuAccelerator.py
+@@ -0,0 +1,26 @@
++from m5.objects.Device import DmaDevice
++from m5.params import *
++
++
++class AceNpuAccelerator(DmaDevice):
++    type = "AceNpuAccelerator"
++    cxx_header = "mem/ace_npu_accelerator.hh"
++    cxx_class = "gem5::memory::AceNpuAccelerator"
++
++    pio_addr = Param.Addr(0x80001000, "MMIO Control BAR physical address")
++    pio_size = Param.Addr(4096, "MMIO Control BAR size")
++    pio_latency = Param.Latency("20ns", "MMIO register access latency")
++
++    systolic_tflops = Param.Float(8.0, "Sustained BF16 NPU systolic throughput (TFLOP/s)")
++    sram_bytes = Param.Unsigned(4194304, "On-chip double-buffered SRAM capacity (bytes)")
++    dma_burst_bytes = Param.Unsigned(256, "DMA transaction burst size (bytes)")
++    dma_sample_div = Param.Unsigned(64, "Weight DMA burst sampling divisor (KV DMA is always 1x exact)")
++    dma_max_inflight = Param.Unsigned(8, "Maximum concurrent in-flight DMA requests")
++    is_discrete_pcie = Param.Bool(False, "True for discrete PCIe/CXL NPU with private HBM/LPDDR")
++    priv_hbm_gbps = Param.Float(400.0, "Private NPU HBM/LPDDR bandwidth (GB/s) when discrete")
++    pcie_bw_gbps = Param.Float(32.0, "Effective PCIe Gen5 / CXL 3.0 KV transfer bandwidth (GB/s)")
++    pcie_lat_ns = Param.Unsigned(1500, "Discrete PCIe/CXL NPU command + link sync latency (ns)")
++    cmd_launch_ns = Param.Unsigned(500, "Integrated NPU command queue launch latency (ns)")
++    pool0_pa = Param.Addr(0x10000000, "Physical base address of Pool 0 (NPU/Prefill DRAM pool)")
++    pool1_pa = Param.Addr(0x40000000, "Physical base address of Pool 1 (PIM/Decode DRAM pool)")
++    pool_span_bytes = Param.Addr(33554432, "Wrap span (bytes) for DMA addresses within each pool")
+diff --git a/src/mem/SConscript b/src/mem/SConscript
+index d8a02365a0..678a1bcf3d 100644
+--- a/src/mem/SConscript
++++ b/src/mem/SConscript
+@@ -56,6 +56,7 @@ SimObject('MemInterface.py', sim_objects=['MemInterface'], enums=['AddrMap'])
+ SimObject('DRAMInterface.py', sim_objects=['DRAMInterface'],
+         enums=['PageManage'])
+ SimObject('AcePimDoorbell.py', sim_objects=['AcePimDoorbell'])
++SimObject('AceNpuAccelerator.py', sim_objects=['AceNpuAccelerator'])
+ SimObject('NVMInterface.py', sim_objects=['NVMInterface'])
+ SimObject('ExternalMaster.py', sim_objects=['ExternalMaster'])
+ SimObject('ExternalSlave.py', sim_objects=['ExternalSlave'])
+@@ -86,6 +87,7 @@ Source('hbm_ctrl.cc')
+ Source('mem_interface.cc')
+ Source('dram_interface.cc')
+ Source('ace_pim_doorbell.cc')
++Source('ace_npu_accelerator.cc')
+ Source('nvm_interface.cc')
+ Source('noncoherent_xbar.cc')
+ Source('packet.cc')
+diff --git a/src/mem/ace_npu_accelerator.cc b/src/mem/ace_npu_accelerator.cc
+new file mode 100644
+index 0000000000..819102a02d
+--- /dev/null
++++ b/src/mem/ace_npu_accelerator.cc
+@@ -0,0 +1,304 @@
++#include "mem/ace_npu_accelerator.hh"
++
++#include <algorithm>
++#include <cmath>
++
++#include "mem/packet_access.hh"
++
++namespace gem5
++{
++namespace memory
++{
++
++AceNpuAccelerator::AceNpuStats::AceNpuStats(AceNpuAccelerator &parent)
++    : statistics::Group(&parent),
++      ADD_STAT(npuJobsSubmitted, statistics::units::Count::get(),
++               "Number of async NPU GEMM / DMA jobs submitted"),
++      ADD_STAT(npuDmaReadBytes, statistics::units::Byte::get(),
++               "Real DMA read bytes issued by NPU to membus"),
++      ADD_STAT(npuDmaWriteBytes, statistics::units::Byte::get(),
++               "Real DMA write bytes issued by NPU to membus"),
++      ADD_STAT(npuBusyTicks, statistics::units::Tick::get(),
++               "Cumulative ticks NPU accelerator was busy"),
++      ADD_STAT(npuDmaStallTicks, statistics::units::Tick::get(),
++               "Cumulative NPU DMA latency ticks beyond systolic compute")
++{}
++
++AceNpuAccelerator::AceNpuAccelerator(const Params &p)
++    : DmaDevice(p),
++      pioAddr(p.pio_addr),
++      pioSize(p.pio_size),
++      pioDelay(p.pio_latency),
++      systolicTflops(std::max(0.5, p.systolic_tflops)),
++      sramBytes(std::max<uint64_t>(65536, p.sram_bytes)),
++      dmaBurstBytes(std::max<uint32_t>(64, p.dma_burst_bytes)),
++      dmaSampleDiv(std::max<uint32_t>(1, p.dma_sample_div)),
++      dmaMaxInflight(std::max<uint32_t>(1, p.dma_max_inflight)),
++      isDiscretePcie(p.is_discrete_pcie),
++      privHbmGbps(std::max(50.0, p.priv_hbm_gbps)),
++      pcieBwGbps(std::max(4.0, p.pcie_bw_gbps)),
++      pcieLatNs(p.pcie_lat_ns),
++      cmdLaunchNs(p.cmd_launch_ns),
++      pool0Pa(p.pool0_pa),
++      pool1Pa(p.pool1_pa),
++      poolSpanBytes(std::max<Addr>(4096, p.pool_span_bytes)),
++      dmaBuf(std::max<size_t>(4096, p.dma_burst_bytes), 0),
++      finishEvent([this] { finishJob(); }, name() + ".finish"),
++      stats(*this)
++{}
++
++AddrRangeList
++AceNpuAccelerator::getAddrRanges() const
++{
++    return {RangeSize(pioAddr, pioSize)};
++}
++
++Tick
++AceNpuAccelerator::read(PacketPtr pkt)
++{
++    const Addr offset = pkt->getAddr() - pioAddr;
++    uint64_t val = 0;
++
++    switch (offset) {
++      case 0x38: val = (phase != Phase::Idle) ? 1ULL : 0ULL; break;
++      case 0x40: val = static_cast<uint64_t>(lastDoneTick); break;
++      case 0x48: val = cumBusyTicks; break;
++      case 0x50: val = cumStallTicks; break;
++      case 0x58: val = cumRdBytes; break;
++      case 0x60: val = cumWrBytes; break;
++      case 0x68: val = static_cast<uint64_t>(pool0Pa); break;
++      case 0x70: val = static_cast<uint64_t>(pool1Pa); break;
++      default:   val = 0; break;
++    }
++
++    if (pkt->getSize() == 8) {
++        pkt->setLE<uint64_t>(val);
++    } else if (pkt->getSize() == 4) {
++        pkt->setLE<uint32_t>(static_cast<uint32_t>(val));
++    }
++    pkt->makeResponse();
++    return pioDelay;
++}
++
++Tick
++AceNpuAccelerator::write(PacketPtr pkt)
++{
++    const Addr offset = pkt->getAddr() - pioAddr;
++    uint64_t val = 0;
++    if (pkt->getSize() == 8) {
++        val = pkt->getLE<uint64_t>();
++    } else if (pkt->getSize() == 4) {
++        val = pkt->getLE<uint32_t>();
++    }
++
++    switch (offset) {
++      case 0x00: regMN = val; break;
++      case 0x08: regKFlags = val; break;
++      case 0x10: regRdPa = val; break;
++      case 0x18: regWrPa = val; break;
++      case 0x20: regRdBytes = val; break;
++      case 0x28: regWrBytes = val; break;
++      case 0x30:
++        launchJob();
++        break;
++      default:
++        break;
++    }
++
++    pkt->makeResponse();
++    return pioDelay;
++}
++
++void
++AceNpuAccelerator::launchJob()
++{
++    const uint64_t mDim = std::max<uint64_t>(1, regMN & 0xffffffffULL);
++    const uint64_t nDim = std::max<uint64_t>(1, (regMN >> 32) & 0xffffffffULL);
++    const uint64_t kDim = std::max<uint64_t>(1, regKFlags & 0xffffffffULL);
++    const uint32_t flags = static_cast<uint32_t>((regKFlags >> 32) & 0xffffffffULL);
++
++    jobIsPcie = isDiscretePcie || ((flags & 2u) != 0u);
++    jobCopyOnly = ((flags & 4u) != 0u);
++    jobStartTick = curTick();
++    phaseStartTick = curTick();
++    fullReadTicks = 0;
++    curRdBase = regRdPa ? static_cast<Addr>(regRdPa) : pool0Pa;
++    curWrBase = regWrPa ? static_cast<Addr>(regWrPa) : pool0Pa;
++    jobFullRdBytes = regRdBytes;
++    jobWrBytes = regWrBytes;
++    submitCount++;
++    stats.npuJobsSubmitted++;
++
++    if (jobCopyOnly) {
++        // Pure KV DMA transfer (Epoch-Staged Pool0->Pool1 OR Discrete PCIe/CXL -> Host Pool1)
++        computeTargetTicks = jobIsPcie
++            ? static_cast<Tick>(pcieLatNs * 1000ULL +
++                std::llround((static_cast<double>(jobWrBytes) * 1000.0) / pcieBwGbps))
++            : static_cast<Tick>(cmdLaunchNs * 1000ULL);
++        if (jobIsPcie) {
++            // PCIe/CXL link carries data from private NPU memory directly into host Pool 1
++            startWritePhase();
++        } else {
++            // Unified-memory Epoch-Staged copy: real 1x read from Pool 0, then 1x write to Pool 1
++            jobSampledRdBytes = jobFullRdBytes;
++            if (jobSampledRdBytes == 0) {
++                startWritePhase();
++            } else {
++                phase = Phase::ReadDma;
++                issuedBytes = 0;
++                completedBytes = 0;
++                inFlight = 0;
++                issueDmaWindow();
++            }
++        }
++        return;
++    }
++
++    // GEMM job: systolic compute ticks (1 TFLOP/s = 1 FLOP/ps)
++    const double flops = 2.0 * static_cast<double>(mDim) *
++                         static_cast<double>(nDim) * static_cast<double>(kDim);
++    const double sramSpill = (static_cast<double>(sramBytes) >=
++                              static_cast<double>(mDim * kDim * 4)) ? 1.0 : 1.18;
++    const Tick systolicTicks = static_cast<Tick>(std::llround((flops / systolicTflops) * sramSpill));
++
++    if (jobIsPcie) {
++        // Discrete PCIe/CXL NPU: weights stream from private HBM (0 host DDR read contention!)
++        // KV remains in private NPU memory until explicit PCIe/CXL KV DMA transfer post-barrier!
++        const Tick privMemTicks = static_cast<Tick>(
++            std::llround((static_cast<double>(jobFullRdBytes) * 1000.0) / privHbmGbps));
++        computeTargetTicks = static_cast<Tick>(cmdLaunchNs * 1000ULL) +
++                             std::max(systolicTicks, privMemTicks);
++        jobWrBytes = 0;
++        phase = Phase::ComputeWait;
++        schedule(finishEvent, curTick() + computeTargetTicks);
++        return;
++    }
++
++    // Unified-Memory Integrated NPU: real non-coherent DMA weight/act bursts on host DDR/LPDDR!
++    computeTargetTicks = static_cast<Tick>(cmdLaunchNs * 1000ULL) + systolicTicks;
++    const uint64_t sampled = std::max<uint64_t>(
++        4096ULL, (jobFullRdBytes / dmaSampleDiv + 255ULL) & ~255ULL);
++    jobSampledRdBytes = std::min(jobFullRdBytes, sampled);
++
++    if (jobSampledRdBytes == 0) {
++        startWritePhase();
++    } else {
++        phase = Phase::ReadDma;
++        phaseStartTick = curTick();
++        issuedBytes = 0;
++        completedBytes = 0;
++        inFlight = 0;
++        issueDmaWindow();
++    }
++}
++
++void
++AceNpuAccelerator::startWritePhase()
++{
++    if (jobWrBytes == 0) {
++        scheduleJobFinish();
++        return;
++    }
++    phase = Phase::WriteDma;
++    phaseStartTick = curTick();
++    issuedBytes = 0;
++    completedBytes = 0;
++    inFlight = 0;
++    issueDmaWindow();
++}
++
++void
++AceNpuAccelerator::issueDmaWindow()
++{
++    const uint64_t targetBytes = (phase == Phase::ReadDma) ? jobSampledRdBytes : jobWrBytes;
++    while (inFlight < dmaMaxInflight && issuedBytes < targetBytes) {
++        const uint32_t sz = static_cast<uint32_t>(
++            std::min<uint64_t>(dmaBurstBytes, targetBytes - issuedBytes));
++        Addr addr;
++        if (phase == Phase::ReadDma) {
++            addr = curRdBase + (rdCursorOffset % poolSpanBytes);
++            rdCursorOffset += sz;
++            cumRdBytes += sz;
++            stats.npuDmaReadBytes += sz;
++        } else {
++            addr = curWrBase + (wrCursorOffset % poolSpanBytes);
++            wrCursorOffset += sz;
++            cumWrBytes += sz;
++            stats.npuDmaWriteBytes += sz;
++        }
++        issuedBytes += sz;
++        inFlight++;
++
++        auto *ev = new EventFunctionWrapper(
++            [this, sz] { onDmaChunkDone(sz); },
++            name() + ".dma_done", true);
++        if (phase == Phase::ReadDma) {
++            dmaRead(addr, static_cast<int>(sz), ev, dmaBuf.data());
++        } else {
++            dmaWrite(addr, static_cast<int>(sz), ev, dmaBuf.data());
++        }
++    }
++}
++
++void
++AceNpuAccelerator::onDmaChunkDone(uint32_t chunkSize)
++{
++    if (inFlight > 0) inFlight--;
++    completedBytes += chunkSize;
++    const uint64_t targetBytes = (phase == Phase::ReadDma) ? jobSampledRdBytes : jobWrBytes;
++
++    if (issuedBytes < targetBytes) {
++        issueDmaWindow();
++        return;
++    }
++    if (inFlight > 0 || completedBytes < targetBytes) {
++        return;
++    }
++
++    if (phase == Phase::ReadDma) {
++        const Tick measuredRdTicks = (curTick() > phaseStartTick) ? (curTick() - phaseStartTick) : 1ULL;
++        // Scale real gem5 DRAMInterface-measured bandwidth (including any PIM contention!) to full tensor!
++        const double scale = (jobSampledRdBytes > 0)
++            ? (static_cast<double>(jobFullRdBytes) / static_cast<double>(jobSampledRdBytes))
++            : 1.0;
++        fullReadTicks = static_cast<Tick>(std::llround(static_cast<double>(measuredRdTicks) * scale));
++        startWritePhase();
++    } else if (phase == Phase::WriteDma) {
++        scheduleJobFinish();
++    }
++}
++
++void
++AceNpuAccelerator::scheduleJobFinish()
++{
++    const Tick wrElapsed = (phase == Phase::WriteDma && curTick() > phaseStartTick)
++        ? (curTick() - phaseStartTick) : 0ULL;
++    const Tick totalTarget = jobCopyOnly
++        ? std::max(computeTargetTicks, fullReadTicks + wrElapsed)
++        : (std::max(computeTargetTicks, fullReadTicks) + wrElapsed);
++    if (!jobCopyOnly && fullReadTicks + wrElapsed > computeTargetTicks) {
++        const Tick stall = (fullReadTicks + wrElapsed) - computeTargetTicks;
++        cumStallTicks += stall;
++        stats.npuDmaStallTicks += stall;
++    }
++    const Tick targetTick = std::max(curTick(), jobStartTick + totalTarget);
++    phase = Phase::ComputeWait;
++    if (targetTick <= curTick()) {
++        finishJob();
++    } else {
++        schedule(finishEvent, targetTick);
++    }
++}
++
++void
++AceNpuAccelerator::finishJob()
++{
++    lastDoneTick = curTick();
++    const Tick busy = (lastDoneTick > jobStartTick) ? (lastDoneTick - jobStartTick) : 0ULL;
++    cumBusyTicks += busy;
++    stats.npuBusyTicks += busy;
++    phase = Phase::Idle;
++}
++
++} // namespace memory
++} // namespace gem5
+diff --git a/src/mem/ace_npu_accelerator.hh b/src/mem/ace_npu_accelerator.hh
+new file mode 100644
+index 0000000000..aa08606cd1
+--- /dev/null
++++ b/src/mem/ace_npu_accelerator.hh
+@@ -0,0 +1,115 @@
++#ifndef __MEM_ACE_NPU_ACCELERATOR_HH__
++#define __MEM_ACE_NPU_ACCELERATOR_HH__
++
++#include <cstdint>
++#include <vector>
++
++#include "base/statistics.hh"
++#include "dev/dma_device.hh"
++#include "params/AceNpuAccelerator.hh"
++#include "sim/eventq.hh"
++
++namespace gem5
++{
++namespace memory
++{
++
++/**
++ * Cycle-Accurate MMIO + Real-DMA NPU Systolic Accelerator for 3-Engine
++ * CPU (AVX10.2) + NPU (Integrated / PCIe-CXL) + DDR/LPDDR-PIM Co-Simulation.
++ *
++ * Injects real non-coherent ReadReq/WriteReq DMA packets onto `membus` ->
++ * `MemCtrl` -> `DRAMInterface` so NPU weight streaming and KV writebacks
++ * physically contend with (or isolate cleanly from) DDR/LPDDR-PIM Decode!
++ */
++class AceNpuAccelerator : public DmaDevice
++{
++  private:
++    enum class Phase { Idle, ReadDma, WriteDma, ComputeWait };
++
++    const Addr pioAddr;
++    const Addr pioSize;
++    const Tick pioDelay;
++
++    const double systolicTflops;
++    const uint64_t sramBytes;
++    const uint32_t dmaBurstBytes;
++    const uint32_t dmaSampleDiv;
++    const uint32_t dmaMaxInflight;
++    const bool isDiscretePcie;
++    const double privHbmGbps;
++    const double pcieBwGbps;
++    const uint64_t pcieLatNs;
++    const uint64_t cmdLaunchNs;
++    const Addr pool0Pa;
++    const Addr pool1Pa;
++    const Addr poolSpanBytes;
++
++    // MMIO staged descriptor registers
++    uint64_t regMN = 0;
++    uint64_t regKFlags = 0;
++    uint64_t regRdPa = 0;
++    uint64_t regWrPa = 0;
++    uint64_t regRdBytes = 0;
++    uint64_t regWrBytes = 0;
++
++    // Active job state
++    Phase phase = Phase::Idle;
++    Tick jobStartTick = 0;
++    Tick phaseStartTick = 0;
++    Tick computeTargetTicks = 0;
++    Tick fullReadTicks = 0;
++    Tick lastDoneTick = 0;
++    uint64_t jobFullRdBytes = 0;
++    uint64_t jobSampledRdBytes = 0;
++    uint64_t jobWrBytes = 0;
++    Addr curRdBase = 0;
++    Addr curWrBase = 0;
++    uint64_t issuedBytes = 0;
++    uint64_t completedBytes = 0;
++    uint32_t inFlight = 0;
++    bool jobIsPcie = false;
++    bool jobCopyOnly = false;
++    uint64_t wrCursorOffset = 0;
++    uint64_t rdCursorOffset = 0;
++
++    // Running counters readable via MMIO & exported to stats.txt
++    uint64_t cumBusyTicks = 0;
++    uint64_t cumStallTicks = 0;
++    uint64_t cumRdBytes = 0;
++    uint64_t cumWrBytes = 0;
++    uint64_t submitCount = 0;
++
++    std::vector<uint8_t> dmaBuf;
++    EventFunctionWrapper finishEvent;
++
++    struct AceNpuStats : public statistics::Group
++    {
++        AceNpuStats(AceNpuAccelerator &parent);
++        statistics::Scalar npuJobsSubmitted;
++        statistics::Scalar npuDmaReadBytes;
++        statistics::Scalar npuDmaWriteBytes;
++        statistics::Scalar npuBusyTicks;
++        statistics::Scalar npuDmaStallTicks;
++    } stats;
++
++    void launchJob();
++    void startWritePhase();
++    void issueDmaWindow();
++    void onDmaChunkDone(uint32_t chunkSize);
++    void scheduleJobFinish();
++    void finishJob();
++
++  public:
++    using Params = AceNpuAcceleratorParams;
++    explicit AceNpuAccelerator(const Params &p);
++
++    AddrRangeList getAddrRanges() const override;
++    Tick read(PacketPtr pkt) override;
++    Tick write(PacketPtr pkt) override;
++};
++
++} // namespace memory
++} // namespace gem5
++
++#endif // __MEM_ACE_NPU_ACCELERATOR_HH__
+-- 
+2.53.0
+

@@ -110,11 +110,208 @@ struct HeteroScheduleSolution {
   int32_t prefillChMask = 0x3;
   int32_t pimChMask = 0xC;
   bool useEpochStagedKv = true;
-  double estAceNs = 0.0;
+  int32_t hostEngineKind = 0;     // 0=x86_ace, 1=integrated_npu, 2=pcie_npu
+  int32_t dramKind = 0;           // 0=ddr5, 1=ddr4, 2=lpddr5x
+  int32_t dmaKvPolicy = 1;        // 0=direct, 1=epoch_staged, 2=pingpong
+  double estCpuNs = 0.0;
+  double estAceNs = 0.0;          // Host ACE or NPU Prefill latency (ns)
   double estPimNs = 0.0;
   double estMakespanNs = 0.0;
   double estSerialNs = 0.0;
 };
+
+static double dramPerChExtBwGbps(unsigned dramKind, unsigned totalCh) {
+  if (dramKind == 2) return 12.8; // LPDDR5X-6400 16-bit narrow channel (8ch = 102.4 GB/s)
+  if (dramKind == 1) return 19.2; // DDR4-2400 64-bit channel
+  return (totalCh >= 4) ? 17.6 : 19.2; // DDR5-4400 32-bit sub-channel
+}
+
+static double estimateLayerNpuGemmNs(int64_t M, int64_t NLayer, int64_t K,
+                                     unsigned prefillCh, unsigned dramKind,
+                                     unsigned totalCh, unsigned hostEngineKind,
+                                     double npuTops, unsigned sramBytes,
+                                     double pcieLinkGbps, unsigned pcieLatNs) {
+  const double flops = 2.0 * double(M) * double(NLayer) * double(K);
+  const double effGflops = std::max(npuTops * 1000.0 * 0.65, 100.0); // 65% sustained systolic util
+  const double tCompNs = flops / effGflops;
+  const double wBytes = 2.0 * double(NLayer) * double(K);
+  const double actBytes = 2.0 * double(M) * double(K);
+  // On-chip double-buffered SRAM residency factor: larger SRAM avoids re-fetching activations
+  const double sramSpillFactor = (double(sramBytes) >= double(M * K * 4)) ? 1.05 : 1.25;
+  const double dmaBytes = wBytes + actBytes * sramSpillFactor;
+
+  if (hostEngineKind == 2) {
+    // Discrete PCIe/CXL NPU: private high-BW HBM/LPDDR (~400 GB/s) for weights + explicit link KV DMA!
+    const double tPrivMemNs = dmaBytes / 400.0;
+    const double kvBytes = 2.0 * double(M) * 512.0 * 2.0; // K+V BF16
+    const double tLinkNs = double(pcieLatNs) + kvBytes / std::max(pcieLinkGbps, 4.0);
+    return std::cbrt(tCompNs * tCompNs * tCompNs + tPrivMemNs * tPrivMemNs * tPrivMemNs) + tLinkNs;
+  }
+
+  // Integrated NPU sharing host DDR/LPDDR channels (non-coherent DMA bursts)
+  const double perChSustBw = dramPerChExtBwGbps(dramKind, totalCh) * 0.78;
+  const double tMemNs = dmaBytes / std::max(double(prefillCh) * perChSustBw, 1.0);
+  // NPU command queue launch overhead (~5 us per epoch amortized across layers)
+  return 2500.0 + std::cbrt(tCompNs * tCompNs * tCompNs + tMemNs * tMemNs * tMemNs);
+}
+
+static double estimateLayerPimDecodeGenNs(unsigned bDec, unsigned sDec,
+                                          unsigned pimCh, unsigned dramKind,
+                                          unsigned totalCh, unsigned pimBwMult) {
+  if (bDec == 0 || pimCh == 0)
+    return 0.0;
+  const double ranksPerCh = (dramKind == 2) ? 1.0 : 2.0; // LPDDR5X: 1 rank/16-bit ch, 16 banks (BG)
+  const double perChExtBw = dramPerChExtBwGbps(dramKind, totalCh);
+  const double pimBw =
+      std::max(double(pimCh) * perChExtBw * double(pimBwMult) * 0.75, 1e-6);
+  const double pimComp = std::max(double(pimCh) * ranksPerCh * 128.0, 1e-6);
+
+  const double linBytes = 2.0 * 2048.0 * 3584.0;
+  const double linFlops = 2.0 * double(bDec) * 2048.0 * 3584.0;
+  const double tLinNs =
+      150.0 + std::max(linBytes / pimBw, linFlops / pimComp) + 16.0 * 200.0 + 120.0;
+
+  const double kvRows = 2.0 * double(bDec) * double(sDec);
+  const double attBytes = 2.0 * kvRows * 512.0;
+  const double attFlops = 2.0 * 7.0 * kvRows * 512.0;
+  const double attChunks = (kvRows >= 8192.0) ? 32.0 : 16.0;
+  const double tAttNs =
+      150.0 + std::max(attBytes / pimBw, attFlops / pimComp) + attChunks * 200.0 + 120.0;
+  return tLinNs + tAttNs;
+}
+
+static HeteroScheduleSolution solveThreeEngineSchedule(
+    int64_t MPre, int64_t NLayerPre, int64_t KPre, unsigned bDec, unsigned sDec,
+    unsigned numLayers, unsigned totalCh, unsigned pimBwMult,
+    unsigned requestedMode, bool enableIsolation, bool adaptiveSplit,
+    bool epochStaged, unsigned hostEngineKind, unsigned dramKind,
+    double npuTops, unsigned npuSramBytes, double pcieLinkGbps,
+    unsigned pcieLatNs) {
+  HeteroScheduleSolution sol;
+  sol.hostEngineKind = static_cast<int32_t>(hostEngineKind);
+  sol.dramKind = static_cast<int32_t>(dramKind);
+  const unsigned clampedCh = std::max<unsigned>(1u, std::min<unsigned>(totalCh, 30u));
+  const int32_t fullMask = static_cast<int32_t>((1u << clampedCh) - 1u);
+  const double layers = double(std::max<unsigned>(1u, numLayers));
+
+  // CPU AVX10.2 Non-GEMM / Router work per layer (calibrated from Exp 4 Phase-2: ~5.6ms @ full 7B layer;
+  // scaled proportionally by NLayerPre / 62000 for partial-layer MLIR modules)
+  const double layerFrac = std::min(1.0, std::max(0.05, double(NLayerPre) / 62000.0));
+  const double tCpuNonGemm = layers * 5588900.0 * layerFrac * (double(MPre) / 64.0);
+  sol.estCpuNs = tCpuNonGemm;
+
+  // Discrete PCIe/CXL NPU: weights live in private NPU memory -> PIM gets ALL host DRAM channels!
+  if (hostEngineKind == 2) {
+    const double tNpu = layers * estimateLayerNpuGemmNs(
+        MPre, NLayerPre, KPre, clampedCh, dramKind, clampedCh, 2u,
+        npuTops, npuSramBytes, pcieLinkGbps, pcieLatNs);
+    const double tPim = layers * estimateLayerPimDecodeGenNs(
+        bDec, sDec, clampedCh, dramKind, clampedCh, pimBwMult);
+    sol.pipelineMode = (bDec == 0) ? 3 : 1;
+    sol.prefillChMask = 0; // Private NPU HBM/LPDDR
+    sol.pimChMask = fullMask;
+    sol.useEpochStagedKv = epochStaged;
+    sol.dmaKvPolicy = epochStaged ? 1 : 0; // PCIe/CXL explicit KV DMA staged post-PIM barrier
+    sol.estAceNs = tNpu;
+    sol.estPimNs = tPim;
+    sol.estSerialNs = tCpuNonGemm + tNpu + tPim;
+    // 3-Engine overlap: CPU AVX10.2 Non-GEMM || Discrete NPU GEMM || Host DDR-PIM Decode!
+    sol.estMakespanNs = std::max({tNpu + 0.15 * tCpuNonGemm, tPim, tCpuNonGemm});
+    return sol;
+  }
+
+  // Unified-Memory Integrated NPU sharing DDR/LPDDR channels with PIM
+  if (bDec == 0 || requestedMode == 3) {
+    const double tNpuC = layers * estimateLayerNpuGemmNs(
+        MPre, NLayerPre, KPre, clampedCh, dramKind, clampedCh, 1u,
+        npuTops, npuSramBytes, pcieLinkGbps, pcieLatNs);
+    const double tPimC = layers * estimateLayerPimDecodeGenNs(
+        1u, std::max<unsigned>(1024u, sDec), clampedCh, dramKind, clampedCh, pimBwMult);
+    sol.pipelineMode = 3;
+    sol.prefillChMask = fullMask;
+    sol.pimChMask = fullMask;
+    sol.useEpochStagedKv = false;
+    sol.dmaKvPolicy = 0;
+    sol.estAceNs = tNpuC;
+    sol.estPimNs = tPimC;
+    sol.estSerialNs = tCpuNonGemm + tNpuC + tPimC;
+    sol.estMakespanNs = std::max(tNpuC, tCpuNonGemm) + tPimC;
+    return sol;
+  }
+
+  const double tSerNpu = layers * estimateLayerNpuGemmNs(
+      MPre, NLayerPre, KPre, clampedCh, dramKind, clampedCh, 1u,
+      npuTops, npuSramBytes, pcieLinkGbps, pcieLatNs);
+  const double tSerPim = layers * estimateLayerPimDecodeGenNs(
+      bDec, sDec, clampedCh, dramKind, clampedCh, pimBwMult);
+  const double tSerial = std::max(tSerNpu, tCpuNonGemm) + tSerPim;
+  sol.estSerialNs = tSerial;
+
+  if (!enableIsolation || clampedCh < 2u) {
+    sol.pipelineMode = 1;
+    sol.prefillChMask = fullMask;
+    sol.pimChMask = fullMask;
+    sol.useEpochStagedKv = false;
+    sol.dmaKvPolicy = 0;
+    sol.estAceNs = tSerNpu;
+    sol.estPimNs = tSerPim;
+    // Unisolated NPU DMA bursts suffer heavier DRAM conflict/starvation than CPU O3
+    sol.estMakespanNs = tSerial + 180000.0;
+    return sol;
+  }
+
+  unsigned cStart = adaptiveSplit ? 1u : std::max<unsigned>(1u, clampedCh / 2u);
+  unsigned cEnd = adaptiveSplit ? (clampedCh - 1u) : cStart;
+  unsigned bestCPre = std::max<unsigned>(1u, clampedCh / 2u);
+  double bestMs = 1e30, bestNpu = tSerNpu, bestPim = tSerPim;
+  int32_t bestKvPol = 2;
+
+  for (unsigned cPre = cStart; cPre <= cEnd; ++cPre) {
+    if (!isPowerOfTwo(cPre))
+      continue;
+    const unsigned cPim = clampedCh - cPre;
+    const double tNpu = layers * estimateLayerNpuGemmNs(
+        MPre, NLayerPre, KPre, cPre, dramKind, clampedCh, 1u,
+        npuTops, npuSramBytes, pcieLinkGbps, pcieLatNs);
+    const double tPim = layers * estimateLayerPimDecodeGenNs(
+        bDec, sDec, cPim, dramKind, clampedCh, pimBwMult);
+    // Non-coherent NPU DMA has no L2 writeback buffer delay -> direct writes hit Pool 1 immediately!
+    const bool usePingPong = epochStaged;
+    const double tDmaBackpressure = usePingPong ? 0.0 : (0.30 * tPim);
+    const double tPubNs = usePingPong ? 200.0 : 0.0; // Zero-Copy Ping-Pong pool rotation (~0.2 us)
+    const double tCand = std::max({tNpu + tDmaBackpressure, tPim, tCpuNonGemm}) + tPubNs;
+    if (tCand < bestMs) {
+      bestMs = tCand;
+      bestCPre = cPre;
+      bestNpu = tNpu;
+      bestPim = tPim;
+      bestKvPol = usePingPong ? 2 : 0;
+    }
+  }
+
+  if (adaptiveSplit && requestedMode == 0 && bestMs >= tSerial) {
+    sol.pipelineMode = 0;
+    sol.prefillChMask = fullMask;
+    sol.pimChMask = fullMask;
+    sol.useEpochStagedKv = false;
+    sol.dmaKvPolicy = 0;
+    sol.estAceNs = tSerNpu;
+    sol.estPimNs = tSerPim;
+    sol.estMakespanNs = tSerial;
+    return sol;
+  }
+
+  const int32_t preMask = static_cast<int32_t>((1u << bestCPre) - 1u);
+  sol.pipelineMode = 1;
+  sol.prefillChMask = preMask;
+  sol.pimChMask = fullMask ^ preMask;
+  sol.useEpochStagedKv = (bestKvPol != 0);
+  sol.dmaKvPolicy = bestKvPol;
+  sol.estAceNs = bestNpu;
+  sol.estPimNs = bestPim;
+  sol.estMakespanNs = bestMs;
+  return sol;
+}
 
 static double estimateLayerAceNs(int64_t M, int64_t NLayer, int64_t K,
                                  unsigned prefillCh, unsigned totalCh) {
@@ -320,10 +517,17 @@ struct ACEDDRPIMPartitionPass
     const int64_t effLayerN =
         (layerPrefillN > 0) ? static_cast<int64_t>(layerPrefillN)
                             : std::max<int64_t>(512, sumPrefillN);
-    const HeteroScheduleSolution plan = solveHeteroSchedule(
-        repM, effLayerN, repK, decodeBatch, decodeSeqLen, numLayers, ddrChannels,
-        pimBwMult, pipelineMode, enableChannelIsolation, adaptiveChannelSplit,
-        epochStagedKv);
+    const HeteroScheduleSolution plan =
+        (hostEngine == 0)
+            ? solveHeteroSchedule(repM, effLayerN, repK, decodeBatch, decodeSeqLen,
+                                  numLayers, ddrChannels, pimBwMult, pipelineMode,
+                                  enableChannelIsolation, adaptiveChannelSplit,
+                                  epochStagedKv)
+            : solveThreeEngineSchedule(repM, effLayerN, repK, decodeBatch, decodeSeqLen,
+                                       numLayers, ddrChannels, pimBwMult, pipelineMode,
+                                       enableChannelIsolation, adaptiveChannelSplit,
+                                       epochStagedKv, hostEngine, dramKind, npuTops,
+                                       npuSramBytes, pcieLinkGbps, pcieLatencyNs);
 
     // Stamp resolved schedule plan on function for downstream passes & inspection
     {
@@ -332,6 +536,12 @@ struct ACEDDRPIMPartitionPass
       func->setAttr("ace.prefill_ch_mask", fb.getI32IntegerAttr(plan.prefillChMask));
       func->setAttr("ace.pim_ch_mask", fb.getI32IntegerAttr(plan.pimChMask));
       func->setAttr("ace.epoch_staged_kv", fb.getBoolAttr(plan.useEpochStagedKv));
+      func->setAttr("ace.host_engine_kind", fb.getI32IntegerAttr(plan.hostEngineKind));
+      func->setAttr("ace.dram_kind", fb.getI32IntegerAttr(plan.dramKind));
+      func->setAttr("ace.dma_kv_policy", fb.getI32IntegerAttr(plan.dmaKvPolicy));
+      func->setAttr("ace.sram_double_buf_bytes", fb.getI32IntegerAttr(static_cast<int32_t>(npuSramBytes)));
+      func->setAttr("ace.pcie_link_gbps", fb.getI32IntegerAttr(static_cast<int32_t>(std::llround(pcieLinkGbps))));
+      func->setAttr("ace.est_cpu_ns", fb.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estCpuNs))));
       func->setAttr("ace.est_layer_ace_ns", fb.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estAceNs))));
       func->setAttr("ace.est_layer_pim_ns", fb.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estPimNs))));
       func->setAttr("ace.est_makespan_ns", fb.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estMakespanNs))));
@@ -342,9 +552,14 @@ struct ACEDDRPIMPartitionPass
       if (!maybeShape)
         continue;
       const MatmulShape &s = *maybeShape;
-      const double tAceNs = estimateAceNs(s.M, s.N, s.K, ddrChannels);
+      const double tAceNs =
+          (hostEngine == 0)
+              ? estimateAceNs(s.M, s.N, s.K, ddrChannels)
+              : estimateLayerNpuGemmNs(s.M, s.N, s.K, ddrChannels, dramKind,
+                                       ddrChannels, hostEngine, npuTops,
+                                       npuSramBytes, pcieLinkGbps, pcieLatencyNs);
       const double tPimNs = estimateDdrPimNs(s.M, s.N, s.K, ddrChannels, pimBwMult);
-      const bool forceCpu = op->hasAttr("ace.force_cpu_ace");
+      const bool forceCpu = op->hasAttr("ace.force_cpu_ace") || op->hasAttr("ace.force_host_npu");
       const bool offloadToPim =
           !forceCpu &&
           ((s.M <= static_cast<int64_t>(effectiveMBreakeven)) || (tPimNs < tAceNs));
@@ -368,6 +583,12 @@ struct ACEDDRPIMPartitionPass
       stage->setAttr("ace.prefill_ch_mask", builder.getI32IntegerAttr(plan.prefillChMask));
       stage->setAttr("ace.pim_ch_mask", builder.getI32IntegerAttr(plan.pimChMask));
       stage->setAttr("ace.epoch_staged_kv", builder.getBoolAttr(plan.useEpochStagedKv));
+      stage->setAttr("ace.host_engine_kind", builder.getI32IntegerAttr(plan.hostEngineKind));
+      stage->setAttr("ace.dram_kind", builder.getI32IntegerAttr(plan.dramKind));
+      stage->setAttr("ace.dma_kv_policy", builder.getI32IntegerAttr(plan.dmaKvPolicy));
+      stage->setAttr("ace.sram_double_buf_bytes", builder.getI32IntegerAttr(static_cast<int32_t>(npuSramBytes)));
+      stage->setAttr("ace.pcie_link_gbps", builder.getI32IntegerAttr(static_cast<int32_t>(std::llround(pcieLinkGbps))));
+      stage->setAttr("ace.est_plan_cpu_ns", builder.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estCpuNs))));
       stage->setAttr("ace.est_plan_ace_ns", builder.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estAceNs))));
       stage->setAttr("ace.est_plan_pim_ns", builder.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estPimNs))));
       stage->setAttr("ace.est_makespan_ns", builder.getI64IntegerAttr(static_cast<int64_t>(std::llround(plan.estMakespanNs))));
@@ -383,8 +604,37 @@ struct ACEDDRPIMPartitionPass
             builder.getI32IntegerAttr(static_cast<int32_t>(s.M)),
             builder.getI32IntegerAttr(static_cast<int32_t>(s.N)),
             builder.getI32IntegerAttr(static_cast<int32_t>(s.K)),
-            builder.getI32IntegerAttr(1)); // rank-level DDR DIMM-PIM
+            builder.getI32IntegerAttr(1)); // rank-level DDR/LPDDR PIM
         pimOp->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(plan.pimChMask));
+        stageBuilder.create<ace::YieldOp>(loc, ValueRange{});
+        op->erase();
+      } else if (hostEngine != 0) {
+        // Offload Prefill GEMM to Integrated or PCIe/CXL NPU systolic engine + explicit DMA barrier!
+        const bool isKv = op->hasAttr("ace.kv_proj");
+        const int32_t layerId = op->hasAttr("ace.layer_id")
+                                    ? static_cast<int32_t>(
+                                          op->getAttrOfType<IntegerAttr>("ace.layer_id").getInt())
+                                    : 0;
+        stage->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(plan.prefillChMask));
+        auto npuOp = stageBuilder.create<ace::NPUGEMMOp>(
+            loc, s.lhs, s.rhs, s.out,
+            builder.getI32IntegerAttr(static_cast<int32_t>(s.M)),
+            builder.getI32IntegerAttr(static_cast<int32_t>(s.N)),
+            builder.getI32IntegerAttr(static_cast<int32_t>(s.K)),
+            builder.getI32IntegerAttr(plan.hostEngineKind),
+            builder.getI32IntegerAttr(plan.prefillChMask),
+            builder.getI32IntegerAttr(static_cast<int32_t>(npuSramBytes)),
+            builder.getBoolAttr(isKv));
+        npuOp->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(plan.prefillChMask));
+        if (isKv) {
+          stage->setAttr("ace.kv_fused", builder.getBoolAttr(true));
+          stageBuilder.create<ace::DMABarrierOp>(
+              loc,
+              builder.getI32IntegerAttr(0x6), // bit1=NPU + bit2=PIM sync boundary
+              builder.getI32IntegerAttr(plan.dmaKvPolicy),
+              builder.getI32IntegerAttr(layerId),
+              builder.getI64IntegerAttr(s.M * s.N * 2));
+        }
         stageBuilder.create<ace::YieldOp>(loc, ValueRange{});
         op->erase();
       } else {
@@ -1603,6 +1853,67 @@ struct ACEAccessProfileEmissionPass
             b.getBoolAttr(staged),
             b.getBoolAttr(kvFused),
             b.getI64IntegerAttr(pAceNs),
+            b.getI64IntegerAttr(pPimNs),
+            b.getI64IntegerAttr(pMsNs));
+      }
+
+      if (emitDevicePlan) {
+        int32_t hEng = stage->hasAttr("ace.host_engine_kind")
+                           ? static_cast<int32_t>(
+                                 stage->getAttrOfType<IntegerAttr>("ace.host_engine_kind").getInt())
+                           : 0;
+        int32_t dKind = stage->hasAttr("ace.dram_kind")
+                            ? static_cast<int32_t>(
+                                  stage->getAttrOfType<IntegerAttr>("ace.dram_kind").getInt())
+                            : 0;
+        int32_t pMode = stage->hasAttr("ace.selected_pipeline_mode")
+                            ? static_cast<int32_t>(
+                                  stage->getAttrOfType<IntegerAttr>("ace.selected_pipeline_mode").getInt())
+                            : static_cast<int32_t>(stage.getPipelineMode());
+        int32_t preMask = stage->hasAttr("ace.prefill_ch_mask")
+                              ? static_cast<int32_t>(
+                                    stage->getAttrOfType<IntegerAttr>("ace.prefill_ch_mask").getInt())
+                              : chMask;
+        int32_t pimMask = stage->hasAttr("ace.pim_ch_mask")
+                              ? static_cast<int32_t>(
+                                    stage->getAttrOfType<IntegerAttr>("ace.pim_ch_mask").getInt())
+                              : chMask;
+        int32_t sramB = stage->hasAttr("ace.sram_double_buf_bytes")
+                            ? static_cast<int32_t>(
+                                  stage->getAttrOfType<IntegerAttr>("ace.sram_double_buf_bytes").getInt())
+                            : 4194304;
+        int32_t kvPol = stage->hasAttr("ace.dma_kv_policy")
+                            ? static_cast<int32_t>(
+                                  stage->getAttrOfType<IntegerAttr>("ace.dma_kv_policy").getInt())
+                            : 2;
+        int32_t linkBw = stage->hasAttr("ace.pcie_link_gbps")
+                             ? static_cast<int32_t>(
+                                   stage->getAttrOfType<IntegerAttr>("ace.pcie_link_gbps").getInt())
+                             : 0;
+        int64_t pCpuNs = stage->hasAttr("ace.est_plan_cpu_ns")
+                             ? stage->getAttrOfType<IntegerAttr>("ace.est_plan_cpu_ns").getInt()
+                             : 0;
+        int64_t pNpuNs = stage->hasAttr("ace.est_plan_ace_ns")
+                             ? stage->getAttrOfType<IntegerAttr>("ace.est_plan_ace_ns").getInt()
+                             : static_cast<int64_t>(std::llround(estAce));
+        int64_t pPimNs = stage->hasAttr("ace.est_plan_pim_ns")
+                             ? stage->getAttrOfType<IntegerAttr>("ace.est_plan_pim_ns").getInt()
+                             : static_cast<int64_t>(std::llround(estPim));
+        int64_t pMsNs = stage->hasAttr("ace.est_makespan_ns")
+                            ? stage->getAttrOfType<IntegerAttr>("ace.est_makespan_ns").getInt()
+                            : (pNpuNs + pPimNs);
+        b.create<ace::HeteroDevicePlanOp>(
+            stage.getLoc(),
+            b.getI32IntegerAttr(hEng),
+            b.getI32IntegerAttr(dKind),
+            b.getI32IntegerAttr(pMode),
+            b.getI32IntegerAttr(preMask),
+            b.getI32IntegerAttr(pimMask),
+            b.getI32IntegerAttr(sramB),
+            b.getI32IntegerAttr(kvPol),
+            b.getI32IntegerAttr(linkBw),
+            b.getI64IntegerAttr(pCpuNs),
+            b.getI64IntegerAttr(pNpuNs),
             b.getI64IntegerAttr(pPimNs),
             b.getI64IntegerAttr(pMsNs));
       }

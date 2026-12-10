@@ -61,35 +61,42 @@ def ACEScheduleAndPrefetch : Pass<"ace-schedule-prefetch", "mlir::func::FuncOp">
 }
 
 def ACEDDRPIMPartition : Pass<"ace-ddr-pim-partition", "mlir::func::FuncOp"> {
-  let summary = "Calibrated cost-model operator partitioning & physical DDR channel isolation between ACE and DDR-PIM";
+  let summary = "Calibrated cost-model operator partitioning & physical DDR/LPDDR channel isolation across CPU/ACE, NPU, and PIM";
   let dependentDialects = [
     "mlir::ace::ACEDialect"
   ];
   let options = [
-    Option<"effectiveMBreakeven", "m-breakeven", "unsigned", "8", "Effective token rows threshold below which GEMV prefers DDR-PIM">,
-    Option<"pipelineMode", "pipeline-mode", "unsigned", "0", "0=auto (Exp-2 cost-model solver), 1=cross-request, 2=subbatch, 3=single-prompt-chunked">,
-    Option<"ddrChannels", "ddr-channels", "unsigned", "4", "Total host DDR channels/sub-channels (used for complementary isolation masks)">,
-    Option<"pimBwMult", "pim-bw-mult", "unsigned", "4", "DDR DIMM-PIM internal-to-external bandwidth multiplier">,
+    Option<"effectiveMBreakeven", "m-breakeven", "unsigned", "8", "Effective token rows threshold below which GEMV prefers DDR/LPDDR-PIM">,
+    Option<"pipelineMode", "pipeline-mode", "unsigned", "0", "0=auto (cost-model solver), 1=cross-request, 2=subbatch, 3=single-prompt-chunked">,
+    Option<"ddrChannels", "ddr-channels", "unsigned", "4", "Total host DDR/LPDDR channels/sub-channels (used for complementary isolation masks)">,
+    Option<"pimBwMult", "pim-bw-mult", "unsigned", "4", "DDR/LPDDR PIM internal-to-external bandwidth multiplier">,
     Option<"decodeBatch", "decode-batch", "unsigned", "2", "Concurrent ready Decode batch size B_dec (0 selects single-user Mode C dynamic full-channel)">,
     Option<"decodeSeqLen", "decode-seq-len", "unsigned", "4096", "Concurrent Decode KV-cache sequence length S_dec">,
     Option<"numLayers", "num-layers", "unsigned", "2", "Number of Transformer layers per scheduling epoch">,
     Option<"layerPrefillN", "layer-prefill-n", "unsigned", "0", "Total per-layer Prefill output width N_eff (0 infers from function ops)">,
-    Option<"enableChannelIsolation", "channel-isolation", "bool", "true", "Enable compiler physical DDR channel isolation (false = unisolated shared_ddr)">,
-    Option<"adaptiveChannelSplit", "adaptive-channel-split", "bool", "true", "Search asymmetric splits (e.g. 1ch+3ch) & Serial fallback vs fixed symmetric C/2 split">,
-    Option<"epochStagedKv", "epoch-staged-kv", "bool", "true", "Stage fused Prefill KV in Pool 0 during active PIM and publish post-barrier (zero cross-pool writeback stall)">
+    Option<"enableChannelIsolation", "channel-isolation", "bool", "true", "Enable compiler physical DDR/LPDDR channel isolation (false = unisolated shared memory)">,
+    Option<"adaptiveChannelSplit", "adaptive-channel-split", "bool", "true", "Search asymmetric splits (e.g. 1ch+3ch, 2ch+6ch) & Serial/Host fallback vs fixed symmetric C/2 split">,
+    Option<"epochStagedKv", "epoch-staged-kv", "bool", "true", "Stage fused Prefill KV in Pool 0 during active PIM and publish post-barrier (zero cross-pool writeback stall)">,
+    Option<"hostEngine", "host-engine", "unsigned", "0", "Host Prefill matrix engine: 0=x86_ace (default), 1=integrated_npu (unified DDR/LPDDR), 2=pcie_npu (discrete PCIe/CXL)">,
+    Option<"dramKind", "dram-kind", "unsigned", "0", "Memory subsystem: 0=ddr5 (default), 1=ddr4, 2=lpddr5x (narrow 16-bit channels)">,
+    Option<"npuTops", "npu-tops", "double", "16.0", "Sustained BF16 NPU systolic throughput (TFLOP/s) when host-engine != 0">,
+    Option<"npuSramBytes", "npu-sram-bytes", "unsigned", "4194304", "On-chip NPU double-buffered SRAM capacity (bytes) for DMA tile residency">,
+    Option<"pcieLinkGbps", "pcie-link-gbps", "double", "32.0", "Effective PCIe Gen5 / CXL 3.0 KV transfer bandwidth (GB/s) when host-engine == 2">,
+    Option<"pcieLatencyNs", "pcie-lat-ns", "unsigned", "1500", "Discrete NPU command queue + PCIe/CXL sync latency (ns)">
   ];
 }
 
 def ACEAccessProfileEmission : Pass<"ace-emit-access-profile", "mlir::func::FuncOp"> {
-  let summary = "Emit per-chunk memory access profiles, DDR channel isolation masks, and overlap admissibility";
+  let summary = "Emit per-chunk memory access profiles, DDR/LPDDR channel isolation masks, and 3-engine device plans";
   let dependentDialects = [
     "mlir::ace::ACEDialect"
   ];
   let options = [
     Option<"chunkTokens", "chunk-tokens", "unsigned", "64", "Target Prefill chunk size in tokens">,
-    Option<"ddrChannels", "ddr-channels", "unsigned", "4", "Total host DDR channels/sub-channels">,
+    Option<"ddrChannels", "ddr-channels", "unsigned", "4", "Total host DDR/LPDDR channels/sub-channels">,
     Option<"l2Bytes", "l2-bytes", "unsigned", "524288", "Private L2 cache size in bytes for K-blocking DRAM traffic estimation">,
-    Option<"emitSchedulePlan", "emit-schedule-plan", "bool", "false", "Emit ace.schedule_plan runtime call carrying solved mode, adaptive channel masks, and Epoch-Staged KV flag">
+    Option<"emitSchedulePlan", "emit-schedule-plan", "bool", "false", "Emit ace.schedule_plan runtime call carrying solved mode, adaptive channel masks, and Epoch-Staged KV flag">,
+    Option<"emitDevicePlan", "emit-device-plan", "bool", "false", "Emit generalized ace.hetero_device_plan runtime call for 3-engine CPU/NPU + PIM orchestration">
   ];
 }
 

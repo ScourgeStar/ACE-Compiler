@@ -17,12 +17,14 @@ Modern x86 processors introduce **AI Compute Extensions (ACE v1.15)**—an outer
 
 ## Key Documents
 
+- [Consolidated Research Achievement Summary (`RESEARCH_SUMMARY.md`)](docs/RESEARCH_SUMMARY.md)
 - [Research Plan & Experimental Methodology](docs/RESEARCH_PLAN.md)
 - [Pillar 1 ACE Codegen & Scheduling Ablation Report (`Exp 1`)](experiments/exp1_pillar1_codegen/results/PILLAR1_ABLATION_REPORT.md)
 - [Heterogeneous Pipeline Modes & Adaptive Channel-Isolation Report (`Exp 2`)](experiments/exp2_pipeline_modes/results/EXP2_PIPELINE_MODES_REPORT.md)
 - [2x2 Compiler Mechanism Ablation & Cost-Model Residual Audit (`Exp 3`)](experiments/exp3_compiler_ablation/results/EXP3_ABLATION_REPORT.md)
 - [Full-Graph Qwen2.5-7B Breakdown & Phase-2 AVX10.2 Optimization Report (`Exp 4 Phase 1–2A`)](experiments/exp4_full_graph/results/FULL_GRAPH_BREAKDOWN_REPORT.md)
 - [10K+ Official Azure Trace Replay, Mixtral-8x7B MoE Generalization & DDR/PIM Sensitivity Report (`Exp 4 Final`)](experiments/exp4_full_graph/results/EXP4_TRACE_MOE_SENSITIVITY_REPORT.md)
+- [CPU/NPU + DDR/LPDDR-PIM 3-Engine Heterogeneous Parallelism Report (`Exp 5`)](experiments/exp5_npu_pim/results/EXP5_NPU_PIM_REPORT.md)
 - [Operational & Verification Guide (`AGENTS.md`)](AGENTS.md)
 - [gem5 ACE v1.15 O3 & DDR DIMM-PIM Patches](third_party/gem5-patches/README.md)
 - [Toolchain Verification Baseline (2026-12-06)](docs/baselines/2026-12-06-bf16-smoke/README.md)
