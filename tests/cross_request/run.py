@@ -13,7 +13,7 @@ from audit import digest
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = ROOT / "tests/cross_request"
-RUNNER = ROOT / "experiments/exp2_pipeline_modes/se_exp2_pipeline_o3.py"
+RUNNER = ROOT / "sim/se_ace_pim.py"
 
 
 def run(*argv, log=None):

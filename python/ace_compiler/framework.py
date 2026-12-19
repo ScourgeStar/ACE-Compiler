@@ -15,7 +15,7 @@ from .weights import normalize_config, prepare_weights
 ROOT = Path(__file__).resolve().parents[2]
 OPT = ROOT / "build/ace-framework/tools/ace-opt/ace-opt"
 GEM5 = ROOT.parent / "gem5/build/X86/gem5.fast"
-SE = ROOT / "experiments/exp2_pipeline_modes/se_exp2_pipeline_o3.py"
+SE = ROOT / "sim/se_ace_pim.py"
 BUNDLE = ("config.json", "weights.bin", "plan.json", "ace-sde", "ace-gem5")
 CURRENT = (*BUNDLE, "ace-host")
 WINDOW = 32 << 30

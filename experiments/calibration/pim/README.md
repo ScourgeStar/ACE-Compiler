@@ -11,7 +11,7 @@ python3 -B experiments/calibration/pim/run.py --out "$job/sweep" --jobs 3
 
 ## 口径
 
-[客体](gemv.c)使用正式的 `ace_addressed_submit` 和 `ace_addressed_wait`，每次启动只发一条带物理地址的 BF16 GEMV。模拟采用 [O3 门铃入口](../../exp2_pipeline_modes/se_exp2_pipeline_o3.py)，需要该入口提供的地址映射和 PIM 设备。合成矩阵形状取自 Tiny 和 Qwen2.5 的线性层。128 × 128 使用稠密输入矩阵，大形状写入首尾和六个内部完整行，其他元素采用新建 SE 内存的零初值。设备对所有行执行计算和时序计数，无跳零。全部列均通过整数参考逐项检查。这里选用精确可表示的 ±1、±2 数据，FP32 顺序累加，未测试任意训练权重舍入。
+[客体](gemv.c)使用正式的 `ace_addressed_submit` 和 `ace_addressed_wait`，每次启动只发一条带物理地址的 BF16 GEMV。模拟采用 [O3 门铃入口](../../../sim/se_ace_pim.py)，需要该入口提供的地址映射和 PIM 设备。合成矩阵形状取自 Tiny 和 Qwen2.5 的线性层。128 × 128 使用稠密输入矩阵，大形状写入首尾和六个内部完整行，其他元素采用新建 SE 内存的零初值。设备对所有行执行计算和时序计数，无跳零。全部列均通过整数参考逐项检查。这里选用精确可表示的 ±1、±2 数据，FP32 顺序累加，未测试任意训练权重舍入。
 
 - 时钟为 2 GHz，1 tick 为 1 ps。ROI 从 `WORKBEGIN` 到 `WORKEND`，包含 MMIO 读钟。初始化、结果验证、日志均在 ROI 外。
 - `start → posted` 包含复制输入、编程门铃及读钟。`posted` 位于提交函数返回后，设备已开始工作，因此 `posted → ready` 仅是发出后剩余等待到设备就绪的区间。真正接收命令的时刻没有直接读出。

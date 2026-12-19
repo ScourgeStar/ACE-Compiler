@@ -90,8 +90,4 @@ python3 -B tests/cross_request/test_hal.py -v
 python3 -B tests/cross_request/mapping.py
 python3 -B tests/schedule/test_schedule.py -v
 python3 -B tests/refresh/test_capacity.py -v
-python3 -B tests/regression/test_trace_replay.py -v
-# Exp2 的独立融合、非融合测试使用默认 build/ace-compiler。
-bash scripts/build_ace_compiler.sh
-ACE_TEST_SDE=1 python3 -B tests/regression/test_exp2_mode_c.py -v
 ```

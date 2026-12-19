@@ -15,7 +15,57 @@ from emit_plan import DEFAULT_OPT, ROOT, extract_plan
 
 
 OPT = os.environ.get("ACE_OPT", str(DEFAULT_OPT))
-REDUCED = ROOT / "experiments/exp3_compiler_ablation/exp3_ablation_kernels.mlir"
+REDUCED_MLIR = """module {
+  func.func @ace_prefill_kv_m64(
+      %A: memref<64x3584xbf16>,
+      %B_unused: memref<3584x512xbf16>,
+      %C: memref<64x512xf32>,
+      %W_vnni: memref<16x1792x2x32xbf16> {ace.weights_vnni2},
+      %KV_pim: memref<32768xbf16> {ace.kv_out}) {
+    linalg.matmul {ace.kv_proj, ace.layer_id = 0 : i32, ace.force_cpu_ace,
+                   ace.tile_m_blocks = 4 : i32, ace.tile_n_blocks = 2 : i32}
+      ins(%A, %B_unused : memref<64x3584xbf16>, memref<3584x512xbf16>)
+      outs(%C : memref<64x512xf32>)
+    return
+  }
+  func.func @ace_prefill_kv_m32(
+      %A: memref<32x3584xbf16>,
+      %B_unused: memref<3584x512xbf16>,
+      %C: memref<32x512xf32>,
+      %W_vnni: memref<8x1792x4x32xbf16> {ace.weights_vnni2},
+      %KV_pim: memref<16384xbf16> {ace.kv_out}) {
+    linalg.matmul {ace.kv_proj, ace.layer_id = 0 : i32, ace.force_cpu_ace,
+                   ace.tile_m_blocks = 2 : i32, ace.tile_n_blocks = 4 : i32}
+      ins(%A, %B_unused : memref<32x3584xbf16>, memref<3584x512xbf16>)
+      outs(%C : memref<32x512xf32>)
+    return
+  }
+  func.func @ace_prefill_proj_m64(
+      %A: memref<64x3584xbf16>,
+      %B_unused: memref<3584x1024xbf16>,
+      %C: memref<64x1024xf32>,
+      %W_vnni: memref<32x1792x2x32xbf16> {ace.weights_vnni2},
+      %Out_bf16: memref<65536xbf16> {ace.bf16_out}) {
+    linalg.matmul {ace.bf16_out, ace.layer_id = 0 : i32, ace.force_cpu_ace,
+                   ace.tile_m_blocks = 4 : i32, ace.tile_n_blocks = 2 : i32}
+      ins(%A, %B_unused : memref<64x3584xbf16>, memref<3584x1024xbf16>)
+      outs(%C : memref<64x1024xf32>)
+    return
+  }
+  func.func @ace_prefill_proj_m32(
+      %A: memref<32x3584xbf16>,
+      %B_unused: memref<3584x1024xbf16>,
+      %C: memref<32x1024xf32>,
+      %W_vnni: memref<16x1792x4x32xbf16> {ace.weights_vnni2},
+      %Out_bf16: memref<32768xbf16> {ace.bf16_out}) {
+    linalg.matmul {ace.bf16_out, ace.layer_id = 0 : i32, ace.force_cpu_ace,
+                   ace.tile_m_blocks = 2 : i32, ace.tile_n_blocks = 4 : i32}
+      ins(%A, %B_unused : memref<32x3584xbf16>, memref<3584x1024xbf16>)
+      outs(%C : memref<32x1024xf32>)
+    return
+  }
+}
+"""
 
 
 class ScheduleTests(unittest.TestCase):
@@ -80,16 +130,18 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(extra["est_ace_ns"], plan["est_ace_ns"] + 2000)
         self.assertEqual(extra["est_pim_ns"], plan["est_pim_ns"])
 
-    def test_reduced_exp3_and_malformed_input(self):
+    def test_reduced_and_malformed_input(self):
+        reduced = self.directory / "reduced.mlir"
+        reduced.write_text(REDUCED_MLIR)
         result = subprocess.check_output([
-            OPT, REDUCED, "--ace-ddr-pim-partition=layer-prefill-n=1536 "
+            OPT, reduced, "--ace-ddr-pim-partition=layer-prefill-n=1536 "
             "ddr-channels=4 decode-batch=1 decode-seq-len=1024 num-layers=2",
             "--ace-emit-access-profile=emit-schedule-plan=true"], text=True)
         self.assertEqual(result.count('"ace.schedule_plan"'), 4)
         self.assertEqual(result.count("est_ace_ns = 3627770 : i64"), 4)
         self.assertEqual(result.count("est_pim_ns = 238043 : i64"), 4)
         self.assertNotIn("ace.prefill_flops_per_layer", result)
-        rejected = subprocess.run([OPT, REDUCED, "--ace-ddr-pim-partition=full-layer=true"],
+        rejected = subprocess.run([OPT, reduced, "--ace-ddr-pim-partition=full-layer=true"],
                                   text=True, capture_output=True)
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("full-layer requires seven", rejected.stderr)

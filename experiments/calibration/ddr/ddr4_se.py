@@ -2,8 +2,8 @@
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "exp2_pipeline_modes"))
-import se_exp2_pipeline_o3 as se
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "sim"))
+import se_ace_pim as se
 
 
 class DDR4Scaled(se.DDR4_2400_16x4):

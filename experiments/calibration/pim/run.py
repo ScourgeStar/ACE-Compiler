@@ -10,7 +10,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 GEM5 = ROOT.parent / "gem5/build/X86/gem5.fast"
-SE = ROOT / "experiments/exp2_pipeline_modes/se_exp2_pipeline_o3.py"
+SE = ROOT / "sim/se_ace_pim.py"
 SOURCES = (ROOT / "runtime/ace_doorbell.c", ROOT / "runtime/ace_addressed_pim.c", HERE / "gemv.c")
 
 

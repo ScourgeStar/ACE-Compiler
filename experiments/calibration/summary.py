@@ -18,7 +18,8 @@ def summarize(root):
                                               "serving/baseline.json"))
     require(len({ace["sha256"]["gem5.fast"], ddr["simulator_sha256"], pim["sha256"]["gem5.fast"],
                  proj["gem5_sha256"], serving["gem5_sha256"]}) == 1, "different gem5 binaries")
-    require(len({a["sha256"]["se_exp2_pipeline_o3.py"] for a in (ace, pim)} |
+    require(len({a["sha256"].get("se_ace_pim.py") or a["sha256"]["se_exp2_pipeline_o3.py"]
+                 for a in (ace, pim)} |
                 {ddr["se_sha256"], serving["se_sha256"]}) == 1, "different inference runners")
     require(ace["passed"] and len(ace["sde"]) == 12 and
             sum(len(r["samples"]) for r in ace["cases"]) == 33, "incomplete ACE measurements")

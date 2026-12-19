@@ -11,7 +11,7 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-SE = ROOT / "experiments/exp2_pipeline_modes/se_exp2_pipeline_o3.py"
+SE = ROOT / "sim/se_ace_pim.py"
 READS = 65536
 LINE = 64
 CASES = [("chase", n) for n in (256, 4096, READS)] + [("stream", READS)]

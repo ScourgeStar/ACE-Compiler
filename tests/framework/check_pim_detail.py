@@ -10,7 +10,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SE = ROOT / "experiments/exp2_pipeline_modes/se_exp2_pipeline_o3.py"
+SE = ROOT / "sim/se_ace_pim.py"
 GEM5 = ROOT.parent / "gem5/build/X86/gem5.fast"
 
 GUEST = r"""

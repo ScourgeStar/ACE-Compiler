@@ -16,7 +16,7 @@ from ace_compiler.weights import normalize_config
 from ace_compiler.pipeline import compile_kernels
 from roi import measure
 
-SE = ROOT / "experiments/exp1_calibration/se_ddr_o3.py"
+SE = ROOT / "sim/se_ddr_o3.py"
 M, N, K = 64, 512, 3584
 BACKENDS = ("mlir", "pack", "prep", "xsmm")
 # The native dense library path passes SDE. The current decoder reports #UD

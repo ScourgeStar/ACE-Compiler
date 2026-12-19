@@ -27,7 +27,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNNER = ROOT / "experiments/exp2_pipeline_modes/se_exp2_pipeline_o3.py"
+RUNNER = ROOT / "sim/se_ace_pim.py"
 GEM5 = ROOT.parent / "gem5/build/X86/gem5.fast"
 GUEST = ROOT / "build/exp2_modes/exp2_gem5_elf"
 QWEN = ROOT / "build/full_graph/qwen25_full_gem5"

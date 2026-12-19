@@ -152,7 +152,7 @@ def expected_output(n, count):
 
 
 SE = GEM5 / "configs/ace/se_o3.py"
-PIPELINE = ROOT / "experiments/exp2_pipeline_modes/se_exp2_pipeline_o3.py"
+PIPELINE = ROOT / "sim/se_ace_pim.py"
 BASE = (8, 2, 1)
 CASES = [(False, BASE, n) for n in CHAIN_COUNTS] + [
     (False, (12, 2, 1), 1), (False, (8, 4, 1), 8), (False, (8, 2, 2), 8),

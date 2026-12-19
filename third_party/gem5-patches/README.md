@@ -62,7 +62,7 @@ Run [the numerical fixture](../../tests/cross_request/README.md) with `--gem5 --
 
 ### Configuring addressed memory
 
-The [SE runner](../../experiments/exp2_pipeline_modes/se_exp2_pipeline_o3.py) maps the doorbell at physical address equal to the DRAM size. The default guest VA is `0x80000000`. The runner moves the SE memory-mapped m5ops range beyond the doorbell when their addresses would coincide. Addressed operand offsets are relative to physical address `DRAM size / 2`.
+The [SE runner](../../sim/se_ace_pim.py) maps the doorbell at physical address equal to the DRAM size. The default guest VA is `0x80000000`. The runner moves the SE memory-mapped m5ops range beyond the doorbell when their addresses would coincide. Addressed operand offsets are relative to physical address `DRAM size / 2`.
 
 | Option | Meaning |
 | --- | --- |
