@@ -85,7 +85,8 @@ class Session:
         require(type(self.cap) is int and 0 < self.cap <= limit, "invalid per-slot capacity")
         # Reserve a worst-case live set even when the first arrival is short.
         budget = [dict(prompt=range(self.cap), max_new_tokens=1)]*slots
-        self.layout = prepare_batch(self.cfg, budget, slots, False, decode_batch, memory_gib)
+        self.layout = prepare_batch(self.cfg, budget, slots, False, decode_batch, memory_gib,
+                                    placement=self.plan.get("placement"))
         self.out.mkdir(parents=True)
         self.cv = threading.Condition()
         self.waiting, self.cancels = deque(), deque()

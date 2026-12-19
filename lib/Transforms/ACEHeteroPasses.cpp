@@ -662,6 +662,23 @@ struct ACEDDRPIMPartitionPass
     // cannot safely walk siblings being concurrently transformed by MLIR.
     ModuleOp mod = getOperation();
     const auto dense = inferDenseLayer(mod);
+    auto weightMode = mod->getAttrOfType<IntegerAttr>("ace.weight_mode");
+    auto replicas = mod->getAttrOfType<DenseI64ArrayAttr>("ace.replica_masks");
+    if (mod->hasAttr("ace.weight_mode") || mod->hasAttr("ace.replica_masks")) {
+      if (!addressedHeadDim || !weightMode || !replicas ||
+          !weightMode.getType().isInteger(64) || weightMode.getInt() < 1 ||
+          weightMode.getInt() > 5 || replicas.size() != numLayers) {
+        mod.emitError("expected addressed weight mode 1..5 and one replica mask per layer");
+        return signalPassFailure();
+      }
+      for (int64_t mask : replicas.asArrayRef()) {
+        if (mask < 0 || mask > 127 || (weightMode.getInt() == 1 && mask != 127) ||
+            (weightMode.getInt() != 1 && weightMode.getInt() != 4 && mask)) {
+          mod.emitError("invalid seven-projection replica mask for this weight mode");
+          return signalPassFailure();
+        }
+      }
+    }
     const bool denseOptions = hostEngine == 0 && layerPrefillN == 0 &&
                               pipelineMode <= 1 && decodeBatch > 0 &&
                               enableChannelIsolation;
@@ -707,8 +724,22 @@ struct ACEDDRPIMPartitionPass
           return signalPassFailure();
         }
         const int64_t d = dense->hidden, kv = dense->kv, f = dense->ffn;
+        // The global masks are the union of allowed channels. The layer
+        // table narrows each matrix and its KV to its physical channel pair.
+        const int64_t mode = weightMode ? weightMode.getInt() : 0;
+        if (mode) {
+          if (mode > 1)
+            plan.prefillChMask = plan.pimChMask = 15;
+          SmallVector<int64_t> masks;
+          for (unsigned l = 0; l < numLayers; ++l)
+            masks.push_back(mode == 1 ? 12 : mode == 2 ? 15 : (l % 2 ? 12 : 3));
+          mod->setAttr("ace.layer_channels", b.getDenseI64ArrayAttr(masks));
+          setCount("ace.layer_skew", (mode == 3 || mode == 4) && numLayers > 1);
+        }
         SmallVector<int64_t> program;
         auto issue = [&](int64_t op, int64_t k, int64_t n, int64_t col = 0) {
+          if (mode > 1 && op == 1)
+            op = 4; // immutable ACE panel32 / VNNI2 in the PIM window
           program.append({op, k, n, col});
         };
         issue(1, d, d);     // Q

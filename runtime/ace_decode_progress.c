@@ -22,15 +22,23 @@ static void issue(ace_decode_progress_t *s, enum ace_pim_op kind,
         if (s->pc >= s->program_size) abort();
         const ace_decode_command_t cmd = s->program[s->pc++];
         unsigned rows = s->kv->rows;
-        if (cmd.op != kind || cmd.column != col ||
+        unsigned expected = kind;
+#if ACE_PANEL_WEIGHTS
+        if (kind == ACE_GEMV) expected = ACE_PANEL_GEMV;
+#endif
+        if (cmd.op != expected || cmd.column != col ||
             cmd.k != (kind == ACE_PV ? 0 : k) || cmd.n != (kind == ACE_QK ? 0 : n) ||
             (kind == ACE_PV && k != rows) || (kind == ACE_QK && n != rows)) abort();
         k = cmd.k ? cmd.k : rows;
         n = cmd.n ? cmd.n : rows;
         col = cmd.column;
     }
+    /* The portable oracle uses row-major input independently of packing. */
+#if ACE_PANEL_WEIGHTS && !defined(ACE_HOST_REFERENCE)
+    if (kind == ACE_GEMV) kind = ACE_PANEL_GEMV;
+#endif
     ace_addressed_submit(s->dev, s->owner, kind, x, matrix, k, n,
-                         kind == ACE_GEMV ? NULL : s->kv, col);
+                         kind == ACE_QK || kind == ACE_PV ? s->kv : NULL, col);
 }
 
 /* Dependence chain: Q/K/V, rotated KV publication, QK, host softmax, PV,
@@ -86,17 +94,17 @@ static void attention(ace_decode_progress_t *s) {
 static void submit(ace_decode_progress_t *s, const uint16_t *x,
                    const uint16_t *weight, int k, int n) {
     issue(s, ACE_GEMV, x, weight, k, n, 0);
-#ifdef ACE_GEM5_DOORBELL
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     s->submit_return = ace_hw_cur_tick();
 #endif
 }
 
 static void wait_projection(ace_decode_progress_t *s, float *out, int n) {
-#ifdef ACE_GEM5_DOORBELL
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     uint64_t before_wait = ace_hw_cur_tick();
 #endif
     ace_addressed_wait(s->dev, out, n);
-#ifdef ACE_GEM5_DOORBELL
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     uint64_t end = ace_pim_get_done_tick();
     if (end > before_wait) end = before_wait;
     if (end > s->submit_return) s->in_flight_ticks += end - s->submit_return;

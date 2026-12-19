@@ -103,7 +103,7 @@ def validate_window(parser, args):
     if args.wide_mmio and not args.wide_pim:
         parser.error("--wide-mmio requires --wide-pim")
     if not args.addressed_pim:
-        if args.wide_pim or size != PIM_KV_SIZE:
+        if args.wide_pim or size != PIM_KV_SIZE or args.pim_window_base is not None:
             parser.error("custom PIM windows require --addressed-pim")
         return
     if (not args.enable_pim or args.dram != "ddr5_4ch"
@@ -115,6 +115,17 @@ def validate_window(parser, args):
         parser.error(f"invalid --mem-size {args.mem_size}: {exc}")
     if not 2 * GIB <= memory <= 64 * GIB or memory & (memory - 1):
         parser.error("addressed PIM requires power-of-two DRAM from 2GiB through 64GiB")
+    if args.cpu_only:
+        if (not args.wide_mmio or args.pim_window_base is not None or args.placement != "shared_ddr"
+                or size <= 0 or size % 4096 or size >= memory):
+            parser.error("CPU baseline requires shared DDR and a cacheable guest arena")
+        return
+    if args.pim_window_base is not None:
+        base = args.pim_window_base
+        if (not args.wide_mmio or base <= 0 or base % 4096 or size <= 0
+                or size % 4096 or base + size > memory):
+            parser.error("reserved PIM window requires wide MMIO and page-aligned bounds within DRAM")
+        return
     if size <= 0 or size % 4096 or size > memory // 2:
         parser.error("PIM window must be a positive multiple of 4096 within half of DRAM")
     if not args.wide_pim and size > DOORBELL_VA - PIM_KV_VA:
@@ -219,9 +230,10 @@ class PartitionedChanneledMemory(AbstractMemorySystem):
 class AceDoorbellCacheHierarchy(PrivateL1SharedL2CacheHierarchy):
     """NoPrefetch Private L1 + Shared L2 cache hierarchy with AcePimDoorbell MMIO BAR on membus."""
 
-    def __init__(self, *, pim_window_bytes=PIM_KV_SIZE, detail=None, **kwargs):
+    def __init__(self, *, pim_window_bytes=PIM_KV_SIZE, pim_window_base=None, detail=None, **kwargs):
         super().__init__(**kwargs)
         self._pim_window_bytes = pim_window_bytes
+        self._pim_window_base = pim_window_base
         self._detail = detail or {}
 
     def incorporate_cache(self, board):
@@ -237,6 +249,10 @@ class AceDoorbellCacheHierarchy(PrivateL1SharedL2CacheHierarchy):
             pio_latency="20ns",
             drams=drams,
         )
+        if self._pim_window_base is not None:
+            if not hasattr(self.pim_doorbell, "pim_window_base"):
+                raise RuntimeError("physical operand placement requires gem5 patch 0015")
+            self.pim_doorbell.pim_window_base = self._pim_window_base
         if self._pim_window_bytes != PIM_KV_SIZE:
             if not hasattr(self.pim_doorbell, "pim_window_bytes"):
                 raise RuntimeError("custom PIM windows require gem5 patch 0013")
@@ -380,6 +396,9 @@ def main():
     parser.add_argument("--no-pim", dest="enable_pim", action="store_false")
     parser.add_argument("--addressed-pim", action="store_true",
                         help="Uncached operand window for numerical GEMV (patch 0011)")
+    parser.add_argument("--cpu-only", action="store_true", help="Guest allocates its own cacheable arena")
+    parser.add_argument("--pim-window-base", type=int,
+                        help="Reserve a physical PIM window outside the SE allocator (patch 0015)")
     parser.add_argument("--pim-window-bytes", type=int, default=PIM_KV_SIZE,
                         help="Page-aligned addressed operand capacity in bytes (default 64 MiB)")
     parser.add_argument("--wide-pim", action="store_true",
@@ -420,6 +439,7 @@ def main():
         l1i_size="32KiB", l1d_size="32KiB", l2_size=args.l2_size,
         l1i_assoc=8, l1d_assoc=8, l2_assoc=16,
         pim_window_bytes=args.pim_window_bytes,
+        pim_window_base=args.pim_window_base,
         detail=detail,
     )
     processor_opts = {"cpu_type": CPUTypes.O3, "num_cores": 1, "isa": ISA.X86}
@@ -442,6 +462,10 @@ def main():
         stdout_file=outdir / "guest.bin",
         stderr_file=outdir / "guest.stderr",
     )
+    if args.pim_window_base is not None:
+        # Exclude this range before SE constructs the physical page pools.
+        board.workload.reserved_start = args.pim_window_base
+        board.workload.reserved_size = args.pim_window_bytes
     if args.guest_cwd is not None:
         # x86 SE places the argv strings on the simulated stack. Host
         # directory lengths must not change its alignment across baselines.
@@ -475,7 +499,9 @@ def main():
     proc = core.workload[0]
     mem_bytes = int(memory.get_size())
     doorbell_pa = mem_bytes
-    if args.placement == "isolated_ch":
+    if args.pim_window_base is not None:
+        pim_kv_pa = args.pim_window_base
+    elif args.placement == "isolated_ch":
         pre_ch = args.prefill_channels if args.prefill_channels > 0 else (len(memory.get_memory_controllers()) // 2)
         pim_kv_pa = (mem_bytes // len(memory.get_memory_controllers())) * pre_ch
     else:
@@ -483,7 +509,14 @@ def main():
     doorbell_va = WIDE_DOORBELL_VA if args.wide_mmio else DOORBELL_VA
     proc.map(doorbell_va, doorbell_pa, DOORBELL_SIZE, cacheable=False)
     pim_va = WIDE_PIM_VA if args.wide_pim else PIM_KV_VA
-    proc.map(pim_va, pim_kv_pa, args.pim_window_bytes, cacheable=not args.addressed_pim)
+    if not args.cpu_only:
+        proc.map(pim_va, pim_kv_pa, args.pim_window_bytes, cacheable=not args.addressed_pim)
+    alias = None
+    if args.pim_window_base is not None:
+        # Only immutable projection tensors are read through this alias.
+        # Initialization, KV and the command vectors use the uncached VA.
+        alias = 0x3000000000
+        proc.map(alias, pim_kv_pa, args.pim_window_bytes, cacheable=True)
 
     sim.run(max_ticks=args.max_ticks)
     cause, code = sim.get_last_exit_event_cause(), sim.get_last_exit_event_code()
@@ -515,7 +548,9 @@ def main():
         "pim_window_bytes": args.pim_window_bytes,
         "wide_pim": args.wide_pim,
         "pim_window_va": pim_va,
-        "pim_window_pa": pim_kv_pa,
+        "pim_window_pa": None if args.cpu_only else pim_kv_pa,
+        "weight_alias_va": alias,
+        "cpu_only": args.cpu_only,
         "wide_mmio": args.wide_mmio,
         "doorbell_va": doorbell_va,
         "doorbell_pa": doorbell_pa,

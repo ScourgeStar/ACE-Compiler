@@ -53,7 +53,7 @@ static int read_trace(FILE *in, const ace_program_t *p, trace_t *t) {
         h[0] != 0x41434554 || h[1] != 1 || !h[2] || h[2] > h[3] || h[3] > 65536 ||
         !h[4] || h[4] % 2 || h[4] > INT32_MAX || h[4]-1 > p->max_positions ||
         h[5] > 1 || !h[6] || h[6] > h[2] || !window || window % 4096 ||
-        window > (32ULL << 30) || p->cfg.chunk_m <= 0) return -1;
+        window > ACE_MAX_OPERAND_BYTES || p->cfg.chunk_m <= 0) return -1;
     t->options = (ace_batch_t){.slots=h[2], .capacity=h[4], .serial=h[5],
                               .decode_batch=h[6], .window_bytes=window};
     t->count = h[3];

@@ -11,9 +11,11 @@ On `ssh 13950hx`, `~/workspace/gem5` integrates these three patches cleanly on b
 3. `0003-configs-add-ACE-v1.15-SE-O3-Atomic-ROI-evaluation-sc.patch`
    - Adds `configs/ace/se_o3.py` supporting `WORKBEGIN` / `WORKEND` ROI statistics reset/dump and configurable `MatrixOP` latency/throughput sweeps.
 
-### Reproducing all fourteen patches from clean gem5
+### Reproducing all fifteen patches from clean gem5
 
-Use a new worktree in a sibling directory. Run the following from the ACE-Compiler root. The first three patches supply the CPU baseline. Patches 0004–0009 complete the original simulator. Patches 0010–0014 are plain diffs applied in order. A checkout that already has patches 0001–0009 at commit `601bdb9efe7e` only needs the last five.
+Use a new worktree in a sibling directory. Run the following from the ACE-Compiler root. The first three patches supply the CPU baseline. Patches 0004–0009 complete the original simulator. Patches 0010–0015 are plain diffs applied in order. A checkout that already has patches 0001–0009 at commit `601bdb9efe7e` only needs the last six.
+
+[Patch 0015](0015-mem-allow-shared-panel-weights-and-reserve-SE-window.patch) adds opcode 4 for immutable BF16 VNNI2 weights, channel mask 3, a relocatable operand window and reservation of its physical pages from the SE allocator. The legacy default base remains half of physical memory. The [placement study](../../experiments/placement/README.md) uses a separate simulator tree and checks both channel groups, panel indexing and address bounds.
 
 ```bash
 set -e

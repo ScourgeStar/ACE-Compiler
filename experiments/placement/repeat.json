@@ -1,0 +1,37 @@
+[
+  {
+    "case": "training/zero",
+    "policy": "cross",
+    "ticks": 3184973000,
+    "output_sha256": "f52937e8ed9046c8803991ed47434d1c1fb5192aa3005f0d73edf2b92326ec0f",
+    "simulator_sha256": "0c7429db06bd4dc99c210eebd563ba8503c0937b754945480b56b5ec885661de"
+  },
+  {
+    "case": "training/l0-gate",
+    "policy": "cross",
+    "ticks": 3181757500,
+    "output_sha256": "75a09048c28b2e7191f6f441e0883c4cedfa87e361804dda403d076102c92efb",
+    "simulator_sha256": "0c7429db06bd4dc99c210eebd563ba8503c0937b754945480b56b5ec885661de"
+  },
+  {
+    "case": "shared",
+    "policy": "serial",
+    "ticks": 4537416000,
+    "output_sha256": "7583d07cb4d9614c763b44240b8b43c4327719f9cc1c8068865e0c782722d697",
+    "simulator_sha256": "0c7429db06bd4dc99c210eebd563ba8503c0937b754945480b56b5ec885661de"
+  },
+  {
+    "case": "staggered",
+    "policy": "cross",
+    "ticks": 4584305000,
+    "output_sha256": "19345d8335cab5c804731430a7f98c2eedf4ba97430bfd35637a7b5183f5223f",
+    "simulator_sha256": "0c7429db06bd4dc99c210eebd563ba8503c0937b754945480b56b5ec885661de"
+  },
+  {
+    "case": "profiled",
+    "policy": "cross",
+    "ticks": 4580912000,
+    "output_sha256": "0704ee48208cdcbf45034b4be3dd77634994039e2174fbb3a29cac7fff7cd987",
+    "simulator_sha256": "0c7429db06bd4dc99c210eebd563ba8503c0937b754945480b56b5ec885661de"
+  }
+]

@@ -236,7 +236,8 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     cfg, plan, manifest = open_bundle(bundle)
     require(manifest.get("stream_version") == 1, "rebuild the bundle for timed replay")
     requests = read_arrivals(requests_path, cfg, tokenizer)
-    layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"])
+    layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"],
+                           plan.get("placement"))
     if engine == "gem5":
         require(manifest["doorbell_va"] == WIDE_DOORBELL, "rebuild with wide MMIO for replay")
         require(requests[-1]["arrival_ns"]*1000 < max_ticks, "arrival exceeds gem5 ROI tick limit")

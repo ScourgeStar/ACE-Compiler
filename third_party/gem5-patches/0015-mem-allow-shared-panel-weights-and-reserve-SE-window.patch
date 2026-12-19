@@ -1,0 +1,104 @@
+--- a/src/sim/Workload.py
++++ b/src/sim/Workload.py
+@@ -141,6 +141,8 @@
+ 
+ class SEWorkload(Workload, metaclass=SEWorkloadMeta):
+     type = "SEWorkload"
++    reserved_start = Param.Addr(0, "Physical base of reserved SE pages")
++    reserved_size = Param.Addr(0, "Bytes excluded from the SE page allocator")
+     cxx_header = "sim/se_workload.hh"
+     cxx_class = "gem5::SEWorkload"
+     abstract = True
+--- a/src/sim/se_workload.cc
++++ b/src/sim/se_workload.cc
+@@ -50,6 +50,13 @@
+     if (m5op_range.valid())
+         memories -= m5op_range;
+ 
++    const auto &p = static_cast<const SEWorkloadParams &>(params());
++    if (p.reserved_size) {
++        fatal_if(((p.reserved_start | p.reserved_size) & 4095) ||
++                 p.reserved_start > MaxAddr - p.reserved_size,
++                 "Invalid SE reserved page range");
++        memories -= RangeSize(p.reserved_start, p.reserved_size);
++    }
+     memPools.populate(memories);
+ }
+ 
+--- a/src/mem/AcePimDoorbell.py
++++ b/src/mem/AcePimDoorbell.py
+@@ -8,6 +8,7 @@
+     cxx_class = "gem5::memory::AcePimDoorbell"
+ 
+     pio_size = Param.Addr(4096, "MMIO doorbell BAR size")
++    pim_window_base = Param.Addr(0, "Physical base or zero for half DRAM")
+     pim_window_bytes = Param.Addr(
+         64 << 20, "Bytes in the uncached addressed PIM operand window"
+     )
+--- a/src/mem/ace_pim_doorbell.hh
++++ b/src/mem/ace_pim_doorbell.hh
+@@ -43,7 +43,8 @@
+     Tick lastKvPublishTick = 0;
+ 
+     // Addressed operands use 64-bit byte offsets in an uncached SE
+-    // window at physical address pioAddr/2, below the doorbell BAR.
++    // window below the BAR. The default physical base is pioAddr/2.
++    const Addr windowBase;
+     const uint64_t windowBytes;
+     const bool detailed;
+     const uint64_t reductionLanes;
+--- a/src/mem/ace_pim_doorbell.cc
++++ b/src/mem/ace_pim_doorbell.cc
+@@ -50,6 +50,7 @@
+ 
+ AcePimDoorbell::AcePimDoorbell(const Params &p)
+     : BasicPioDevice(p, p.pio_size), drams(p.drams),
++      windowBase(p.pim_window_base ? p.pim_window_base : p.pio_addr / 2),
+       windowBytes(p.pim_window_bytes), detailed(p.pim_detail),
+       reductionLanes(p.pim_reduction_lanes),
+       reductionStage(p.pim_reduction_stage), kvFence(p.pim_kv_fence),
+@@ -64,12 +65,13 @@
+ {
+     // Validate only on the addressed path. Shape-only devices do not
+     // map an operand window. Test by subtraction to reject wrapped ends.
+-    fatal_if(!windowBytes || windowBytes % 4096 ||
+-             windowBytes > pioAddr / 2 || (pioAddr / 2) % 4096,
++    fatal_if(!windowBytes || (windowBytes & 4095) ||
++             windowBase >= pioAddr || (windowBase & 4095) ||
++             windowBytes > pioAddr - windowBase,
+              "Invalid PIM window size or physical base");
+     fatal_if((offset & 1) || !bytes || offset >= windowBytes ||
+              bytes > windowBytes - offset, "Invalid PIM operand range");
+-    return pioAddr / 2 + offset;
++    return windowBase + offset;
+ }
+ 
+ // The numerical path uses the same dimensions as the timed rank jobs.
+@@ -83,7 +85,11 @@
+     const uint64_t kind = operation & 0xff;
+     const uint64_t column = operation >> 8;
+     uint64_t stride = 0, elems = n * k;
+-    if (kind == 2 || kind == 3) {
++    if (kind == 4) {
++        // Immutable VNNI2, the same 32-column panel format as ACE.
++        fatal_if(column || (k & 1) || (n & 31), "Invalid panel GEMV shape");
++        stride = k;
++    } else if (kind == 2 || kind == 3) {
+         const auto it = published.find(owner);
+         fatal_if(it == published.end(), "PIM read before KV publication");
+         const auto &p = it->second;
+@@ -381,12 +387,12 @@
+         uint64_t gap_ns = (regChunksGap >> 32) & 0xffffffffULL;
+ 
+         if (operation) {
+-            fatal_if((operation & 0xff) < 1 || (operation & 0xff) > 3 ||
++            fatal_if((operation & 0xff) < 1 || (operation & 0xff) > 4 ||
+                      uint32_t(regMN) != 1 || !uint32_t(regKElem) ||
+                      !(regMN >> 32) || !owner || elem_bytes != 2 ||
+                      n_dim > windowBytes / 2 / k_dim ||
+                      drams.size() != 4 ||
+-                     (ch_mask != 0xc && ch_mask != 0xf) ||
++                     (ch_mask != 3 && ch_mask != 0xc && ch_mask != 0xf) ||
+                      rank_mask != 3 || num_chunks != 1 || gap_ns,
+                      "Invalid addressed GEMV");
+             processGemv(true);

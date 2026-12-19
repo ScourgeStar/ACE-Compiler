@@ -1,5 +1,7 @@
 # ACE Prefill 与 DDR DIMM-PIM Decode 跨请求推理
 
+**权重布局与分层调度**　[选择性复制实验](../experiments/placement/README.md)增加了 CPU 前缀复用、单份权重、奇偶层物理分组、跨请求错层和受预算约束的副本选择。下文未指定 `--placement` 的命令保留旧行为。
+
 在 `13950hx` 的 `~/workspace/ACE-Compiler` 下执行。当前框架可以将 BF16 Qwen2 或 Llama 编译成模型包，复用同一份权重处理离线批次、按时间回放或常驻请求。验证目标是确认跨请求依赖、数值、KV 生命周期与设备命令一致。本轮保留固定的运行配置，未调优性能。
 
 **微架构校验及性能基线**　参见[实验入口与计时方法](../experiments/calibration/README.md)和[当前结果表](../experiments/calibration/RESULTS.md)。性能基线使用单独的无张量捕获回放，下面的 `--verify` 用例用于功能检查。

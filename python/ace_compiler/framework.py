@@ -1,14 +1,18 @@
 """Build a reusable BF16 model bundle and execute arrival-ordered requests."""
 import configparser
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 from .pipeline import compile_kernels
+from .placement import plan_placement
 from .requests import read_requests, decode_tokens
 from .weights import normalize_config, prepare_weights
 
@@ -43,7 +47,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def memory_layout(cfg, slots, capacity):
+def memory_layout(cfg, slots, capacity, placement=None):
     """Exact allocations for the addressed arena, before exporting any matrix."""
     d, f = cfg["hidden_size"], cfg["intermediate_size"]
     l, h = cfg["num_hidden_layers"], cfg["num_key_value_heads"]*cfg["head_dim"]
@@ -58,22 +62,40 @@ def memory_layout(cfg, slots, capacity):
     projections = 2*l*d*(2*d + 2*h + 3*f)
     history = 4*l*slots*h*capacity
     used = vec_bytes + projections + history
-    require(used <= WINDOW, f"addressed PIM needs {used} B, window is {WINDOW} B "
+    extra = {}
+    limit = WINDOW
+    if placement:
+        mode = placement["policy"]
+        if mode != "full":
+            limit = 64 << 30
+        split = 0
+        if mode in ("grouped", "staggered", "selective"):
+            # Match the two cursors in ace_inference.c. The odd-layer
+            # weights begin at half DRAM and must be page aligned.
+            even = vec_bytes + (l+1)//2*((projections+history)//l)
+            split = (even+4095)//4096*4096
+            used += split-even
+        extra.update(placement=mode, split_bytes=split, replica_bytes=placement["replica_bytes"],
+                     replica_masks=placement["masks"], prefix_bytes=history//slots,
+                     pim_channels=0 if mode == "cpu" else 2 if mode == "full" else 4)
+    require(used <= limit, f"addressed PIM needs {used} B, window is {limit} B "
             f"(projections {projections}, KV {history}, vectors {vec_bytes})")
     return dict(slots=slots, capacity=capacity, vector_bytes=vec_bytes,
                 projection_bytes=projections, kv_bytes=history, arena_bytes=used,
-                window_bytes=(used+4095)//4096*4096)
+                window_bytes=(used+4095)//4096*4096, **extra)
 
 
-def build(config, model, out, ace_opt=OPT):
+def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_bytes=None, benefits=None):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
-    memory_layout(cfg, 1, 2)
+    require(placement or (replica_budget_bytes is None and benefits is None), "select a placement first")
+    weights = plan_placement(cfg, placement, replica_budget_bytes, benefits) if placement else None
+    memory_layout(cfg, 1, 2, weights)
     require(ace_opt.is_file(), f"build ace-opt first, missing {ace_opt}")
     out = out.resolve()
     out.mkdir(parents=True)
     write(out / "config.json", cfg)
-    plan = compile_kernels(cfg, out, ace_opt.resolve())
+    plan = compile_kernels(cfg, out, ace_opt.resolve(), weights)
     prepare_weights(cfg, model, out / "weights.bin")
     (out / "metadata.h").write_text(
         f"#define ACE_VOCAB_SIZE {cfg['vocab_size']}\n"
@@ -86,6 +108,8 @@ def build(config, model, out, ace_opt=OPT):
             "-I", ROOT / "include", "-I", out, ROOT / "tools/ace-run/main.c",
             ROOT / "tools/ace-run/live.c", ROOT / "tools/ace-run/replay.c",
             *(ROOT / f"runtime/ace_{name}.c" for name in modules)]
+    if weights:
+        base.extend(["-include", out / "placement.h"])
     subprocess.run([*base, "-DACE_HOST_REFERENCE", ROOT / "tools/ace-run/host.c",
                     "-lm", "-o", out / "ace-host"], check=True)
     base.extend([out / "model.o", "-lm"])
@@ -109,6 +133,10 @@ def open_bundle(bundle):
         require(manifest["sha256"].get(name) == digest(bundle / name),
                 f"model bundle mismatch: {name}")
     cfg, plan = read(bundle / "config.json"), read(bundle / "plan.json")
+    if "placement" in plan:
+        p = plan["placement"]
+        require(plan_placement(cfg, p["policy"], p["replica_budget_bytes"], p["benefits"]) == p,
+                "cannot reproduce replica selection")
     if "graph" in plan or "graph_version" in manifest:
         from .graph import _validate
         require(manifest.get("graph_version") == 1, "unrecognized graph ABI")
@@ -116,7 +144,7 @@ def open_bundle(bundle):
     return cfg, plan, manifest
 
 
-def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2):
+def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2, placement=None):
     require(1 <= len(requests) <= 65536 and type(slots) is int and slots > 0,
             "invalid number of requests or slots")
     require(type(decode_batch) is int and decode_batch > 0 and abi in (1, 2),
@@ -124,7 +152,8 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
     require(memory_gib is None or memory_gib in GUEST_GIB, "unsupported guest memory size")
     rows = max(len(r["prompt"]) + r["max_new_tokens"] - 1 for r in requests)
     require(rows <= cfg["max_position_embeddings"], "capacity exceeds model context")
-    layout = memory_layout(cfg, min(slots, len(requests)), rows + rows % 2)
+    require(not placement or abi == 2, "placement requires ABI 2")
+    layout = memory_layout(cfg, min(slots, len(requests)), rows + rows % 2, placement)
     lanes = min(decode_batch, layout["slots"])
     if abi == 1:
         require(layout["arena_bytes"] <= 64 << 20 and lanes == 1 and memory_gib in (None, 2),
@@ -137,20 +166,49 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
     h = cfg["num_key_value_heads"]*cfg["head_dim"]
     f = cfg["intermediate_size"]
     history = 4*l*layout["capacity"]*h
-    host = 2*d*v*(2-int(cfg["tie_word_embeddings"])) + layout["projection_bytes"]
-    host += layout["kv_bytes"] + 2*d*max(d, f) + (64+lanes)*(32*d+12*f+8*h)
+    host = 2*d*v*(2-int(cfg["tie_word_embeddings"])) + layout.get("replica_bytes", layout["projection_bytes"])
+    host += layout.get("prefix_bytes", layout["kv_bytes"]) + 2*d*max(d, f) + (64+lanes)*(32*d+12*f+8*h)
     host += 64*8*h*l + 16*d*l + 10*layout["capacity"] + 512*layout["slots"]*l
     host += sum(512 + 4*len(r["prompt"]) + 48*((len(r["prompt"])+63)//64)
                 + 64*r["max_new_tokens"] for r in requests)
     if capture:
         host += sum(4*v*r["max_new_tokens"] + history for r in requests)
     host += 64 << 20
-    needed = max(host, layout["window_bytes"])
+
+    def window_base(gib):
+        if layout.get("placement") in ("shared", "cpu"):
+            return (gib << 30) - layout["window_bytes"]
+        return (gib << 29) - layout.get("split_bytes", 0)
+
+    def fits(gib):
+        base = window_base(gib)
+        return host <= base and base + layout["window_bytes"] <= gib << 30
+
     if memory_gib is None:
-        memory_gib = next((n for n in GUEST_GIB if (n << 29) >= needed), None)
-    require(memory_gib and (memory_gib << 29) >= needed,
+        memory_gib = next((n for n in GUEST_GIB if fits(n)), None)
+    require(memory_gib and fits(memory_gib),
             f"guest memory budget exceeded (CPU estimate {host} B, PIM {layout['window_bytes']} B)")
+    if placement:
+        layout.update(window_base=window_base(memory_gib), host_budget_bytes=window_base(memory_gib),
+                      memory_map="shared_ddr" if placement["policy"] in ("shared", "cpu") else "isolated_ch")
+        if placement["policy"] == "cpu":
+            layout.update(window_base=None, host_budget_bytes=memory_gib << 30)
+            host += layout["window_bytes"]
     layout.update(abi=abi, decode_batch=lanes, memory_gib=memory_gib, host_estimate_bytes=host)
+    return layout
+
+
+def fit_replicas(cfg, requests, slots, capture, decode_batch, memory_gib, benefits=None):
+    """Fit persistent replicas after reserving both KV regions and CPU workspace."""
+    require(memory_gib in GUEST_GIB, "automatic selective placement requires --memory-gib")
+    zero = plan_placement(cfg, "selective", 0)
+    args = (cfg, requests, slots, capture, decode_batch, memory_gib)
+    fixed = prepare_batch(*args, placement=zero)
+    residual = fixed["host_budget_bytes"] - fixed["host_estimate_bytes"]
+    budget = min(zero["projection_bytes"], residual)
+    plan = plan_placement(cfg, "selective", budget, benefits)
+    layout = prepare_batch(*args, placement=plan)
+    layout.update(replica_budget_bytes=budget, unallocated_host_bytes=residual-plan["replica_bytes"])
     return layout
 
 
@@ -183,15 +241,29 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
             mapping.append("--wide-mmio")
         if layout.get("pim_detail"):
             mapping.append("--pim-detail")
+        if layout.get("pim_channels") == 4:
+            mapping.extend(["--pim-window-base", str(layout["window_base"])])
+        if layout.get("placement") == "cpu":
+            mapping.append("--cpu-only")
         if layout.get("stable_argv"):
             mapping.extend(["--guest-cwd", directory])
             args = [os.path.relpath(x, directory) if isinstance(x, Path) else x for x in args]
         command = [simulator, "-d", directory / "gem5", SE, "--addressed-pim",
-                   "--dram", "ddr5_4ch", "--placement", "isolated_ch", "--prefill-channels", "2",
+                   "--dram", "ddr5_4ch", "--placement", layout.get("memory_map", "isolated_ch"),
+                   "--prefill-channels", "2",
                    *mapping, "--max-ticks", str(max_ticks), bundle / "ace-gem5", *args]
     log = directory / "run.log"
     print(f"Running {engine}/{policy} in {directory}", file=sys.stderr, flush=True)
-    with log.open("x") as f:
+    with log.open("x") as f, ExitStack() as stack:
+        if engine == "gem5" and layout.get("stable_argv"):
+            # In SE, readlink("/proc/self/exe") exposes the canonical host
+            # pathname even with a fixed argv[0]. Its length affects startup
+            # and the cache/refresh state at ROI entry. Symlinks do not help.
+            tmp = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="ace-replay-"))
+            guest = Path(tmp) / "ace-gem5"
+            shutil.copy(bundle / "ace-gem5", guest)
+            require(digest(guest) == digest(bundle / "ace-gem5"), "replay executable differs")
+            command[command.index(bundle / "ace-gem5")] = guest
         proc = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT)
     if proc.returncode:
         raise RuntimeError(f"{engine} failed, see {log}: {log.read_text(errors='replace')[-800:]}")
@@ -323,7 +395,7 @@ def graph_events(plan, chunks, steps, published, released, cancelled=0):
 def check_mapping(sim, summary, layout):
     """Check the instantiated gem5 objects against the requested split."""
     dram = layout["memory_gib"] << 30
-    require(summary["mem_bytes"] == dram and summary["pim_window_pa"] == dram//2
+    require(summary["mem_bytes"] == dram and summary["pim_window_pa"] == layout.get("window_base", dram//2)
             and summary["doorbell_va"] == layout["doorbell_va"]
             and summary["doorbell_pa"] == dram
             and summary["pim_window_bytes"] == layout["window_bytes"]
@@ -333,13 +405,22 @@ def check_mapping(sim, summary, layout):
     cfg = configparser.ConfigParser(interpolation=None)
     cfg.read(sim / "config.ini")
     bell = cfg["board.cache_hierarchy.pim_doorbell"]
+    require(summary.get("cpu_only", False) == (layout.get("placement") == "cpu"),
+            "unexpected software Decode backend")
+    if layout.get("pim_channels") == 4:
+        pool = cfg["board.workload"]
+        require(summary.get("weight_alias_va") == 0x3000000000
+                and int(bell["pim_window_base"]) == int(pool["reserved_start"]) == layout["window_base"]
+                and int(pool["reserved_size"]) == layout["window_bytes"], "unprotected PIM window")
     require(int(bell["pio_addr"]) == dram and int(bell["pio_size"]) == 4096
             and int(bell["pim_window_bytes"]) == layout["window_bytes"]
             and int(cfg["board"]["m5ops_base"]) >= dram + 4096, "invalid MMIO region")
     for ch in range(4):
         start = (ch//2)*(dram//2)
         ctrl = cfg[f"board.memory.mem_ctrl{ch}.dram"]
-        require(ctrl["range"] == f"{start}:{start+dram//2}:{ch%2}:64"
+        addr_range = (f"0:{dram}:{ch}:64:128" if layout.get("memory_map") == "shared_ddr"
+                      else f"{start}:{start+dram//2}:{ch%2}:64")
+        require(ctrl["range"] == addr_range
                 and ctrl["addr_mapping"] == "RoRaBaCoCh" and int(ctrl["ranks_per_channel"]) == 2
                 and int(ctrl["devices_per_rank"]) == 4 and int(ctrl["device_size"]) == dram//32
                 and int(ctrl["bank_groups_per_rank"]) == 8 and int(ctrl["banks_per_rank"]) == 32,
@@ -350,7 +431,7 @@ def check_device(directory, cfg, results, requests, execution, layout):
     import re
     sim = directory / "gem5"
     summary = read(sim / "summary.json")
-    require(summary["addressed_pim"] and summary["placement"] == "isolated_ch" and
+    require(summary["addressed_pim"] and summary["placement"] == layout.get("memory_map", "isolated_ch") and
             summary["dram"] == "ddr5_4ch", "wrong device or memory configuration")
     check_mapping(sim, summary, layout)
     blocks = (sim / "stats.txt").read_text().split("---------- Begin Simulation Statistics ----------")
@@ -375,12 +456,22 @@ def check_device(directory, cfg, results, requests, execution, layout):
                               "WaitRefreshTicks", "WaitHostTicks", "CaBusCmds", "DqBusTicks",
                               "DqTransferBytes")} for i in range(4)]
     jobs = sum(c["OpsSubmitted"] for c in counters)
+    if layout.get("placement") == "cpu":
+        require(not any(any(c.values()) for c in counters) and not execution.get("paired_in_flight_ticks")
+                and not any(summary.get("detail_counters", {}).values()), "CPU submitted hardware work")
+        return dict(matrix_ops=matrix_ops, pim_macs=0, cpu_decode_macs=macs, rank_jobs=0,
+                    roi_begin_tick=summary["roi_begin_tick"], roi_end_tick=summary["roi_end_tick"],
+                    channels=counters, detail_counters=summary.get("detail_counters", {}))
+    shared = layout.get("memory_map") == "shared_ddr"
+    if not shared:
+        even = ((layers+1)//2 * (macs//layers)) if layout.get("split_bytes") else 0
+        require(sum(c["MacOps"] for c in counters[:2]) == even, "layer/channel routing mismatch")
     require(sum(c["MacOps"] for c in counters) == macs and
-            execution["commands"] <= jobs <= 4*execution["commands"] and
+            execution["commands"] <= jobs <= (8 if shared else 4)*execution["commands"] and
             all(c["RefreshDeadlineMisses"] == 0 and c["OpsSubmitted"] == c["ChunksCompleted"]
                 and c["MatrixBytes"] == 2*c["MacOps"]
                 and bool(c["MacOps"]) == bool(c["OpsSubmitted"]) == bool(c["DqTransferBytes"])
-                for c in counters) and all(not c["OpsSubmitted"] for c in counters[:2]),
+                for c in counters),
             "DDR counters disagree with the executed model")
     device = dict(matrix_ops=matrix_ops, pim_macs=macs, rank_jobs=jobs,
                   roi_begin_tick=summary["roi_begin_tick"], roi_end_tick=summary["roi_end_tick"],
@@ -417,7 +508,8 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     bundle, out = bundle.resolve(), out.resolve()
     cfg, plan, manifest = open_bundle(bundle)
     requests = read_requests(requests_path, cfg, tokenizer)
-    layout = prepare_batch(cfg, requests, slots, verify, decode_batch, memory_gib, manifest["abi"])
+    layout = prepare_batch(cfg, requests, slots, verify, decode_batch, memory_gib, manifest["abi"],
+                           plan.get("placement"))
     if engine == "gem5":
         layout["doorbell_va"] = manifest.get("doorbell_va", 0x80000000)
         layout["pim_detail"] = pim_detail
