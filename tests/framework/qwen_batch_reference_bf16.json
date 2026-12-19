@@ -1,0 +1,86 @@
+{
+  "reference": "Qwen2ForCausalLM.forward",
+  "torch": "2.9.1+cpu",
+  "transformers": "4.57.6",
+  "tokenizers": "0.22.1",
+  "device": "cpu",
+  "dtype": "torch.bfloat16",
+  "attention": "eager",
+  "rule": "greedy argmax of raw logits",
+  "sha256": {
+    "config.json": "18e18afcaccafade98daf13a54092927904649e1dd4eba8299ab717d5d94ff45",
+    "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+    "model.safetensors": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe"
+  },
+  "requests_sha256": "ddf451a5ffcc88acc13c1a82a83fd38940bb0d4f7ce8c412629429a8d03117d4",
+  "requests": [
+    {
+      "id": 201,
+      "prompt": [
+        16,
+        11,
+        220,
+        17,
+        11,
+        220,
+        18,
+        11
+      ],
+      "max_new_tokens": 3,
+      "eos_token": null,
+      "token_ids": [
+        220,
+        19,
+        11
+      ],
+      "top_two_logit_gaps": [
+        4.125,
+        3.0,
+        3.0
+      ],
+      "text": " 4,",
+      "finish_reason": "length"
+    },
+    {
+      "id": 202,
+      "prompt": [
+        785,
+        6722,
+        315,
+        9625,
+        374
+      ],
+      "max_new_tokens": 2,
+      "eos_token": null,
+      "token_ids": [
+        12095,
+        13
+      ],
+      "top_two_logit_gaps": [
+        0.75,
+        0.75
+      ],
+      "text": " Paris.",
+      "finish_reason": "length"
+    },
+    {
+      "id": 203,
+      "prompt": [
+        105538,
+        59975,
+        100132
+      ],
+      "max_new_tokens": 1,
+      "eos_token": null,
+      "token_ids": [
+        2130
+      ],
+      "top_two_logit_gaps": [
+        0.5
+      ],
+      "text": "____",
+      "finish_reason": "length"
+    }
+  ],
+  "greedy_match": true
+}

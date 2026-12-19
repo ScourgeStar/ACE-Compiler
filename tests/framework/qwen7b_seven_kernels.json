@@ -1,0 +1,67 @@
+{
+  "model": "Qwen/Qwen2.5-7B",
+  "revision": "d149729398750b98c0af14eb82c78cfe92750796",
+  "layer": 0,
+  "scope": "seven independent Prefill projections",
+  "rows": 64,
+  "weights_sha256": "36ec41ac952f60f62dc83c0bed9fd7d280c453e856556afc92acfafb1fa4221d",
+  "model_o_sha256": "36c9beff727e73330e2784b93243e7647e10f387cefcdf5bbc32b2e6cd10369a",
+  "engine": "sde64 -future-ag",
+  "packing": "ace_pack_weight_rm_to_vnni2 (4x2)",
+  "inputs": "dense xorshift32 seed 1, BF16 activations, FP32 residuals, checkpoint QKV bias",
+  "reference": "tools/ace-run/host.c BF16 pairs, FP32 accumulation, -ffp-contract=off",
+  "fp32_max_abs_error_exclusive": 0.0001,
+  "output_sha256": "e709a5cb5b20d0857728b274842e0a7217541787476b03909386338903c88da7",
+  "kernels": {
+    "q_proj": {
+      "k": 3584,
+      "n": 3584,
+      "elements": 229376,
+      "dtype": "fp32",
+      "max_abs_error": 0.0
+    },
+    "k_proj": {
+      "k": 3584,
+      "n": 512,
+      "elements": 32768,
+      "dtype": "fp32",
+      "max_abs_error": 0.0
+    },
+    "v_proj": {
+      "k": 3584,
+      "n": 512,
+      "elements": 32768,
+      "layout": "panel32",
+      "dtype": "bf16",
+      "rne_word_mismatches": 0
+    },
+    "o_proj": {
+      "k": 3584,
+      "n": 3584,
+      "elements": 229376,
+      "dtype": "fp32",
+      "max_abs_error": 0.0
+    },
+    "gate_proj": {
+      "k": 3584,
+      "n": 18944,
+      "elements": 1212416,
+      "dtype": "fp32",
+      "max_abs_error": 0.0
+    },
+    "up_proj": {
+      "k": 3584,
+      "n": 18944,
+      "elements": 1212416,
+      "dtype": "fp32",
+      "max_abs_error": 0.0
+    },
+    "down_proj": {
+      "k": 18944,
+      "n": 3584,
+      "elements": 229376,
+      "dtype": "fp32",
+      "max_abs_error": 0.0
+    }
+  }
+}

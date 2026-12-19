@@ -1,16 +1,19 @@
 """Exp 2 Closed-Loop x86 ACE O3 + Native DDR DIMM-PIM Pipeline Co-Simulator.
 
 Supports:
-  1) Real uncacheable MMIO Doorbell (`AcePimDoorbell` at PA=VA=0x80000000) attached
+  1) Real uncacheable MMIO Doorbell (default VA=0x80000000, PA=DRAM size) attached
      to the memory bus so guest C code asynchronously submits DDR DIMM-PIM Decode GEMV
      jobs into per-rank FIFO queues, polls completion, records hardware timestamps,
      and fires KV publish fences.
   2) TRUE Single-Simulation Physical DDR Channel Isolation (`--placement isolated_ch`):
-       - Identical total DRAM capacity (2 GiB) & identical channel count (4ch DDR5 or 2ch DDR4)
+       - Default total DRAM capacity 2 GiB. The example below uses equal halves.
        - Pool 0 [0, 1GiB)       -> Channels 0..N/2-1 (Prefill weights/activations/stack, mask 0x3 / 0x1)
        - Pool 1 [1GiB, 2GiB)    -> Channels N/2..N-1 (PIM Decode + fused KV target, mask 0xC / 0x2)
-       - Maps guest VA=0x50000000 (64 MiB, cacheable) -> PA=0x40000000 (Pool 1 / PIM channels!)
-         so MLIR-compiled `TCVTROWPS2BF16L/H + VORPS` stores physically write straight into PIM channels!
+       - Default map VA=0x50000000 (64 MiB) -> PA=0x40000000.
+       - Addressed GEMV uses uncached operands. DDR5 2+2 accepts 2..64 GiB
+         of DRAM and a page-aligned operand window starting at half of DRAM.
+         --wide-pim moves the operand VA to 0x1000000000.
+         --wide-mmio moves the doorbell VA to 0x2000000000.
   3) Unisolated shared DDR (`--placement shared_ddr`) and hardware Dual Row Buffer upper bound
      (`--placement dual_row_buffer`) under the exact same guest binary and hardware budget.
 """
@@ -48,12 +51,80 @@ from m5.objects import (
     OpDesc,
 )
 from m5.params import NULL
-from m5.util.convert import toMemorySize
+from m5.util.convert import toLatency, toMemorySize
 
 DOORBELL_VA = 0x80000000
+WIDE_DOORBELL_VA = 0x2000000000
 DOORBELL_SIZE = 4096
 PIM_KV_VA = 0x50000000
 PIM_KV_SIZE = 64 * 1024 * 1024  # 64 MiB
+WIDE_PIM_VA = 0x1000000000
+GIB = 1 << 30
+DETAIL_COUNTERS = (
+    "pimDetailedCommands", "pimRankJobs", "pimBankTouches", "pimBgTouches",
+    "pimRowActivations", "pimRowWaves", "pimBurstBytes", "pimBankServiceTicks",
+    "pimPartialOutputs", "pimReductionAdds", "pimReductionTicks",
+    "pimKvPublications", "pimKvVisibleBytes", "pimKvVisibilityTicks",
+)
+
+
+def detail_options(parser, args):
+    if not args.pim_detail:
+        return {}
+    if not args.addressed_pim:
+        parser.error("--pim-detail requires --addressed-pim")
+    if not 1 <= args.pim_reduction_lanes < 2**32:
+        parser.error("PIM reduction width must be a positive 32-bit integer")
+    try:
+        stage = toLatency(args.pim_reduction_stage)
+        fence = toLatency(args.pim_kv_fence)
+    except (TypeError, ValueError, OverflowError) as exc:
+        parser.error(f"invalid detailed PIM latency: {exc}")
+    if (not math.isfinite(stage) or not math.isfinite(fence)
+            or stage < 1e-12 or fence < 0):
+        parser.error("reduction stage must be at least 1ps and KV fence must be nonnegative")
+    return dict(pim_detail=True, pim_reduction_lanes=args.pim_reduction_lanes,
+                pim_reduction_stage=args.pim_reduction_stage, pim_kv_fence=args.pim_kv_fence)
+
+
+def read_detail_stats(path):
+    roi = path.read_text().split("---------- Begin Simulation Statistics ----------")[1]
+    roi = roi.split("---------- End Simulation Statistics", 1)[0]
+    counters = dict(re.findall(
+        r"^board\.cache_hierarchy\.pim_doorbell\.(pim\w+)\s+(\d+)\s", roi, re.M))
+    missing = set(DETAIL_COUNTERS) - counters.keys()
+    if missing:
+        raise RuntimeError(f"missing detailed PIM counters: {sorted(missing)}")
+    return {key: int(counters[key]) for key in DETAIL_COUNTERS}
+
+
+def validate_window(parser, args):
+    size = args.pim_window_bytes
+    if args.wide_mmio and not args.wide_pim:
+        parser.error("--wide-mmio requires --wide-pim")
+    if not args.addressed_pim:
+        if args.wide_pim or size != PIM_KV_SIZE:
+            parser.error("custom PIM windows require --addressed-pim")
+        return
+    if (not args.enable_pim or args.dram != "ddr5_4ch"
+            or args.placement == "dual_row_buffer" or args.prefill_channels not in (0, 2)):
+        parser.error("addressed PIM requires DDR5 4ch, shared or 2+2")
+    try:
+        memory = toMemorySize(args.mem_size)
+    except (ValueError, TypeError, OverflowError) as exc:
+        parser.error(f"invalid --mem-size {args.mem_size}: {exc}")
+    if not 2 * GIB <= memory <= 64 * GIB or memory & (memory - 1):
+        parser.error("addressed PIM requires power-of-two DRAM from 2GiB through 64GiB")
+    if size <= 0 or size % 4096 or size > memory // 2:
+        parser.error("PIM window must be a positive multiple of 4096 within half of DRAM")
+    if not args.wide_pim and size > DOORBELL_VA - PIM_KV_VA:
+        parser.error("PIM window overlaps the MMIO doorbell, use --wide-pim")
+    # SE allocates host pages from pool 0. Only isolated_ch has a separate
+    # physical pool 1 that protects a large operand window from host allocations.
+    if args.placement == "shared_ddr" and (
+        memory != 2 * GIB or size != PIM_KV_SIZE or args.wide_pim
+    ):
+        parser.error("custom addressed PIM windows require isolated_ch 2+2")
 
 
 class DDR5_4400_ServerDIMM(DDR5_4400_4x8):
@@ -84,8 +155,6 @@ class PartitionedChanneledMemory(AbstractMemorySystem):
         self._mem_ranges = []
 
         self.mem_ctrl = [MemCtrl(dram=dram_interface_class()) for _ in range(num_channels)]
-        for ctrl in self.mem_ctrl:
-            ctrl.dram.device_size = "4GiB"
 
     @overrides(AbstractMemorySystem)
     def incorporate_memory(self, board) -> None:
@@ -150,6 +219,11 @@ class PartitionedChanneledMemory(AbstractMemorySystem):
 class AceDoorbellCacheHierarchy(PrivateL1SharedL2CacheHierarchy):
     """NoPrefetch Private L1 + Shared L2 cache hierarchy with AcePimDoorbell MMIO BAR on membus."""
 
+    def __init__(self, *, pim_window_bytes=PIM_KV_SIZE, detail=None, **kwargs):
+        super().__init__(**kwargs)
+        self._pim_window_bytes = pim_window_bytes
+        self._detail = detail or {}
+
     def incorporate_cache(self, board):
         super().incorporate_cache(board)
         for cache in [*self.l1icaches, *self.l1dcaches, self.l2cache]:
@@ -163,6 +237,15 @@ class AceDoorbellCacheHierarchy(PrivateL1SharedL2CacheHierarchy):
             pio_latency="20ns",
             drams=drams,
         )
+        if self._pim_window_bytes != PIM_KV_SIZE:
+            if not hasattr(self.pim_doorbell, "pim_window_bytes"):
+                raise RuntimeError("custom PIM windows require gem5 patch 0013")
+            self.pim_doorbell.pim_window_bytes = self._pim_window_bytes
+        if self._detail:
+            if not hasattr(self.pim_doorbell, "pim_detail"):
+                raise RuntimeError("detailed PIM timing requires gem5 patch 0014")
+            for option, value in self._detail.items():
+                setattr(self.pim_doorbell, option, value)
         self.pim_doorbell.pio = self.membus.mem_side_ports
 
 
@@ -185,6 +268,11 @@ def build_memory(args):
 
     for ctrl in mem.mem_ctrl:
         dram = ctrl.dram
+        if args.addressed_pim:
+            # Scale capacity only, retaining four devices per rank, two ranks
+            # per channel and the same modeled DDR5-4400 timings.
+            devices = n_ch * int(dram.ranks_per_channel) * int(dram.devices_per_rank)
+            dram.device_size = f"{mem.get_size() // devices}B"
         if hasattr(dram, "enable_ddr_dimm_pim"):
             dram.enable_ddr_dimm_pim = args.enable_pim
             dram.pim_granularity = args.pim_granularity
@@ -290,6 +378,21 @@ def main():
     parser.add_argument("--prefill-channels", type=int, default=0, help="Prefill channel count in isolated_ch (0=half, 1=asymmetric 1+3 on DDR5-4ch)")
     parser.add_argument("--enable-pim", action="store_true", default=True)
     parser.add_argument("--no-pim", dest="enable_pim", action="store_false")
+    parser.add_argument("--addressed-pim", action="store_true",
+                        help="Uncached operand window for numerical GEMV (patch 0011)")
+    parser.add_argument("--pim-window-bytes", type=int, default=PIM_KV_SIZE,
+                        help="Page-aligned addressed operand capacity in bytes (default 64 MiB)")
+    parser.add_argument("--wide-pim", action="store_true",
+                        help="Map addressed operands at guest VA 0x1000000000 (64 GiB)")
+    parser.add_argument("--wide-mmio", action="store_true",
+                        help="Map the doorbell at guest VA 0x2000000000 (128 GiB), requires --wide-pim")
+    parser.add_argument("--pim-detail", action="store_true",
+                        help="Enable uncalibrated physical bank, reduction and KV fence timing")
+    parser.add_argument("--pim-reduction-lanes", type=int, default=16,
+                        help="FP32 adds in one detailed reduction stage")
+    parser.add_argument("--pim-reduction-stage", default="1ns")
+    parser.add_argument("--pim-kv-fence", default="20ns",
+                        help="Additional latency per addressed KV publication acknowledgement")
     parser.add_argument("--mem-size", default="2GiB")
     parser.add_argument("--clk-freq", default="2GHz")
     parser.add_argument("--l2-size", default="512KiB")
@@ -305,13 +408,19 @@ def main():
     parser.add_argument("--pim-launch-lat", default="150ns")
     parser.add_argument("--pim-sync-lat", default="120ns")
     parser.add_argument("--max-ticks", type=int, default=500_000_000_000)
+    parser.add_argument("--guest-cwd", type=Path,
+                        help="Use guest basename as argv[0] and resolve relative inputs here")
     parser.add_argument("guest", type=Path)
     parser.add_argument("guest_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    validate_window(parser, args)
+    detail = detail_options(parser, args)
 
     cache = AceDoorbellCacheHierarchy(
         l1i_size="32KiB", l1d_size="32KiB", l2_size=args.l2_size,
         l1i_assoc=8, l1d_assoc=8, l2_assoc=16,
+        pim_window_bytes=args.pim_window_bytes,
+        detail=detail,
     )
     processor_opts = {"cpu_type": CPUTypes.O3, "num_cores": 1, "isa": ISA.X86}
     if "clk_freq" in inspect.signature(SimpleProcessor).parameters:
@@ -333,6 +442,16 @@ def main():
         stdout_file=outdir / "guest.bin",
         stderr_file=outdir / "guest.stderr",
     )
+    if args.guest_cwd is not None:
+        # x86 SE places the argv strings on the simulated stack. Host
+        # directory lengths must not change its alignment across baselines.
+        proc = core.workload[0]
+        proc.cwd = str(args.guest_cwd.resolve(strict=True))
+        proc.cmd = [args.guest.name, *args.guest_args]
+    # SE normally places its 64 KiB memory-mapped m5ops range immediately
+    # after DRAM on larger systems. Keep the doorbell BAR at that address.
+    if args.addressed_pim and int(board.m5ops_base) == memory.get_size():
+        board.m5ops_base = memory.get_size() + 0x10000
 
     events = []
 
@@ -361,17 +480,20 @@ def main():
         pim_kv_pa = (mem_bytes // len(memory.get_memory_controllers())) * pre_ch
     else:
         pim_kv_pa = mem_bytes // 2
-    proc.map(DOORBELL_VA, doorbell_pa, DOORBELL_SIZE, cacheable=False)
-    proc.map(PIM_KV_VA, pim_kv_pa, PIM_KV_SIZE, cacheable=True)
+    doorbell_va = WIDE_DOORBELL_VA if args.wide_mmio else DOORBELL_VA
+    proc.map(doorbell_va, doorbell_pa, DOORBELL_SIZE, cacheable=False)
+    pim_va = WIDE_PIM_VA if args.wide_pim else PIM_KV_VA
+    proc.map(pim_va, pim_kv_pa, args.pim_window_bytes, cacheable=not args.addressed_pim)
 
     sim.run(max_ticks=args.max_ticks)
     cause, code = sim.get_last_exit_event_cause(), sim.get_last_exit_event_code()
     if code != 0 or cause != "exiting with last active thread context":
         raise RuntimeError(f"Guest failed ({cause}, {code})")
-    if len(events) < 2:
-        raise RuntimeError(f"Missing ROI markers: {events}")
-
-    roi_us = (events[1][1] - events[0][1]) / 1e6
+    if ([name for name, _ in events] != ["work_begin", "work_end"]
+            or events[0][1] >= events[1][1]):
+        raise RuntimeError(f"Expected exactly one ordered WORKBEGIN/WORKEND pair, got {events}")
+    roi_begin_tick, roi_end_tick = events[0][1], events[1][1]
+    roi_us = (roi_end_tick - roi_begin_tick) / 1e6
     n_ch = len(memory.get_memory_controllers())
     roi_metrics = parse_stats_block(outdir / "stats.txt", n_ch=n_ch, block_idx=1)
 
@@ -380,14 +502,28 @@ def main():
     guest_out = outdir / "guest.bin"
     if guest_out.exists():
         for ln in guest_out.read_text(encoding="utf-8", errors="replace").splitlines():
-            for prefix in ("EXP2_JSON ", "EXP3_JSON "):
+            for prefix in ("EXP2_JSON ", "EXP3_JSON ", "CROSS_JSON ", "ACE_RUN_JSON "):
                 if ln.startswith(prefix):
                     guest_metrics = json.loads(ln[len(prefix):])
 
     summary = {
+        "addressed_pim": args.addressed_pim,
+        "pim_detail": args.pim_detail,
+        "detail_parameters": detail,
+        "detail_counters": read_detail_stats(outdir / "stats.txt") if detail else {},
+        "mem_bytes": mem_bytes,
+        "pim_window_bytes": args.pim_window_bytes,
+        "wide_pim": args.wide_pim,
+        "pim_window_va": pim_va,
+        "pim_window_pa": pim_kv_pa,
+        "wide_mmio": args.wide_mmio,
+        "doorbell_va": doorbell_va,
+        "doorbell_pa": doorbell_pa,
         "dram": args.dram,
         "placement": args.placement,
         "guest_args": args.guest_args,
+        "roi_begin_tick": roi_begin_tick,
+        "roi_end_tick": roi_end_tick,
         "roi_us": roi_us,
         "roi_metrics": roi_metrics,
         "guest_metrics": guest_metrics,

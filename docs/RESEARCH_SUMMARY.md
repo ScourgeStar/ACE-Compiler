@@ -178,7 +178,18 @@ flowchart LR
 | **Exp 4 全图剖析** | `experiments/exp4_full_graph/results/FULL_GRAPH_BREAKDOWN_REPORT.md` | 未缩水 Qwen2.5-7B 12 阶段剖析、AVX10.2 `5.61×` 与 DDR5 `tREFI` |
 | **Exp 4 终版报告** | `experiments/exp4_full_graph/results/EXP4_TRACE_MOE_SENSITIVITY_REPORT.md` | Mixtral MoE / DDR4 10 组实测、17,319 Azure Trace 与敏感性/相图 |
 | **Exp 5 终版报告** | `experiments/exp5_npu_pim/results/EXP5_NPU_PIM_REPORT.md` | CPU/NPU + DDR/LPDDR-PIM 18 组 gem5 O3、220 组跨平台 Trace 与 PCIe/CXL 敏感性 |
+| **核心设计图集 (5 张 SVG)** | `docs/figures/fig1..fig5.svg` | 出版级矢量架构与机制图：研究总览、双支柱编译栈、通道隔离与 Ping-Pong KV、三引擎异步 DAG、闭式决策与回退相图 |
 | **gem5 补丁集** | `third_party/gem5-patches/README.md` | `0001–0009` 完整 ACE v1.15 + DDR/LPDDR-PIM + AVX10.2 + `AceNpuAccelerator` 补丁文档 |
+
+### 5.1 核心研究思想与架构设计图目录（`docs/figures/`）
+
+| 编号 | 矢量文件 | 凝练主题与论文定位 |
+| :--- | :--- | :--- |
+| **图 1** | `docs/figures/fig1_research_overview.svg` | **研究总体思想（Overview）**：LLM 两阶段割裂与三大微架构陷阱 → 双支柱超加性协同（`+51.3%~+57.7%`）→ Exp 1–5 全栈实证闭环 |
+| **图 2** | `docs/figures/fig2_dual_pillar_compiler.svg` | **双支柱多后端编译栈（Architecture）**：LLVM/LIBXSMM 混合 AOT 前端 → MLIR `ace-opt`（Pass 1–5 + A/B/C 三路径）→ LLVM 24 + C11 运行时 → gem5 Patch 0001–0009 |
+| **图 3** | `docs/figures/fig3_memory_isolation_kv_handoff.svg` | **通道隔离与 Ping-Pong KV（Mechanism I）**：共享通道冲突/JEDEC `tREFI` 崩溃对照 vs 2 次幂互补物理通道隔离（`0` 冲突）+ KV 交接三代演进（`3.4 ms → 124.9 us → 0.17 us`，`734×`） |
+| **图 4** | `docs/figures/fig4_three_engine_async_dag.svg` | **三引擎异步 DAG 与互联对比（Mechanism II）**：2-微块因果合法 `CPU (AVX10.2) || NPU/ACE || PIM` 泳道（非矩阵 `5.61×` 全隐藏）、LPDDR5X-8ch 延迟分解（MoE `98.0%` 均衡）及集成 vs PCIe5/CXL 3.0 对比 |
+| **图 5** | `docs/figures/fig5_regime_phase_decision_map.svg` | **闭式决策流与诚实回退相图（Decision & Scope）**：四级代价模型决策流（`MAPE 0.77%` / `ε=0.02` / Mode B 剪枝）+ `x86 ACE DDR5` 与 `Integrated NPU LPDDR5X` 两张 `(S_dec × B_dec)` 零负收益实测相图 |
 
 ---
 

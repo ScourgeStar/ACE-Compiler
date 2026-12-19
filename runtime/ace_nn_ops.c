@@ -52,7 +52,11 @@ void ace_rope_inplace_fp32(float *x, int M, int num_heads, int head_dim,
     const int half = head_dim / 2;
     float *inv_freq = (float *)malloc((size_t)half * sizeof(float));
     for (int i = 0; i < half; ++i) {
+#ifdef ACE_INFERENCE_ROPE_RNE
+        inv_freq[i] = (float)pow((double)rope_theta, -2.0 * i / head_dim);
+#else
         inv_freq[i] = powf(rope_theta, -2.0f * (float)i / (float)head_dim);
+#endif
     }
     const int stride = num_heads * head_dim;
     for (int m = 0; m < M; ++m) {
@@ -60,8 +64,15 @@ void ace_rope_inplace_fp32(float *x, int M, int num_heads, int head_dim,
         float *tok = x + (size_t)m * (size_t)stride;
         for (int i = 0; i < half; ++i) {
             float angle = pos * inv_freq[i];
+#ifdef ACE_INFERENCE_ROPE_RNE
+            /* Round the double-precision functions to FP32. A one-ulp
+             * difference in sinf/cosf can flip a later BF16 rounding. */
+            float cs = (float)cos((double)angle);
+            float sn = (float)sin((double)angle);
+#else
             float cs = cosf(angle);
             float sn = sinf(angle);
+#endif
             for (int h = 0; h < num_heads; ++h) {
                 float *hd = tok + (size_t)h * (size_t)head_dim;
                 float x0 = hd[i];

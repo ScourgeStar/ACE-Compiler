@@ -1,0 +1,177 @@
+{
+  "model": "qwen2",
+  "source": "checkpoint",
+  "abi": 2,
+  "stream_version": 1,
+  "capacity_limit": 8,
+  "max_pending": 256,
+  "bundle_sha256": "4afa4a6d2e2e10b2f52b8cbda5c718fe761c9a2b23d968942275b412e5b04e54",
+  "engine": "host",
+  "policy": "cross",
+  "clock": "monotonic_ns",
+  "memory": {
+    "slots": 2,
+    "capacity": 8,
+    "vector_bytes": 113664,
+    "projection_bytes": 13050576896,
+    "kv_bytes": 917504,
+    "arena_bytes": 13051608064,
+    "window_bytes": 13051609088,
+    "abi": 2,
+    "decode_batch": 1,
+    "memory_gib": 32,
+    "host_estimate_bytes": 15465856368
+  },
+  "execution": {
+    "epochs": 2,
+    "chunks": 2,
+    "decode_steps": 1,
+    "paired_steps": 1,
+    "graph_events": 3654,
+    "commands": 1764,
+    "publications": 56,
+    "arena_bytes": 13051608064,
+    "plan_callbacks": 0,
+    "paired_in_flight_ticks": 0,
+    "elapsed_ns": 8678806089,
+    "peak_decode_batch": 1,
+    "paired_decode_steps": 1,
+    "slots": [
+      0,
+      1
+    ],
+    "timed_events": [
+      {
+        "epoch": 0,
+        "prefill": 101,
+        "chunk": 6,
+        "decodes": [],
+        "start_ns": 122859015,
+        "end_ns": 3921024547
+      },
+      {
+        "epoch": 1,
+        "prefill": 102,
+        "chunk": 6,
+        "decodes": [
+          101
+        ],
+        "start_ns": 4026946955,
+        "end_ns": 8678789245
+      }
+    ],
+    "events": [
+      [
+        0,
+        101,
+        0,
+        6
+      ],
+      [
+        1,
+        102,
+        101,
+        6
+      ]
+    ],
+    "decode_batches": [
+      [],
+      [
+        101
+      ]
+    ]
+  },
+  "requests": [
+    {
+      "id": 101,
+      "arrival_ns": 122847895,
+      "cancel_ns": null,
+      "admitted_ns": 122859015,
+      "first_token_ns": 3921024547,
+      "finish_ns": 8678789245,
+      "finish_reason": "length",
+      "slot": 0,
+      "token_ids": [
+        19,
+        11
+      ],
+      "token_ns": [
+        3921024547,
+        8678789245
+      ],
+      "valid_kv": 7,
+      "prefilled": 6,
+      "text": "4,"
+    },
+    {
+      "id": 102,
+      "arrival_ns": 4026906561,
+      "cancel_ns": null,
+      "admitted_ns": 4026946955,
+      "first_token_ns": 8678789245,
+      "finish_ns": 8678789245,
+      "finish_reason": "length",
+      "slot": 1,
+      "token_ids": [
+        103272
+      ],
+      "token_ns": [
+        8678789245
+      ],
+      "valid_kv": 6,
+      "prefilled": 6,
+      "text": "处处"
+    }
+  ],
+  "requests_sha256": "81faa652602d9fa1b867301ac92482eba89e2c86f5afef00942869d47b12905b",
+  "metrics": {
+    "total": 2,
+    "admitted": 2,
+    "completed": 2,
+    "cancelled": 0,
+    "output_tokens": 3,
+    "elapsed_ns": 8678806089,
+    "output_tokens_per_s": 0.34566966576224883,
+    "completed_per_s": 0.23044644384149923,
+    "queue_ns": {
+      "count": 2,
+      "mean": 25757.0,
+      "p50": 11120,
+      "p95": 40394,
+      "p99": 40394,
+      "max": 40394
+    },
+    "ttft_ns": {
+      "count": 2,
+      "mean": 4225029668.0,
+      "p50": 3798176652,
+      "p95": 4651882684,
+      "p99": 4651882684,
+      "max": 4651882684
+    },
+    "itl_ns": {
+      "count": 1,
+      "mean": 4757764698.0,
+      "p50": 4757764698,
+      "p95": 4757764698,
+      "p99": 4757764698,
+      "max": 4757764698
+    },
+    "tpot_ns": {
+      "count": 1,
+      "mean": 4757764698.0,
+      "p50": 4757764698.0,
+      "p95": 4757764698.0,
+      "p99": 4757764698.0,
+      "max": 4757764698.0
+    },
+    "e2e_ns": {
+      "count": 2,
+      "mean": 6603912017.0,
+      "p50": 4651882684,
+      "p95": 8555941350,
+      "p99": 8555941350,
+      "max": 8555941350
+    }
+  }
+}

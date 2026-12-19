@@ -158,6 +158,8 @@ def main():
     parser.add_argument("--num-ace-move-units", type=int, default=1)
     parser.add_argument("--physical-tile-registers", type=int, default=64)
     parser.add_argument("--max-ticks", type=int, default=500_000_000_000)
+    parser.add_argument("--guest-cwd", type=Path,
+                        help="Use guest basename as argv[0] and resolve relative inputs here")
     parser.add_argument("guest", type=Path)
     parser.add_argument("guest_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -197,6 +199,10 @@ def main():
         stdout_file=outdir / "guest.bin",
         stderr_file=outdir / "guest.stderr",
     )
+    if args.guest_cwd is not None:
+        proc = core.workload[0]
+        proc.cwd = str(args.guest_cwd.resolve(strict=True))
+        proc.cmd = [args.guest.name, *args.guest_args]
     events = []
 
     def work_begin():
@@ -225,7 +231,7 @@ def main():
         raise RuntimeError(f"Missing ROI markers, observed {events}")
 
     roi_metrics = parse_first_stats_block(outdir / "stats.txt")
-    settings = {k: v for k, v in vars(args).items() if k not in {"guest", "guest_args"}}
+    settings = {k: v for k, v in vars(args).items() if k not in {"guest", "guest_args", "guest_cwd"}}
     result = {
         "settings": settings,
         "guest_args": args.guest_args,

@@ -1,0 +1,4 @@
+[
+  {"id": 101, "text": "1,2,3,", "max_new_tokens": 2},
+  {"id": 102, "text": "春眠不觉晓，", "max_new_tokens": 1}
+]

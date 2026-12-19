@@ -1,0 +1,7 @@
+[
+  {"id": 101, "arrival_ns": 0, "prompt": [1, 9], "max_new_tokens": 4},
+  {"id": 7, "arrival_ns": 100, "prompt": [1, 20, 87], "max_new_tokens": 3},
+  {"id": 42, "arrival_ns": 100, "prompt": [1], "max_new_tokens": 2},
+  {"id": 9, "arrival_ns": 500, "cancel_ns": 1000, "prompt": [2, 5], "max_new_tokens": 3},
+  {"id": 203, "arrival_ns": 2000, "prompt": [1, 93], "max_new_tokens": 1}
+]

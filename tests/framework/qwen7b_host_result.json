@@ -1,0 +1,94 @@
+{
+  "abi": 2,
+  "model": "qwen2",
+  "source": "checkpoint",
+  "rope": "fp64-pow-sin-cos-rounded-to-fp32",
+  "bundle_sha256": "4afa4a6d2e2e10b2f52b8cbda5c718fe761c9a2b23d968942275b412e5b04e54",
+  "requests_sha256": "b4d37829afb600941c3910d17ca3fc09e523f239a9aabb292d67559c34419ef3",
+  "policy": "cross",
+  "engine": "host",
+  "memory": {
+    "slots": 2,
+    "capacity": 8,
+    "vector_bytes": 113664,
+    "projection_bytes": 13050576896,
+    "kv_bytes": 917504,
+    "arena_bytes": 13051608064,
+    "window_bytes": 13051609088,
+    "abi": 2,
+    "decode_batch": 1,
+    "memory_gib": 32,
+    "host_estimate_bytes": 15468598688
+  },
+  "verified": true,
+  "reference": {
+    "atol": 0.01,
+    "max_abs_logits": 0.0,
+    "max_abs_kv": 0.0,
+    "greedy_match": true
+  },
+  "requests": [
+    {
+      "id": 101,
+      "token_ids": [
+        19,
+        11
+      ],
+      "valid_kv": 7,
+      "finish_reason": "length",
+      "text": "4,"
+    },
+    {
+      "id": 102,
+      "token_ids": [
+        103272
+      ],
+      "valid_kv": 6,
+      "finish_reason": "length",
+      "text": "处处"
+    }
+  ],
+  "execution": {
+    "epochs": 2,
+    "chunks": 2,
+    "decode_steps": 1,
+    "paired_steps": 1,
+    "peak_decode_batch": 1,
+    "paired_decode_steps": 1,
+    "paired_in_flight_ticks": 0,
+    "graph_events": 3654,
+    "arena_bytes": 13051608064,
+    "commands": 1764,
+    "plan_callbacks": 0,
+    "publications": 56,
+    "slots": [
+      0,
+      1
+    ],
+    "events": [
+      [
+        0,
+        101,
+        0,
+        6
+      ],
+      [
+        1,
+        102,
+        101,
+        6
+      ]
+    ],
+    "decode_batches": [
+      [],
+      [
+        101
+      ]
+    ]
+  },
+  "output_sha256": "4ac8298586f324c60cef0c0eff215b1dc982ed43ea6701b92dfd0fdff396549a",
+  "checks": [
+    "host-cross",
+    "host-serial"
+  ]
+}

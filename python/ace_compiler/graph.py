@@ -1,0 +1,241 @@
+"""Read the compiler's symbolic execution DAG and instantiate request-local edges."""
+
+from functools import lru_cache
+import json
+from pathlib import Path
+import re
+
+
+@lru_cache(maxsize=1)
+def _schema():
+    """Check ABI names and predecessor sets against the runtime's definition."""
+    text = (Path(__file__).resolve().parents[2] / "include/ace/Runtime/ace_graph.def").read_text()
+    nodes, rules = [], []
+    for line in text.splitlines():
+        if line.startswith("ACE_NODE("):
+            op, scope, engine, mask = map(str.strip, line[9:-1].split(","))
+            deps = re.findall(r"D\((\w+)\)", mask)
+            if not set(deps) <= {n["op"] for n in nodes}:
+                raise ValueError(f"forward dependency in local graph at {op}")
+            nodes.append(dict(op=op, scope=scope, engine=engine,
+                              deps=[n["op"] for n in nodes if n["op"] in deps]))
+        elif line.startswith("ACE_RULE("):
+            rule, src, dst = map(str.strip, line[9:-1].split(","))
+            rules.append(dict(rule=rule, src=src, dst=dst))
+    return nodes, rules
+
+
+def _validate(graph, layers, heads, chunk):
+    nodes, rules = _schema()
+    if (not isinstance(graph, dict) or graph.get("nodes") != nodes or graph.get("rules") != rules
+            or graph.get("version") != 1 or graph.get("layers") != layers
+            or graph.get("heads") != heads or graph.get("chunk") != chunk
+            or any(type(n) is not int or n <= 0 for n in (layers, heads, chunk))
+            or any(type(graph.get(k)) is not int for k in ("version", "layers", "heads", "chunk"))):
+        raise ValueError("invalid execution graph shape, placement or dependency")
+
+
+def read_graph(cfg, text, chunk):
+    def attr(name, pattern):
+        values = re.findall(r"\bace\.graph_" + name + r"\s*=\s*" + pattern, text)
+        if len(values) != 1:
+            raise ValueError(f"expected one ace.graph_{name} attribute")
+        return values[0]
+
+    layers, heads, width = map(int, attr("shape", r"array<i64:\s*([^>]+)>").split(","))
+    nodes, rules = [], []
+    for item in json.loads(attr("nodes", r"(\[[^\]]*\])")):
+        if not isinstance(item, str):
+            raise ValueError("invalid graph node")
+        op, scope, engine, value = item.split(":")
+        mask = int(value)
+        if mask < 0 or mask >> len(nodes):
+            raise ValueError(f"invalid predecessor mask for {op}")
+        deps = [n["op"] for i, n in enumerate(nodes) if mask & (1 << i)]
+        nodes.append(dict(op=op, scope=scope, engine=engine, deps=deps))
+    for item in json.loads(attr("rules", r"(\[[^\]]*\])")):
+        if not isinstance(item, str):
+            raise ValueError("invalid graph rule")
+        rule, src, dst = item.split(":")
+        rules.append(dict(rule=rule, src=src, dst=dst))
+    graph = dict(version=1, layers=layers, heads=heads, chunk=width, nodes=nodes, rules=rules)
+    _validate(graph, cfg["num_hidden_layers"], cfg["num_attention_heads"], chunk)
+    return graph
+
+
+def graph_header(graph):
+    ids = {n["op"]: i for i, n in enumerate(graph["nodes"])}
+    lines = ['#include "ace/Runtime/ace_graph.h"',
+             "static const ace_graph_template_t ace_program_graph = {",
+             f"    {graph['layers']}, {graph['heads']}, {graph['chunk']}, {{"]
+    for n in graph["nodes"]:
+        mask = sum(1 << ids[op] for op in n["deps"])
+        lines.append(f"        {{ACE_G_{n['op']}, ACE_SCOPE_{n['scope']}, "
+                     f"ACE_ENGINE_{n['engine']}, UINT64_C({mask})}},")
+    lines.append("    }, {")
+    for r in graph["rules"]:
+        lines.append(f"        {{ACE_RULE_{r['rule']}, ACE_G_{r['src']}, ACE_G_{r['dst']}}},")
+    return lines + ["    }", "};"]
+
+
+def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, prefilled=None):
+    """Instantiate a realized prefix. Generated includes the first sample.
+
+    For a cancellation before any sample, prefilled is the committed prefix
+    (zero for a queued request). A slot may be reused only after release.
+    """
+    graph = plan.get("graph")
+    layers, chunk = plan["layers"], plan["chunk_m"]
+    heads, rem = divmod(plan["decode_commands_per_layer"] - 7, 2)
+    _validate(graph, layers, heads, chunk)
+    if prefilled is None:
+        prefilled = prompt_len if generated else 0
+    if (rem or type(cancelled) is not bool
+            or any(type(i) is not int for i in (request_id, prompt_len, generated, prefilled))
+            or not 0 < request_id < 2**32 or not 0 < prompt_len < 2**32 or generated < 0
+            or prompt_len + generated - 1 >= 2**32
+            or (generated and prefilled != prompt_len)
+            or (not generated and (not cancelled or not 0 <= prefilled < prompt_len or prefilled % chunk))):
+        raise ValueError("invalid request or committed prefix for graph expansion")
+
+    nodes, last, scopes = [], {}, {}
+    for n in graph["nodes"]:
+        scopes.setdefault(n["scope"], []).append(n)
+    rules = {r["rule"]: r for r in graph["rules"]}
+
+    def emit(scope, *, layer=None, block=None, step=None, head=None, edges=(), ops=None):
+        for n in scopes[scope]:
+            op = n["op"]
+            if ops is not None and op not in ops:
+                continue
+            deps = {last[name] for name in n["deps"]}
+            for rule, pred in edges:
+                edge = rules[rule]
+                if edge["dst"] == op:
+                    if nodes[pred]["op"] != edge["src"]:
+                        raise ValueError(f"incorrect source for {rule}")
+                    deps.add(pred)
+            last[op] = len(nodes)
+            nodes.append(dict(id=len(nodes), op=op, engine=n["engine"], request=request_id,
+                              layer=layer, chunk=block, step=step, head=head, deps=sorted(deps)))
+
+    prefix, outputs, visible = {}, {}, {}
+    for block in range((prefilled + chunk - 1)//chunk):
+        emit("CHUNK", block=block, edges=[("NEXT_CHUNK", last["P_DOWN"])] if block else [])
+        for layer in range(layers):
+            edges = [("NEXT_P_LAYER", last["P_DOWN"])] if layer else []
+            if block:
+                edges.append(("PREV_PREFIX", prefix[layer]))
+            emit("P_LAYER", layer=layer, block=block, edges=edges)
+            prefix[layer], outputs[layer] = last["P_ATTN"], last["P_DOWN"]
+    if generated:
+        for layer in range(layers):
+            last["P_DOWN"] = outputs[layer]
+            emit("P_COMMIT", layer=layer, block=block, edges=[("FINAL_CHUNK", outputs[layers-1])])
+            visible[layer] = last["P_VISIBLE"]
+        emit("OUTPUT", step=0, edges=[("ALL_PUBLISHED", node) for node in visible.values()])
+
+    before = {n["op"] for n in scopes["D_LAYER"][:8]}
+    after = {n["op"] for n in scopes["D_LAYER"]} - before
+    for step in range(1, generated):
+        emit("STEP", step=step, edges=[("NEXT_STEP", last["SAMPLE"])])
+        for layer in range(layers):
+            edges = [("PREV_STEP_KV" if step > 1 else "PROMPT_KV", visible[layer])]
+            if layer:
+                edges.append(("NEXT_D_LAYER", last["D_ADD"]))
+            emit("D_LAYER", layer=layer, step=step, edges=edges, ops=before)
+            visible[layer] = last["D_VISIBLE"]
+            join = []
+            for head in range(heads):
+                emit("HEAD", layer=layer, step=step, head=head,
+                     edges=[("NEXT_HEAD", last["D_PV"])] if head else [])
+                join.append(("ALL_HEADS", last["D_PV"]))
+            emit("D_LAYER", layer=layer, step=step, edges=join, ops=after)
+        emit("OUTPUT", step=step, edges=[("DECODE_OUTPUT", last["D_ADD"])])
+    if prefilled:
+        if cancelled:
+            emit("CANCEL", edges=[("SAMPLED_CANCEL", last["SAMPLE"])] if generated else
+                 [("PARTIAL_CANCEL", last["P_DOWN"])])
+            emit("RELEASE", edges=[("CANCEL_RELEASE", last["CANCEL"])])
+        else:
+            emit("RELEASE", edges=[("NORMAL_RELEASE", last["SAMPLE"])])
+    return dict(request_id=request_id, prompt_len=prompt_len, generated=generated, cancelled=cancelled,
+                prefilled=prefilled, count=len(nodes), nodes=nodes)
+
+
+def expand_execution(plan, requests, report):
+    """Join request DAGs using the observed slots and epoch assignments.
+
+    Node IDs follow admission order, not wall time. Data dependencies and slot
+    reuse are edges. The scheduling barriers remain explicit in 'epochs'.
+    """
+    from .framework import audit_execution, require
+    from .replay import _audit
+
+    outputs, stats, layout = report["requests"], report["execution"], report["memory"]
+    serial, host = report["policy"] == "serial", report["engine"] == "host"
+    ids = [r["id"] for r in requests]
+    require(len(set(ids)) == len(ids) and [o["id"] for o in outputs] == ids,
+            "missing, duplicate or reordered request")
+    if "timed_events" in stats:
+        # Reconstruct derived fields on copies. Do not silently repair a trace.
+        checked, rows = dict(stats), [dict(o) for o in outputs]
+        _audit(requests, rows, stats["timed_events"], checked, plan, layout, serial, host)
+        require(checked == stats and rows == outputs, "inconsistent timed trace")
+    else:
+        audit_execution(stats, requests, outputs, plan, layout, serial, host)
+
+    pre, dec = ({rid: [] for rid in ids} for _ in range(2))
+    epochs, nodes, releases, reuse = [], [], {}, []
+    for (epoch, rid, _, size), batch in zip(stats["events"], stats["decode_batches"], strict=True):
+        if rid:
+            pre[rid].append(epoch)
+        for decoder in batch:
+            dec[decoder].append(epoch)
+        epochs.append(dict(epoch=epoch, prefill=rid, rows=size, decodes=batch))
+    for r, o, slot in zip(requests, outputs, stats["slots"], strict=True):
+        rid = r["id"]
+        cancelled = o["finish_reason"] == "cancelled"
+        graph = expand_graph(plan, rid, len(r["prompt"]), len(o["token_ids"]),
+                             cancelled=cancelled, prefilled=o.get("prefilled"))
+        if slot is None:
+            require(not graph["nodes"], "waiting cancellation executed operators")
+            continue
+        base = len(nodes)
+        if slot in releases:
+            previous = releases[slot]
+            reuse.append(dict(rule="SLOT_REUSE", slot=slot, src=previous, dst=base))
+        for n in graph["nodes"]:
+            if n["op"] in ("CANCEL", "RELEASE") and cancelled:
+                # This is a boundary action, potentially after the last epoch.
+                epoch = None
+                n["boundary_ns"] = o["finish_ns"]
+            elif n["op"] == "RELEASE":
+                epoch = nodes[-1]["epoch"]
+            elif n["chunk"] is not None:
+                epoch = pre[rid][n["chunk"]]
+            elif n["step"] == 0:
+                epoch = pre[rid][-1]
+            else:
+                epoch = dec[rid][n["step"]-1]
+            deps = [base+dep for dep in n["deps"]]
+            if n["id"] == 0 and slot in releases:
+                deps.append(releases[slot])
+            nodes.append(dict(n, id=len(nodes), epoch=epoch, slot=slot, deps=deps))
+        releases[slot] = len(nodes)-1
+    require(len(nodes) == stats["graph_events"], "compiled and executed graph sizes differ")
+    return dict(policy=report["policy"], engine=report["engine"], count=len(nodes),
+                epochs=epochs, slot_reuse=reuse, nodes=nodes)
+
+
+def execution_from_result(bundle, path):
+    from .framework import digest, open_bundle, read, require
+
+    _, plan, _ = open_bundle(bundle)
+    report = read(path)
+    workload = path.with_name("requests.json")
+    require("graph" in plan and report["bundle_sha256"] == digest(bundle / "manifest.json")
+            and report["requests_sha256"] == digest(workload), "graph input or bundle mismatch")
+    graph = expand_execution(plan, read(workload), report)
+    graph.update(bundle_sha256=report["bundle_sha256"], result_sha256=digest(path))
+    return graph

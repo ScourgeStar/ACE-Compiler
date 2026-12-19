@@ -1,0 +1,112 @@
+"""Command line entry for the BF16 cross-request inference framework."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from .framework import GEM5, GUEST_GIB, MAX_TICKS, OPT, build, open_bundle, prepare_batch, read, run
+from .requests import read_requests
+from .weights import normalize_config
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    compile_model = actions.add_parser("build", help="compile one model into a reusable directory")
+    compile_model.add_argument("--config", type=Path, help="JSON model description")
+    compile_model.add_argument("--model", type=Path, help="local BF16 model directory")
+    compile_model.add_argument("--ace-opt", type=Path, default=OPT)
+    compile_model.add_argument("--out", type=Path, required=True, help="new bundle directory")
+    execute = actions.add_parser("run", help="execute a new request list on a compiled model")
+    timed = actions.add_parser("replay", help="replay nanosecond arrivals and cancellations")
+    live = actions.add_parser("serve", help="run a local resident HTTP worker")
+    live.add_argument("--port", type=int, default=0, help="loopback port, zero chooses an unused port")
+    live.add_argument("--capacity", type=int, help="maximum KV rows per slot (default up to 512)")
+    live.add_argument("--max-pending", type=int, default=256, help="queued and active requests")
+    graph = actions.add_parser("graph", help="expand a single request or a complete execution graph")
+    src = graph.add_mutually_exclusive_group(required=True)
+    src.add_argument("--bundle", type=Path)
+    src.add_argument("--config", type=Path, help="compile the plan without importing weights")
+    graph.add_argument("--ace-opt", type=Path, default=OPT)
+    graph.add_argument("--result", type=Path, help="run, replay or serve result.json for this bundle")
+    graph.add_argument("--id", type=int)
+    graph.add_argument("--prompt-len", type=int)
+    graph.add_argument("--generated", type=int)
+    graph.add_argument("--out", type=Path, required=True, help="new JSON file")
+    plan = actions.add_parser("memory-plan", help="check CPU and PIM capacity without compiling weights")
+    plan.add_argument("--config", type=Path, required=True)
+    plan.add_argument("--verify", action="store_true", help="budget for logit and KV capture")
+    for command in (execute, timed, plan):
+        command.add_argument("--requests", required=True, type=Path)
+    for command in (execute, timed, live):
+        command.add_argument("--bundle", required=True, type=Path)
+        command.add_argument("--out", required=True, type=Path, help="new results directory")
+        command.add_argument("--policy", choices=("cross", "serial"), default="cross")
+        command.add_argument("--engine", choices=("host", "sde") if command == live else ("host", "sde", "gem5"),
+                             default="sde" if command == execute else "host")
+    for command in (execute, timed, plan, live):
+        command.add_argument("--slots", type=int, default=2)
+        command.add_argument("--decode-batch", type=int, default=1, help="maximum ready decoders per epoch")
+        command.add_argument("--memory-gib", type=int, choices=GUEST_GIB, help="total guest memory, split equally")
+        command.add_argument("--tokenizer", type=Path, help="optional local tokenizer.json")
+    for command in (execute, timed):
+        command.add_argument("--simulator", type=Path, default=GEM5)
+        command.add_argument("--max-ticks", type=int, default=MAX_TICKS, help="gem5 limit per simulation interval")
+        command.add_argument("--pim-detail", action="store_true", help="enable bank, reduction and KV timing")
+    execute.add_argument("--verify", action="store_true",
+                         help="compare logits, token IDs and all valid KV against NumPy and the other policy")
+    a = parser.parse_args()
+    try:
+        if a.action == "build":
+            if not a.config and not a.model:
+                parser.error("build requires --model or --config (synthetic weights)")
+            response = build(a.config, a.model, a.out, a.ace_opt)
+        elif a.action == "memory-plan":
+            cfg = normalize_config(read(a.config))
+            requests = read_requests(a.requests, cfg, a.tokenizer)
+            response = prepare_batch(cfg, requests, a.slots, a.verify, a.decode_batch, a.memory_gib)
+        elif a.action == "graph":
+            from .graph import expand_graph, execution_from_result
+            from .pipeline import compile_kernels
+            if a.result:
+                if not a.bundle or any(x is not None for x in (a.id, a.prompt_len, a.generated)):
+                    parser.error("--result requires --bundle and reads all request shapes from the run")
+                data = execution_from_result(a.bundle, a.result)
+            else:
+                if a.prompt_len is None or a.generated is None:
+                    parser.error("provide --prompt-len and --generated for a single request")
+                if a.bundle:
+                    cfg, plan, _ = open_bundle(a.bundle)
+                else:
+                    cfg = normalize_config(read(a.config))
+                    with tempfile.TemporaryDirectory() as temp:
+                        plan = compile_kernels(cfg, Path(temp), a.ace_opt.resolve())
+                if a.prompt_len + a.generated - 1 > cfg["max_position_embeddings"]:
+                    raise ValueError("request exceeds model context")
+                data = expand_graph(plan, 1 if a.id is None else a.id, a.prompt_len, a.generated)
+            with a.out.open("x", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            response = dict(path=str(a.out), nodes=data["count"])
+        elif a.action == "serve":
+            from .service import serve
+            response = serve(a.bundle, a.out, port=a.port, slots=a.slots, capacity=a.capacity,
+                             engine=a.engine, tokenizer=a.tokenizer, decode_batch=a.decode_batch,
+                             max_pending=a.max_pending, memory_gib=a.memory_gib, policy=a.policy)
+        else:
+            options = dict(slots=a.slots, policy=a.policy, decode_batch=a.decode_batch,
+                           memory_gib=a.memory_gib, max_ticks=a.max_ticks, pim_detail=a.pim_detail,
+                           engine=a.engine, tokenizer=a.tokenizer, simulator=a.simulator)
+            if a.action == "run":
+                response = run(a.bundle, a.requests, a.out, verify=a.verify, **options)
+            else:
+                from .replay import replay
+                response = replay(a.bundle, a.requests, a.out, **options)
+        print(json.dumps(response, ensure_ascii=False, allow_nan=False, indent=2))
+    except (ValueError, KeyError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

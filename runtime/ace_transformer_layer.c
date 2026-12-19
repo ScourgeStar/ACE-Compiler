@@ -1,7 +1,16 @@
 #include "ace/Runtime/ace_hetero_runtime.h"
+#include "ace/Runtime/ace_addressed_pim.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef ACE_EXECUTION_GRAPH
+#include "ace/Runtime/ace_graph.h"
+#define PREFILL_EVENT(op) do { if (ws->graph && ace_graph_node(ws->graph,ACE_G_P_##op)) abort(); } while (0)
+#else
+#define PREFILL_EVENT(op) ((void)0)
+#endif
 
 void ace_workspace_init(ace_layer_workspace_t *ws, const ace_model_config_t *cfg) {
     const size_t M = (size_t)cfg->chunk_m;
@@ -38,14 +47,72 @@ void ace_workspace_destroy(ace_layer_workspace_t *ws) {
 
 static inline uint64_t tick_diff(uint64_t a, uint64_t b) { return (b > a) ? (b - a) : 0ULL; }
 
-void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
+/* The projections run on padded tiles. Only valid rows enter KV and
+ * softmax normalizes over all visible keys, including earlier chunks. */
+static void prefix_attention(const ace_model_config_t *c, ace_layer_workspace_t *ws,
+                             ace_prefill_prefix_t *p, int valid,
+                             const uint16_t *k, const uint16_t *v) {
+    const int dh = c->head_dim, hq = c->num_q_heads, hk = c->num_kv_heads;
+    const int width = hk * dh, m = c->chunk_m;
+    const float scale = 1.0f / sqrtf((float)dh);
+    float *scores = malloc((size_t)(p->rows + valid) * sizeof(float));
+    if (!scores) abort();
+    memset(ws->attn_bf16, 0, (size_t)m * hq * dh * sizeof(uint16_t));
+    for (int i = 0; i < valid; ++i) {
+        int t = p->rows + i;
+        for (int n = 0; n < width; ++n) {
+            size_t src = ace_panel32_index(m, i, n);
+            size_t dst = ace_panel32_index(p->capacity, t, n);
+            p->k[dst] = k[src];
+            p->v[dst] = v[src];
+        }
+        for (int h = 0; h < hq; ++h) {
+            int col = (h / (hq / hk)) * dh;
+            int q = (i * hq + h) * dh;
+            float peak = -INFINITY;
+            for (int j = 0; j <= t; ++j) {
+                float dot = 0;
+                for (int a = 0; a < dh; ++a) {
+                    size_t ix = ace_panel32_index(p->capacity, j, col + a);
+                    dot += ws->q_fp32[q + a] * ace_bf16_to_fp32(p->k[ix]);
+                }
+                scores[j] = dot * scale;
+                if (scores[j] > peak) peak = scores[j];
+            }
+            float denom = 0;
+            for (int j = 0; j <= t; ++j) {
+                scores[j] = expf(scores[j] - peak);
+                denom += scores[j];
+            }
+            float inv = 1.0f / denom;
+            for (int a = 0; a < dh; ++a) {
+                float sum = 0;
+                for (int j = 0; j <= t; ++j) {
+                    size_t ix = ace_panel32_index(p->capacity, j, col + a);
+                    sum += (scores[j] * inv) * ace_bf16_to_fp32(p->v[ix]);
+                }
+                ws->attn_fp32[q + a] = sum;
+                ws->attn_bf16[q + a] = ace_fp32_to_bf16_rne(sum);
+            }
+        }
+    }
+    p->rows += valid;
+    free(scores);
+}
+
+static inline void advance_decode(ace_prefill_prefix_t *p, int projection) {
+    if (p && p->advance) p->advance(p->state, projection);
+}
+
+void ace_run_transformer_layer_chunk(const ace_model_config_t *cfg,
                                        const ace_layer_kernel_table_t *kt,
                                        const ace_layer_weights_t *w,
                                        ace_layer_workspace_t *ws,
                                        ace_kv_pool_t *kv_pool,
                                        int layer_id, int pos_offset,
                                        const float *h_in_fp32, float *h_out_fp32,
-                                       ace_layer_breakdown_t *bd) {
+                                       ace_layer_breakdown_t *bd,
+                                       ace_prefill_prefix_t *prefix, int valid) {
     const int M = cfg->chunk_m;
     const int D = cfg->hidden_size;
     const int Hq = cfg->num_q_heads;
@@ -54,6 +121,11 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
     const int kv_dim = Hkv * dh;
     const int I = cfg->intermediate_size;
     const int v_nb_blocks = (M % 64 == 0) ? 2 : 4;
+    if (prefix && (M != 64 || valid <= 0 || valid > M || !prefix->k ||
+                   !prefix->v || prefix->capacity % 2 || pos_offset < 0 ||
+                   prefix->rows != pos_offset || prefix->capacity < valid ||
+                   prefix->capacity - valid < pos_offset || kv_dim % 32 ||
+                   Hkv <= 0 || Hq < Hkv || Hq % Hkv)) abort();
 
     uint16_t *k_dst = ace_kv_pool_prefill_k_ptr(kv_pool, layer_id);
     uint16_t *v_dst = ace_kv_pool_prefill_v_ptr(kv_pool, layer_id);
@@ -73,6 +145,8 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
 
     /* 2. Q_proj (MLIR-compiled ACEv1 + fused Q bias) */
     t0 = t1;
+    PREFILL_EVENT(RMS);
+    advance_decode(prefix, ACE_Q);
     if (cfg->has_qkv_bias && kt->q_proj_bias)
         kt->q_proj_bias(ws->x_norm_bf16, ws->x_norm_bf16, ws->q_fp32, w->w_q_vnni, w->b_q);
     else
@@ -82,6 +156,8 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
 
     /* 3. K_proj (MLIR-compiled ACEv1 + fused K bias -> FP32 for exact RoPE) */
     t0 = t1;
+    PREFILL_EVENT(Q);
+    advance_decode(prefix, ACE_K);
     if (cfg->has_qkv_bias && kt->k_proj_bias)
         kt->k_proj_bias(ws->x_norm_bf16, ws->x_norm_bf16, ws->k_fp32, w->w_k_vnni, w->b_k);
     else
@@ -91,6 +167,8 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
 
     /* 4. V_proj (MLIR-compiled ACEv1 + fused V bias + TCVTROWPS2BF16L/H+VORPS -> PIM V-cache!) */
     t0 = t1;
+    PREFILL_EVENT(K);
+    advance_decode(prefix, ACE_V);
     if (cfg->has_qkv_bias && kt->v_proj_bias)
         kt->v_proj_bias(ws->x_norm_bf16, ws->x_norm_bf16, ws->v_scratch_fp32, w->w_v_vnni, w->b_v, v_dst);
     else
@@ -99,20 +177,27 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
     if (bd) bd->v_proj_fused_ticks += tick_diff(t0, t1);
 
     /* 5. Exact NeoX RoPE on Q & K + pack rotated K into PIM-native VNNI-2 K-cache */
+    PREFILL_EVENT(V);
     t0 = t1;
 #ifdef ACE_ENABLE_AVX10_OPS
     ace_rope_qk_inplace_fp32_avx10(ws->q_fp32, ws->k_fp32, M, Hq, Hkv, dh, pos_offset, cfg->rope_theta);
+    PREFILL_EVENT(ROPE);
     ace_pack_fp32_to_pim_vnni2_avx10(ws->k_fp32, k_dst, M, kv_dim, v_nb_blocks);
 #else
     ace_rope_inplace_fp32(ws->q_fp32, M, Hq, dh, pos_offset, cfg->rope_theta);
     ace_rope_inplace_fp32(ws->k_fp32, M, Hkv, dh, pos_offset, cfg->rope_theta);
+    PREFILL_EVENT(ROPE);
     ace_pack_fp32_to_pim_vnni2(ws->k_fp32, k_dst, M, kv_dim, v_nb_blocks);
 #endif
     t1 = ace_hw_cur_tick();
     if (bd) bd->rope_and_kpack_ticks += tick_diff(t0, t1);
 
     /* 6. Prefill GQA Causal Attention (reads fused V_pim directly!) */
+    PREFILL_EVENT(KPACK);
     t0 = t1;
+    if (prefix) {
+        prefix_attention(cfg, ws, prefix, valid, k_dst, v_dst);
+    } else {
 #ifdef ACE_ENABLE_AVX10_OPS
     ace_prefill_gqa_causal_attn_avx10(ws->q_fp32, ws->k_fp32, v_dst,
                                       ws->attn_fp32, ws->attn_bf16,
@@ -122,12 +207,16 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
                                 ws->attn_fp32, ws->attn_bf16,
                                 M, Hq, Hkv, dh, v_nb_blocks);
 #endif
+    }
     t1 = ace_hw_cur_tick();
     if (bd) bd->prefill_attn_ticks += tick_diff(t0, t1);
 
     /* 7. O_proj + In-Tile Fused Residual Add (`H_mid = Attn @ W_o + H_in`) */
     t0 = t1;
+    PREFILL_EVENT(ATTN);
+    advance_decode(prefix, ACE_O);
     kt->o_proj_res(ws->attn_bf16, ws->attn_bf16, ws->h_mid_fp32, w->w_o_vnni, h_in_fp32);
+    PREFILL_EVENT(O);
     t1 = ace_hw_cur_tick();
     if (bd) bd->o_proj_res_ticks += tick_diff(t0, t1);
 
@@ -143,13 +232,18 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
 
     /* 9. FFN Gate_proj (MLIR-compiled ACEv1) */
     t0 = t1;
+    PREFILL_EVENT(FFN_NORM);
+    advance_decode(prefix, ACE_GATE);
     kt->gate_proj(ws->x_norm_bf16, ws->x_norm_bf16, ws->gate_fp32, w->w_gate_vnni);
     t1 = ace_hw_cur_tick();
     if (bd) bd->gate_proj_ticks += tick_diff(t0, t1);
 
     /* 10. FFN Up_proj (MLIR-compiled ACEv1) */
     t0 = t1;
+    PREFILL_EVENT(GATE);
+    advance_decode(prefix, ACE_UP);
     kt->up_proj(ws->x_norm_bf16, ws->x_norm_bf16, ws->up_fp32, w->w_up_vnni);
+    PREFILL_EVENT(UP);
     t1 = ace_hw_cur_tick();
     if (bd) bd->up_proj_ticks += tick_diff(t0, t1);
 
@@ -165,10 +259,26 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
 
     /* 12. FFN Down_proj + In-Tile Fused Residual Add (`H_out = SwiGLU @ W_down + H_mid`) */
     t0 = t1;
+    PREFILL_EVENT(SWIGLU);
+    advance_decode(prefix, ACE_DOWN);
     kt->down_proj_res(ws->swiglu_bf16, ws->swiglu_bf16, h_out_fp32, w->w_down_vnni, ws->h_mid_fp32);
+    PREFILL_EVENT(DOWN);
+    advance_decode(prefix, ACE_FINISH);
     t1 = ace_hw_cur_tick();
     if (bd) {
         bd->down_proj_res_ticks += tick_diff(t0, t1);
         bd->total_prefill_ticks += tick_diff(t_all0, t1);
     }
+}
+
+void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
+                                       const ace_layer_kernel_table_t *kt,
+                                       const ace_layer_weights_t *w,
+                                       ace_layer_workspace_t *ws,
+                                       ace_kv_pool_t *kv_pool,
+                                       int layer_id, int pos_offset,
+                                       const float *h_in, float *h_out,
+                                       ace_layer_breakdown_t *bd) {
+    ace_run_transformer_layer_chunk(cfg, kt, w, ws, kv_pool, layer_id, pos_offset,
+                                    h_in, h_out, bd, NULL, cfg->chunk_m);
 }

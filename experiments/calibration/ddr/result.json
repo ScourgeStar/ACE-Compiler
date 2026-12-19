@@ -1,0 +1,388 @@
+{
+  "simulator_sha256": "b58de9681e580b298fdfd5bb6e7219534b0a25681c08ed9a918c599655ac81be",
+  "guest_sha256": "7d8800d5feeea8c6d8c290b85c636e85baaf8334bd224014084fba9cd6827f2c",
+  "se_sha256": "6bbb7fadb39f8a4ebf11f9d220c5ec448c551e304a41cb17af49bef671364f2e",
+  "clock_ghz": 2,
+  "tick_ps": 1,
+  "host_channels": [
+    0,
+    1
+  ],
+  "idle_channels": [
+    2,
+    3
+  ],
+  "interleave_bytes": 64,
+  "address_mapping": "RoRaBaCoCh",
+  "page_policy": "open_adaptive",
+  "reads": 65536,
+  "payload_bytes": 524288,
+  "profiles": {
+    "ddr4": {
+      "geometry": {
+        "devices_per_rank": 16,
+        "device_bus_width": 4,
+        "burst_length": 8,
+        "device_rowbuffer_size": 512,
+        "banks_per_rank": 16,
+        "bank_groups_per_rank": 4,
+        "tCK": 833,
+        "tBURST": 3332,
+        "tREFI": 7800000,
+        "ranks_per_channel": 2,
+        "beats_per_clock": 2,
+        "tCCD_L": 5000,
+        "device_size": 16777216,
+        "tRCD": 14160,
+        "tCL": 14160,
+        "tRP": 14160,
+        "tRFC": 350000,
+        "channel_bits": 64,
+        "nominal_mt_s": 2400,
+        "peak_gbs_per_channel": 19.20768307322929,
+        "host_peak_gbs": 38.41536614645858
+      },
+      "cases": [
+        {
+          "pattern": "chase",
+          "working_set_bytes": 16384,
+          "checksum": 66846720,
+          "cycles": 196943,
+          "roi_ticks": 98471500,
+          "ticks_at_start": 86831500,
+          "cycles_per_load": 3.0051116943359375,
+          "ns_per_load": 1.5025558471679688,
+          "payload_gbs": 5.324261334497799,
+          "dram_read_gbs": 0.0032496712246690668,
+          "dram_read_fraction": 8.459300406716666e-05,
+          "dram_access_ns": 20.324,
+          "row_hit_fraction": 0.8,
+          "l1d_misses": 0,
+          "l2_misses": 5,
+          "host_channels": [
+            {
+              "read_bursts": 3,
+              "write_bursts": 0,
+              "read_bytes": 192,
+              "read_gbs": 0.00194980273480144,
+              "forwarded_bytes": 0,
+              "interface_read_bytes": 192,
+              "row_hits": 2,
+              "total_access_ticks": 66636
+            },
+            {
+              "read_bursts": 2,
+              "write_bursts": 0,
+              "read_bytes": 128,
+              "read_gbs": 0.0012998684898676267,
+              "forwarded_bytes": 0,
+              "interface_read_bytes": 128,
+              "row_hits": 2,
+              "total_access_ticks": 34984
+            }
+          ]
+        },
+        {
+          "pattern": "chase",
+          "working_set_bytes": 262144,
+          "checksum": 1073479680,
+          "cycles": 1048591,
+          "roi_ticks": 524295500,
+          "ticks_at_start": 306436500,
+          "cycles_per_load": 16.000228881835938,
+          "ns_per_load": 8.000114440917969,
+          "payload_gbs": 0.9999856950898873,
+          "dram_read_gbs": 0.0006103428314757613,
+          "dram_read_fraction": 1.5887986831853415e-05,
+          "dram_access_ns": 86.116,
+          "row_hit_fraction": 0.0,
+          "l1d_misses": 65601,
+          "l2_misses": 6,
+          "host_channels": [
+            {
+              "read_bursts": 3,
+              "write_bursts": 0,
+              "read_bytes": 192,
+              "read_gbs": 0.00036620569888545676,
+              "forwarded_bytes": 0,
+              "interface_read_bytes": 192,
+              "row_hits": 0,
+              "total_access_ticks": 367276
+            },
+            {
+              "read_bursts": 2,
+              "write_bursts": 0,
+              "read_bytes": 128,
+              "read_gbs": 0.00024413713259030452,
+              "forwarded_bytes": 0,
+              "interface_read_bytes": 128,
+              "row_hits": 0,
+              "total_access_ticks": 63304
+            }
+          ]
+        },
+        {
+          "pattern": "chase",
+          "working_set_bytes": 4194304,
+          "checksum": 17179607040,
+          "cycles": 9675549,
+          "roi_ticks": 4837774500,
+          "ticks_at_start": 4909073000,
+          "cycles_per_load": 147.6371612548828,
+          "ns_per_load": 73.8185806274414,
+          "payload_gbs": 0.10837379873741532,
+          "dram_read_gbs": 0.8672814328158537,
+          "dram_read_fraction": 0.022576419797987694,
+          "dram_access_ns": 40.062736538637544,
+          "row_hit_fraction": 0.0667958143933616,
+          "l1d_misses": 65542,
+          "l2_misses": 65560,
+          "host_channels": [
+            {
+              "read_bursts": 32781,
+              "write_bursts": 0,
+              "read_bytes": 2097984,
+              "read_gbs": 0.4336671748548842,
+              "forwarded_bytes": 64,
+              "interface_read_bytes": 2098048,
+              "row_hits": 2256,
+              "total_access_ticks": 1314478618
+            },
+            {
+              "read_bursts": 32777,
+              "write_bursts": 0,
+              "read_bytes": 2097728,
+              "read_gbs": 0.4336142579609695,
+              "forwarded_bytes": 128,
+              "interface_read_bytes": 2097856,
+              "row_hits": 2123,
+              "total_access_ticks": 1311954264
+            }
+          ]
+        },
+        {
+          "pattern": "stream",
+          "working_set_bytes": 4194304,
+          "checksum": 17179607040,
+          "cycles": 553960,
+          "roi_ticks": 276980000,
+          "ticks_at_start": 349676000,
+          "cycles_per_load": 8.4527587890625,
+          "ns_per_load": 4.22637939453125,
+          "payload_gbs": 1.892873131634053,
+          "dram_read_gbs": 15.144371434760632,
+          "dram_read_fraction": 0.3942269189111127,
+          "dram_access_ns": 34.328732797290286,
+          "row_hit_fraction": 0.9363614171065882,
+          "l1d_misses": 65541,
+          "l2_misses": 65544,
+          "host_channels": [
+            {
+              "read_bursts": 32772,
+              "write_bursts": 0,
+              "read_bytes": 2097408,
+              "read_gbs": 7.572416780995018,
+              "forwarded_bytes": 64,
+              "interface_read_bytes": 2097472,
+              "row_hits": 30687,
+              "total_access_ticks": 1132458843
+            },
+            {
+              "read_bursts": 32770,
+              "write_bursts": 0,
+              "read_bytes": 2097280,
+              "read_gbs": 7.571954653765615,
+              "forwarded_bytes": 64,
+              "interface_read_bytes": 2097344,
+              "row_hits": 30684,
+              "total_access_ticks": 1117514962
+            }
+          ]
+        }
+      ]
+    },
+    "ddr5": {
+      "geometry": {
+        "devices_per_rank": 4,
+        "device_bus_width": 8,
+        "burst_length": 16,
+        "device_rowbuffer_size": 1024,
+        "banks_per_rank": 32,
+        "bank_groups_per_rank": 8,
+        "tCK": 454,
+        "tBURST": 3632,
+        "tREFI": 3900000,
+        "ranks_per_channel": 2,
+        "beats_per_clock": 2,
+        "tCCD_L": 5000,
+        "device_size": 67108864,
+        "tRCD": 14545,
+        "tCL": 14545,
+        "tRP": 14545,
+        "tRFC": 295000,
+        "channel_bits": 32,
+        "nominal_mt_s": 4400,
+        "peak_gbs_per_channel": 17.621145374449338,
+        "host_peak_gbs": 35.242290748898675
+      },
+      "cases": [
+        {
+          "pattern": "chase",
+          "working_set_bytes": 16384,
+          "checksum": 66846720,
+          "cycles": 196885,
+          "roi_ticks": 98442500,
+          "ticks_at_start": 91486000,
+          "cycles_per_load": 3.0042266845703125,
+          "ns_per_load": 1.5021133422851562,
+          "payload_gbs": 5.325829799121315,
+          "dram_read_gbs": 0.0032506285395027556,
+          "dram_read_fraction": 9.22365848083907e-05,
+          "dram_access_ns": 26.904,
+          "row_hit_fraction": 0.4,
+          "l1d_misses": 0,
+          "l2_misses": 5,
+          "host_channels": [
+            {
+              "read_bursts": 3,
+              "write_bursts": 0,
+              "read_bytes": 192,
+              "read_gbs": 0.0019503771237016532,
+              "forwarded_bytes": 0,
+              "interface_read_bytes": 128,
+              "row_hits": 1,
+              "total_access_ticks": 83621
+            },
+            {
+              "read_bursts": 2,
+              "write_bursts": 0,
+              "read_bytes": 128,
+              "read_gbs": 0.0013002514158011022,
+              "forwarded_bytes": 0,
+              "interface_read_bytes": 128,
+              "row_hits": 1,
+              "total_access_ticks": 50899
+            }
+          ]
+        },
+        {
+          "pattern": "chase",
+          "working_set_bytes": 262144,
+          "checksum": 1073479680,
+          "cycles": 1048613,
+          "roi_ticks": 524306500,
+          "ticks_at_start": 348259500,
+          "cycles_per_load": 16.000564575195312,
+          "ns_per_load": 8.000282287597656,
+          "payload_gbs": 0.9999647152953473,
+          "dram_read_gbs": 0.0006103300264253829,
+          "dram_read_fraction": 1.7318114499820242e-05,
+          "dram_access_ns": 32.722,
+          "row_hit_fraction": 0.0,
+          "l1d_misses": 65601,
+          "l2_misses": 6,
+          "host_channels": [
+            {
+              "read_bursts": 3,
+              "write_bursts": 0,
+              "read_bytes": 192,
+              "read_gbs": 0.0003661980158552297,
+              "forwarded_bytes": 0,
+              "interface_read_bytes": 192,
+              "row_hits": 0,
+              "total_access_ticks": 98166
+            },
+            {
+              "read_bursts": 2,
+              "write_bursts": 0,
+              "read_bytes": 128,
+              "read_gbs": 0.00024413201057015314,
+              "forwarded_bytes": 0,
+              "interface_read_bytes": 128,
+              "row_hits": 0,
+              "total_access_ticks": 65444
+            }
+          ]
+        },
+        {
+          "pattern": "chase",
+          "working_set_bytes": 4194304,
+          "checksum": 17179607040,
+          "cycles": 9646178,
+          "roi_ticks": 4823089000,
+          "ticks_at_start": 4900172500,
+          "cycles_per_load": 147.18899536132812,
+          "ns_per_load": 73.59449768066406,
+          "payload_gbs": 0.10870377884380736,
+          "dram_read_gbs": 0.8699221598440335,
+          "dram_read_fraction": 0.024684041285574453,
+          "dram_access_ns": 39.823408813569664,
+          "row_hit_fraction": 0.02181274596540468,
+          "l1d_misses": 65542,
+          "l2_misses": 65560,
+          "host_channels": [
+            {
+              "read_bursts": 32781,
+              "write_bursts": 0,
+              "read_bytes": 2097984,
+              "read_gbs": 0.43498761893052357,
+              "forwarded_bytes": 64,
+              "interface_read_bytes": 2098048,
+              "row_hits": 751,
+              "total_access_ticks": 1314069251
+            },
+            {
+              "read_bursts": 32777,
+              "write_bursts": 0,
+              "read_bytes": 2097728,
+              "read_gbs": 0.43493454091350997,
+              "forwarded_bytes": 128,
+              "interface_read_bytes": 2097856,
+              "row_hits": 679,
+              "total_access_ticks": 1296673784
+            }
+          ]
+        },
+        {
+          "pattern": "stream",
+          "working_set_bytes": 4194304,
+          "checksum": 17179607040,
+          "cycles": 571133,
+          "roi_ticks": 285566500,
+          "ticks_at_start": 362473500,
+          "cycles_per_load": 8.714797973632812,
+          "ns_per_load": 4.357398986816406,
+          "payload_gbs": 1.835957649093994,
+          "dram_read_gbs": 14.686988844980066,
+          "dram_read_fraction": 0.4167433084763094,
+          "dram_access_ns": 36.321064181404786,
+          "row_hit_fraction": 0.9351471777577709,
+          "l1d_misses": 65534,
+          "l2_misses": 65536,
+          "host_channels": [
+            {
+              "read_bursts": 32768,
+              "write_bursts": 0,
+              "read_bytes": 2097152,
+              "read_gbs": 7.343830596375976,
+              "forwarded_bytes": 64,
+              "interface_read_bytes": 2097536,
+              "row_hits": 30643,
+              "total_access_ticks": 1209477159
+            },
+            {
+              "read_bursts": 32765,
+              "write_bursts": 0,
+              "read_bytes": 2096960,
+              "read_gbs": 7.34315824860409,
+              "forwarded_bytes": 64,
+              "interface_read_bytes": 2097344,
+              "row_hits": 30640,
+              "total_access_ticks": 1170751140
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

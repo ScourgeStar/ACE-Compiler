@@ -1,0 +1,525 @@
+{
+  "passed": true,
+  "scope": "gem5 O3 register-only TOP2BF16PS model consistency",
+  "sha256": {
+    "probe": "6ec81d51081c76b8cc74a3c4a704cc73774e8e789a19c40d2c4e0073aab688b5",
+    "loops.ll": "1692a9ba5222a29011e6d8a2e75d5e2f3e9bdaea333d80b4c9e1f2783b6706e5",
+    "probe.c": "194d8411d6406d06e4851612130119bc7e97c6e15970ea41494025f2f72a5f05",
+    "run.py": "2d48f18a96b803850a37a97a6dda9d1ea9fa279883ae200f880d71e41ed97ee3",
+    "gem5.fast": "b58de9681e580b298fdfd5bb6e7219534b0a25681c08ed9a918c599655ac81be",
+    "se_o3.py": "2b469a67af95580917a4d17d2ef6a461300062dad654456daefa76b2aa8e3791",
+    "se_exp2_pipeline_o3.py": "6bbb7fadb39f8a4ebf11f9d220c5ec448c551e304a41cb17af49bef671364f2e",
+    "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928",
+    "sde64": "257872adf7e5cb0855c6774539590587238302bdcd90ddfccca074e9c4c4a3f5"
+  },
+  "sde": [
+    {
+      "chains": 1,
+      "ops": 1024,
+      "verified": 256,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 1,
+      "ops": 4096,
+      "verified": 256,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 1,
+      "ops": 16384,
+      "verified": 256,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 2,
+      "ops": 1024,
+      "verified": 512,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 2,
+      "ops": 4096,
+      "verified": 512,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 2,
+      "ops": 16384,
+      "verified": 512,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 4,
+      "ops": 1024,
+      "verified": 1024,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 4,
+      "ops": 4096,
+      "verified": 1024,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 4,
+      "ops": 16384,
+      "verified": 1024,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 8,
+      "ops": 1024,
+      "verified": 2048,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 8,
+      "ops": 4096,
+      "verified": 2048,
+      "max_abs_error": 0
+    },
+    {
+      "chains": 8,
+      "ops": 16384,
+      "verified": 2048,
+      "max_abs_error": 0
+    }
+  ],
+  "clock_hz": 2000000000,
+  "physical_tiles": 64,
+  "pipelined": true,
+  "top_flops": 1024,
+  "committed_memory_and_tile_moves": 0,
+  "cases": [
+    {
+      "memory": "ddr4_1ch",
+      "chains": 1,
+      "op_lat": 8,
+      "issue_lat": 2,
+      "units": 1,
+      "expected_cycles_per_top": 8.0,
+      "cycles_per_top": 8.0,
+      "adjacent_slopes": [
+        8.0,
+        8.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 8209,
+          "roi_ticks": 4104500,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 0
+        },
+        {
+          "ops": 4096,
+          "cycles": 32785,
+          "roi_ticks": 16392500,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 0
+        },
+        {
+          "ops": 16384,
+          "cycles": 131089,
+          "roi_ticks": 65544500,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 0
+        }
+      ]
+    },
+    {
+      "memory": "ddr4_1ch",
+      "chains": 2,
+      "op_lat": 8,
+      "issue_lat": 2,
+      "units": 1,
+      "expected_cycles_per_top": 4.0,
+      "cycles_per_top": 4.0,
+      "adjacent_slopes": [
+        4.0,
+        4.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 4206,
+          "roi_ticks": 2103000,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 6
+        },
+        {
+          "ops": 4096,
+          "cycles": 16494,
+          "roi_ticks": 8247000,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 6
+        },
+        {
+          "ops": 16384,
+          "cycles": 65646,
+          "roi_ticks": 32823000,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 6
+        }
+      ]
+    },
+    {
+      "memory": "ddr4_1ch",
+      "chains": 4,
+      "op_lat": 8,
+      "issue_lat": 2,
+      "units": 1,
+      "expected_cycles_per_top": 2.0,
+      "cycles_per_top": 2.0,
+      "adjacent_slopes": [
+        2.0,
+        2.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 2296,
+          "roi_ticks": 1148000,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 26
+        },
+        {
+          "ops": 4096,
+          "cycles": 8440,
+          "roi_ticks": 4220000,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 26
+        },
+        {
+          "ops": 16384,
+          "cycles": 33016,
+          "roi_ticks": 16508000,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 26
+        }
+      ]
+    },
+    {
+      "memory": "ddr4_1ch",
+      "chains": 8,
+      "op_lat": 8,
+      "issue_lat": 2,
+      "units": 1,
+      "expected_cycles_per_top": 2.0,
+      "cycles_per_top": 2.0,
+      "adjacent_slopes": [
+        2.0,
+        2.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 2395,
+          "roi_ticks": 1197500,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 2040
+        },
+        {
+          "ops": 4096,
+          "cycles": 8539,
+          "roi_ticks": 4269500,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 8184
+        },
+        {
+          "ops": 16384,
+          "cycles": 33115,
+          "roi_ticks": 16557500,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 32760
+        }
+      ]
+    },
+    {
+      "memory": "ddr4_1ch",
+      "chains": 1,
+      "op_lat": 12,
+      "issue_lat": 2,
+      "units": 1,
+      "expected_cycles_per_top": 12.0,
+      "cycles_per_top": 12.0,
+      "adjacent_slopes": [
+        12.0,
+        12.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 12305,
+          "roi_ticks": 6152500,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 0
+        },
+        {
+          "ops": 4096,
+          "cycles": 49169,
+          "roi_ticks": 24584500,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 0
+        },
+        {
+          "ops": 16384,
+          "cycles": 196625,
+          "roi_ticks": 98312500,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 0
+        }
+      ]
+    },
+    {
+      "memory": "ddr4_1ch",
+      "chains": 8,
+      "op_lat": 8,
+      "issue_lat": 4,
+      "units": 1,
+      "expected_cycles_per_top": 4.0,
+      "cycles_per_top": 4.0,
+      "adjacent_slopes": [
+        4.0,
+        4.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 4377,
+          "roi_ticks": 2188500,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 4080
+        },
+        {
+          "ops": 4096,
+          "cycles": 16665,
+          "roi_ticks": 8332500,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 16368
+        },
+        {
+          "ops": 16384,
+          "cycles": 65817,
+          "roi_ticks": 32908500,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 65520
+        }
+      ]
+    },
+    {
+      "memory": "ddr4_1ch",
+      "chains": 8,
+      "op_lat": 8,
+      "issue_lat": 2,
+      "units": 2,
+      "expected_cycles_per_top": 1.0,
+      "cycles_per_top": 1.0,
+      "adjacent_slopes": [
+        1.0,
+        1.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 1403,
+          "roi_ticks": 701500,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 24
+        },
+        {
+          "ops": 4096,
+          "cycles": 4475,
+          "roi_ticks": 2237500,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 24
+        },
+        {
+          "ops": 16384,
+          "cycles": 16763,
+          "roi_ticks": 8381500,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 24
+        }
+      ]
+    },
+    {
+      "memory": "ddr5_4ch",
+      "chains": 1,
+      "op_lat": 8,
+      "issue_lat": 2,
+      "units": 1,
+      "expected_cycles_per_top": 8.0,
+      "cycles_per_top": 8.0,
+      "adjacent_slopes": [
+        8.0,
+        8.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 8209,
+          "roi_ticks": 4104500,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 0
+        },
+        {
+          "ops": 4096,
+          "cycles": 32785,
+          "roi_ticks": 16392500,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 0
+        },
+        {
+          "ops": 16384,
+          "cycles": 131089,
+          "roi_ticks": 65544500,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 0
+        }
+      ]
+    },
+    {
+      "memory": "ddr5_4ch",
+      "chains": 2,
+      "op_lat": 8,
+      "issue_lat": 2,
+      "units": 1,
+      "expected_cycles_per_top": 4.0,
+      "cycles_per_top": 4.0,
+      "adjacent_slopes": [
+        4.0,
+        4.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 4183,
+          "roi_ticks": 2091500,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 6
+        },
+        {
+          "ops": 4096,
+          "cycles": 16471,
+          "roi_ticks": 8235500,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 6
+        },
+        {
+          "ops": 16384,
+          "cycles": 65623,
+          "roi_ticks": 32811500,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 6
+        }
+      ]
+    },
+    {
+      "memory": "ddr5_4ch",
+      "chains": 4,
+      "op_lat": 8,
+      "issue_lat": 2,
+      "units": 1,
+      "expected_cycles_per_top": 2.0,
+      "cycles_per_top": 2.0,
+      "adjacent_slopes": [
+        2.0,
+        2.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 2276,
+          "roi_ticks": 1138000,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 26
+        },
+        {
+          "ops": 4096,
+          "cycles": 8420,
+          "roi_ticks": 4210000,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 26
+        },
+        {
+          "ops": 16384,
+          "cycles": 32996,
+          "roi_ticks": 16498000,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 26
+        }
+      ]
+    },
+    {
+      "memory": "ddr5_4ch",
+      "chains": 8,
+      "op_lat": 8,
+      "issue_lat": 2,
+      "units": 1,
+      "expected_cycles_per_top": 2.0,
+      "cycles_per_top": 2.0,
+      "adjacent_slopes": [
+        2.0,
+        2.0
+      ],
+      "samples": [
+        {
+          "ops": 1024,
+          "cycles": 2377,
+          "roi_ticks": 1188500,
+          "committed_top": 1024,
+          "issued_top": 1024,
+          "fu_busy": 2040
+        },
+        {
+          "ops": 4096,
+          "cycles": 8521,
+          "roi_ticks": 4260500,
+          "committed_top": 4096,
+          "issued_top": 4096,
+          "fu_busy": 8184
+        },
+        {
+          "ops": 16384,
+          "cycles": 33097,
+          "roi_ticks": 16548500,
+          "committed_top": 16384,
+          "issued_top": 16384,
+          "fu_busy": 32760
+        }
+      ]
+    }
+  ]
+}

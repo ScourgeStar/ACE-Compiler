@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define ACE_DOORBELL_VA 0x80000000ULL
 #define REG_MN          0x00
 #define REG_KELEM       0x08
 #define REG_CHRANK      0x10
@@ -20,18 +19,14 @@
 static uint64_t g_pim_submit_cnt = 0;
 
 void *ace_aligned64_alloc(size_t bytes, uint8_t fill_pat) {
+    if (bytes > SIZE_MAX - 63u) {
+        fprintf(stderr, "ace_aligned64_alloc size overflow (%zu bytes)\n", bytes);
+        exit(1);
+    }
+    /* calloc may return a pointer after an allocator header, even when
+     * its backing mapping starts on a page boundary. */
     size_t sz = (bytes + 63u) & ~(size_t)63u;
     if (sz == 0) sz = 64u;
-    if (fill_pat == 0u && sz >= 131072u) {
-        /* Large zeroed tensors use calloc -> mmap(MAP_ANONYMOUS): 4KiB-aligned (>=64B)
-         * and eliminates tens of millions of pre-ROI memset instructions in gem5 O3! */
-        void *p = calloc(1u, sz);
-        if (!p) {
-            fprintf(stderr, "ace_aligned64_alloc calloc failed (%zu bytes)\n", sz);
-            exit(1);
-        }
-        return p;
-    }
     void *p = NULL;
     if (posix_memalign(&p, 64, sz) != 0) {
         fprintf(stderr, "ace_aligned64_alloc failed (%zu bytes)\n", bytes);

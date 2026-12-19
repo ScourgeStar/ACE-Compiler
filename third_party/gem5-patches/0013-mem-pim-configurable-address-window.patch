@@ -1,0 +1,77 @@
+diff --git a/src/mem/AcePimDoorbell.py b/src/mem/AcePimDoorbell.py
+index eb689a8a07..aba539c1a3 100644
+--- a/src/mem/AcePimDoorbell.py
++++ b/src/mem/AcePimDoorbell.py
+@@ -8,6 +8,9 @@ class AcePimDoorbell(BasicPioDevice):
+     cxx_class = "gem5::memory::AcePimDoorbell"
+ 
+     pio_size = Param.Addr(4096, "MMIO doorbell BAR size")
++    pim_window_bytes = Param.Addr(
++        64 << 20, "Bytes in the uncached addressed PIM operand window"
++    )
+     drams = VectorParam.DRAMInterface(
+         [], "DDR channel DRAMInterface controllers managed by this doorbell"
+     )
+diff --git a/src/mem/ace_pim_doorbell.cc b/src/mem/ace_pim_doorbell.cc
+index 425419aa02..51119340c0 100644
+--- a/src/mem/ace_pim_doorbell.cc
++++ b/src/mem/ace_pim_doorbell.cc
+@@ -15,15 +15,20 @@ namespace memory
+ {
+ 
+ AcePimDoorbell::AcePimDoorbell(const Params &p)
+-    : BasicPioDevice(p, p.pio_size), drams(p.drams)
++    : BasicPioDevice(p, p.pio_size), drams(p.drams),
++      windowBytes(p.pim_window_bytes)
+ {}
+ 
+ Addr
+ AcePimDoorbell::operand(uint64_t offset, uint64_t bytes) const
+ {
+-    constexpr uint64_t Window = 64ULL << 20;
+-    fatal_if((offset & 1) || offset >= Window || bytes > Window - offset ||
+-             pioAddr / 2 < Window, "Invalid PIM operand range");
++    // Validate only on the addressed path. Shape-only devices do not
++    // map an operand window. Test by subtraction to reject wrapped ends.
++    fatal_if(!windowBytes || windowBytes % 4096 ||
++             windowBytes > pioAddr / 2 || (pioAddr / 2) % 4096,
++             "Invalid PIM window size or physical base");
++    fatal_if((offset & 1) || !bytes || offset >= windowBytes ||
++             bytes > windowBytes - offset, "Invalid PIM operand range");
+     return pioAddr / 2 + offset;
+ }
+ 
+@@ -200,7 +205,7 @@ AcePimDoorbell::write(PacketPtr pkt)
+         const uint64_t width = val >> 32;
+         const uint64_t rows = yOff;
+         fatal_if(!owner || !stride || stride % 2 || !width ||
+-                 width % 32 || width > (32ULL << 20) / stride ||
++                 width % 32 || width > windowBytes / 2 / stride ||
+                  !rows || rows > stride, "Invalid KV publication");
+         const auto bytes = stride * width * 2;
+         operand(xOff, bytes);
+@@ -248,7 +253,7 @@ AcePimDoorbell::write(PacketPtr pkt)
+             fatal_if((operation & 0xff) < 1 || (operation & 0xff) > 3 ||
+                      uint32_t(regMN) != 1 || !uint32_t(regKElem) ||
+                      !(regMN >> 32) || !owner || elem_bytes != 2 ||
+-                     n_dim > (32ULL << 20) / k_dim ||
++                     n_dim > windowBytes / 2 / k_dim ||
+                      drams.size() != 4 ||
+                      (ch_mask != 0xc && ch_mask != 0xf) ||
+                      rank_mask != 3 || num_chunks != 1 || gap_ns,
+diff --git a/src/mem/ace_pim_doorbell.hh b/src/mem/ace_pim_doorbell.hh
+index b99cd37df9..25a37e63e6 100644
+--- a/src/mem/ace_pim_doorbell.hh
++++ b/src/mem/ace_pim_doorbell.hh
+@@ -42,8 +42,9 @@ class AcePimDoorbell : public BasicPioDevice
+     uint64_t kvPublishCount = 0;
+     Tick lastKvPublishTick = 0;
+ 
+-    // Optional addressed mode. Operands are offsets in the 64 MiB
+-    // uncached SE window at physical address pioAddr/2.
++    // Addressed operands use 64-bit byte offsets in an uncached SE
++    // window at physical address pioAddr/2, below the doorbell BAR.
++    const uint64_t windowBytes;
+     struct Publication {
+         uint64_t k, v, rows, stride, width;
+     };

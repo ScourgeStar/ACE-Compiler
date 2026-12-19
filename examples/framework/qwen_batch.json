@@ -1,0 +1,5 @@
+[
+  {"id": 201, "text": "1, 2, 3,", "max_new_tokens": 3},
+  {"id": 202, "text": "The capital of France is", "max_new_tokens": 2},
+  {"id": 203, "text": "中国的首都是", "max_new_tokens": 1}
+]

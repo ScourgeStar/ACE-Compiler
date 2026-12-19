@@ -1,0 +1,389 @@
+diff --git a/src/mem/AcePimDoorbell.py b/src/mem/AcePimDoorbell.py
+index aba539c1a3..8633e5b375 100644
+--- a/src/mem/AcePimDoorbell.py
++++ b/src/mem/AcePimDoorbell.py
+@@ -11,6 +11,10 @@ class AcePimDoorbell(BasicPioDevice):
+     pim_window_bytes = Param.Addr(
+         64 << 20, "Bytes in the uncached addressed PIM operand window"
+     )
++    pim_detail = Param.Bool(False, "Use addressed bank and reduction timing")
++    pim_reduction_lanes = Param.Unsigned(16, "FP32 adds per reduction stage")
++    pim_reduction_stage = Param.Latency("1ns", "Duration of one reduction stage")
++    pim_kv_fence = Param.Latency("20ns", "Extra uncached KV acknowledgement latency")
+     drams = VectorParam.DRAMInterface(
+         [], "DDR channel DRAMInterface controllers managed by this doorbell"
+     )
+diff --git a/src/mem/ace_pim_doorbell.cc b/src/mem/ace_pim_doorbell.cc
+index 51119340c0..7f2f65e2ca 100644
+--- a/src/mem/ace_pim_doorbell.cc
++++ b/src/mem/ace_pim_doorbell.cc
+@@ -2,7 +2,9 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <bitset>
+ #include <cstring>
++#include <unordered_map>
+ 
+ #include "sim/system.hh"
+ 
+@@ -14,10 +16,48 @@ namespace gem5
+ namespace memory
+ {
+ 
++AcePimDoorbell::DetailStats::DetailStats(AcePimDoorbell &parent)
++    : statistics::Group(&parent),
++      ADD_STAT(pimDetailedCommands, statistics::units::Count::get(),
++               "Addressed commands using physical bank timing"),
++      ADD_STAT(pimRankJobs, statistics::units::Count::get(),
++               "Participating channel/rank pairs summed over commands"),
++      ADD_STAT(pimBankTouches, statistics::units::Count::get(),
++               "Distinct physical banks summed over commands"),
++      ADD_STAT(pimBgTouches, statistics::units::Count::get(),
++               "Distinct bank groups summed over commands"),
++      ADD_STAT(pimRowActivations, statistics::units::Count::get(),
++               "Unique rank/bank/row tuples per command, closed start"),
++      ADD_STAT(pimRowWaves, statistics::units::Count::get(),
++               "Critical bank or bank-group row depth summed over rank jobs"),
++      ADD_STAT(pimBurstBytes, statistics::units::Byte::get(),
++               "Internal matrix bytes rounded to distinct DRAM bursts"),
++      ADD_STAT(pimBankServiceTicks, statistics::units::Tick::get(),
++               "Sum of rank memory service estimates before compute overlap"),
++      ADD_STAT(pimPartialOutputs, statistics::units::Count::get(),
++               "FP32 output contributions from participating ranks"),
++      ADD_STAT(pimReductionAdds, statistics::units::Count::get(),
++               "Cross-rank FP32 additions in the timing model"),
++      ADD_STAT(pimReductionTicks, statistics::units::Tick::get(),
++               "Post-rank finite-width tree reduction time"),
++      ADD_STAT(pimKvPublications, statistics::units::Count::get(),
++               "Initial and incremental uncached KV publications"),
++      ADD_STAT(pimKvVisibleBytes, statistics::units::Byte::get(),
++               "Newly visible useful K and V bytes, excluding padding"),
++      ADD_STAT(pimKvVisibilityTicks, statistics::units::Tick::get(),
++               "Extra publication acknowledgement delay beyond base PIO")
++{}
++
+ AcePimDoorbell::AcePimDoorbell(const Params &p)
+     : BasicPioDevice(p, p.pio_size), drams(p.drams),
+-      windowBytes(p.pim_window_bytes)
+-{}
++      windowBytes(p.pim_window_bytes), detailed(p.pim_detail),
++      reductionLanes(p.pim_reduction_lanes),
++      reductionStage(p.pim_reduction_stage), kvFence(p.pim_kv_fence),
++      detailStats(*this)
++{
++    fatal_if(detailed && (!reductionLanes || !reductionStage),
++             "Detailed PIM requires a nonzero reduction width and latency");
++}
+ 
+ Addr
+ AcePimDoorbell::operand(uint64_t offset, uint64_t bytes) const
+@@ -47,6 +87,8 @@ AcePimDoorbell::processGemv(bool launch)
+         const auto it = published.find(owner);
+         fatal_if(it == published.end(), "PIM read before KV publication");
+         const auto &p = it->second;
++        fatal_if(detailed && curTick() < p.visibleAt,
++                 "PIM read before the KV publication fence");
+         const bool qk = kind == 2;
+         const uint64_t width = qk ? k : n;
+         fatal_if((qk ? p.k : p.v) != wOff ||
+@@ -74,6 +116,14 @@ AcePimDoorbell::processGemv(bool launch)
+         // one FP32 partial for each output it contributes to. Arithmetic
+         // below uses the full reduction order for functional consistency.
+         std::array<uint64_t, 8> macs{}, outputs{};
++        // Four channels, two ranks, 32 banks and eight groups per rank.
++        // Count unique bursts in each local channel page, without assuming
++        // that the host loops visit a physical row in one contiguous pass.
++        std::array<DRAMInterface::PimBankWork, 8> work{};
++        std::array<std::array<uint64_t, 32>, 8> bankRows{};
++        std::array<std::array<uint64_t, 8>, 8> groupRows{};
++        std::unordered_map<Addr, uint64_t> rowMasks;
++        std::array<uint64_t, 3> addsByLevel{};
+         std::vector<AddrRange> ranges;
+         for (auto *dram : drams)
+             ranges.push_back(dram->getAddrRange());
+@@ -88,18 +138,73 @@ AcePimDoorbell::processGemv(bool launch)
+                          "GEMV matrix lies outside the selected channels");
+                 const auto slot = 2 * ch + drams[ch]->pimRank(pa);
+                 ++macs[slot];
++                if (detailed) {
++                    const auto loc = drams[ch]->pimLocation(pa);
++                    auto &mask = rowMasks[4 * loc.page + ch];
++                    const uint64_t bit = 1ULL << loc.burst;
++                    if (!mask) {
++                        ++work[slot].rows;
++                        ++bankRows[slot][loc.bank];
++                        ++groupRows[slot][loc.group];
++                    }
++                    if (!(mask & bit)) {
++                        mask |= bit;
++                        work[slot].burstBytes += drams[ch]->bytesPerBurst();
++                    }
++                }
+                 if (!(seen & (1U << slot))) {
+                     ++outputs[slot];
+                     seen |= 1U << slot;
+                 }
+             }
++            if (detailed) {
++                // Every output has its own reduction tree. Unpaired
++                // partials advance directly to the next level.
++                unsigned terms = std::bitset<8>(seen).count();
++                detailStats.pimPartialOutputs += terms;
++                for (unsigned level = 0; terms > 1; ++level) {
++                    addsByLevel[level] += terms / 2;
++                    terms = (terms + 1) / 2;
++                }
++            }
++        }
++        reductionTicks = 0;
++        if (detailed) {
++            ++detailStats.pimDetailedCommands;
++            for (const auto adds : addsByLevel) {
++                detailStats.pimReductionAdds += adds;
++                reductionTicks += divCeil(adds, reductionLanes) * reductionStage;
++            }
++            detailStats.pimReductionTicks += reductionTicks;
+         }
+         for (size_t slot = 0; slot < macs.size(); ++slot) {
+             if (!macs[slot])
+                 continue;
+-            drams[slot / 2]->submitPimGemv(
++            auto *dram = drams[slot / 2];
++            auto &rank = work[slot];
++            if (detailed) {
++                ++detailStats.pimRankJobs;
++                for (auto rows : bankRows[slot]) {
++                    if (rows)
++                        ++detailStats.pimBankTouches;
++                    if (dram->pimAllBanks())
++                        rank.waves = std::max(rank.waves, rows);
++                }
++                for (auto rows : groupRows[slot]) {
++                    if (rows)
++                        ++detailStats.pimBgTouches;
++                    if (!dram->pimAllBanks())
++                        rank.waves = std::max(rank.waves, rows);
++                }
++                detailStats.pimRowActivations += rank.rows;
++                detailStats.pimRowWaves += rank.waves;
++                detailStats.pimBurstBytes += rank.burstBytes;
++            }
++            dram->schedulePimGemv(
+                 1U << (slot % 2), macs[slot], 2 * macs[slot], 2 * k,
+-                4 * outputs[slot], 1, 0, 0);
++                4 * outputs[slot], 1, 0, 0, detailed ? &rank : nullptr);
++            if (detailed)
++                detailStats.pimBankServiceTicks += rank.serviceTicks;
+         }
+         return;
+     }
+@@ -150,7 +255,7 @@ AcePimDoorbell::read(PacketPtr pkt)
+                 latest = std::max(latest, d->getPimCompleteTick());
+             }
+         }
+-        val = static_cast<uint64_t>(latest);
++        val = static_cast<uint64_t>(std::max(latest, lastResultTick));
+         break;
+       }
+       case 0x48: { // NUM_CHANNELS
+@@ -170,8 +275,22 @@ AcePimDoorbell::read(PacketPtr pkt)
+         break;
+     }
+ 
+-    if (pending && offset == 0x28 && !(val & uint32_t(regChRank)))
+-        processGemv(false);
++    if (pending && offset == 0x28 && !(val & uint32_t(regChRank))) {
++        // Anchor reduction at the latest true rank completion, independent
++        // of how often the host polls. FP32 functional order is unchanged.
++        Tick lastRank = 0;
++        for (size_t ch = 0; ch < drams.size(); ++ch) {
++            if (regChRank & (1ULL << ch))
++                lastRank = std::max(lastRank, drams[ch]->getPimCompleteTick());
++        }
++        const Tick ready = lastRank + reductionTicks;
++        if (curTick() < ready) {
++            val |= uint32_t(regChRank);
++        } else {
++            lastResultTick = ready;
++            processGemv(false);
++        }
++    }
+     if (pkt->getSize() == 8) {
+         pkt->setLE<uint64_t>(val);
+     } else if (pkt->getSize() == 4) {
+@@ -192,6 +311,7 @@ AcePimDoorbell::write(PacketPtr pkt)
+         val = pkt->getLE<uint32_t>();
+     }
+ 
++    Tick delay = pioDelay;
+     fatal_if(pending && offset != 0x40,
+              "PIM register write before completion acknowledgement");
+     switch (offset) {
+@@ -219,7 +339,18 @@ AcePimDoorbell::write(PacketPtr pkt)
+                      wOff != prev.v || width != prev.width ||
+                      stride != prev.stride, "Stale PIM publication");
+         }
+-        published[owner] = {xOff, wOff, rows, stride, width};
++        // Host stores already pass through uncached DRAM and rank
++        // arbitration. This additional acknowledgement models only the
++        // publication fence, without a second copy or a cache flush.
++        if (detailed) {
++            const uint64_t previous =
++                it == published.end() ? 0 : it->second.rows;
++            ++detailStats.pimKvPublications;
++            detailStats.pimKvVisibleBytes += (rows - previous) * width * 4;
++            detailStats.pimKvVisibilityTicks += kvFence;
++            delay += kvFence;
++        }
++        published[owner] = {curTick() + delay, xOff, wOff, rows, stride, width};
+         ++kvPublishCount;
+         lastKvPublishTick = curTick();
+         break;
+@@ -303,7 +434,7 @@ AcePimDoorbell::write(PacketPtr pkt)
+     }
+ 
+     pkt->makeResponse();
+-    return pioDelay;
++    return delay;
+ }
+ 
+ } // namespace memory
+diff --git a/src/mem/ace_pim_doorbell.hh b/src/mem/ace_pim_doorbell.hh
+index 25a37e63e6..eece3c300f 100644
+--- a/src/mem/ace_pim_doorbell.hh
++++ b/src/mem/ace_pim_doorbell.hh
+@@ -45,7 +45,31 @@ class AcePimDoorbell : public BasicPioDevice
+     // Addressed operands use 64-bit byte offsets in an uncached SE
+     // window at physical address pioAddr/2, below the doorbell BAR.
+     const uint64_t windowBytes;
++    const bool detailed;
++    const uint64_t reductionLanes;
++    const Tick reductionStage, kvFence;
++    Tick reductionTicks = 0, lastResultTick = 0;
++    struct DetailStats : public statistics::Group
++    {
++        explicit DetailStats(AcePimDoorbell &parent);
++        statistics::Scalar pimDetailedCommands;
++        statistics::Scalar pimRankJobs;
++        statistics::Scalar pimBankTouches;
++        statistics::Scalar pimBgTouches;
++        statistics::Scalar pimRowActivations;
++        statistics::Scalar pimRowWaves;
++        statistics::Scalar pimBurstBytes;
++        statistics::Scalar pimBankServiceTicks;
++        statistics::Scalar pimPartialOutputs;
++        statistics::Scalar pimReductionAdds;
++        statistics::Scalar pimReductionTicks;
++        statistics::Scalar pimKvPublications;
++        statistics::Scalar pimKvVisibleBytes;
++        statistics::Scalar pimKvVisibilityTicks;
++    } detailStats;
++
+     struct Publication {
++        Tick visibleAt;
+         uint64_t k, v, rows, stride, width;
+     };
+     std::map<uint64_t, Publication> published;
+diff --git a/src/mem/dram_interface.cc b/src/mem/dram_interface.cc
+index ba7a671561..757bbb68c5 100644
+--- a/src/mem/dram_interface.cc
++++ b/src/mem/dram_interface.cc
+@@ -2285,6 +2285,18 @@ DRAMInterface::submitPimGemv(uint32_t rank_mask, uint64_t total_macs,
+                              uint64_t total_matrix_bytes, uint64_t input_bytes,
+                              uint64_t output_bytes, uint32_t num_chunks,
+                              Tick inter_chunk_gap_ticks, Tick start_delay_ticks)
++{
++    schedulePimGemv(rank_mask, total_macs, total_matrix_bytes, input_bytes,
++                    output_bytes, num_chunks, inter_chunk_gap_ticks,
++                    start_delay_ticks, nullptr);
++}
++
++void
++DRAMInterface::schedulePimGemv(uint32_t rank_mask, uint64_t total_macs,
++                               uint64_t total_matrix_bytes,
++                               uint64_t input_bytes, uint64_t output_bytes,
++                               uint32_t num_chunks, Tick inter_chunk_gap_ticks,
++                               Tick start_delay_ticks, PimBankWork *detail)
+ {
+     if (!enableDdrDimmPim) {
+         return;
+@@ -2334,15 +2346,27 @@ DRAMInterface::submitPimGemv(uint32_t rank_mask, uint64_t total_macs,
+         const uint64_t out = partition(output_bytes);
+         ++index;
+ 
+-        const uint64_t rows = divCeil(bytes, uint64_t(rowBufferSize) *
+-                                            row_units);
+-        const Tick memory = Tick(double(bytes) / eff_internal_bw) +
+-                            rows * (tRP + tRCD_RD);
++        fatal_if(detail && (active_ranks != 1 || !detail->waves ||
++                            detail->waves > detail->rows ||
++                            detail->burstBytes < bytes),
++                 "Invalid physical PIM rank census");
++        const uint64_t rows = detail ? detail->rows :
++            divCeil(bytes, uint64_t(rowBufferSize) * row_units);
++        // Count the internal transfer once per burst and the row setup
++        // cost once per wave on the busiest bank group (or bank).
++        const uint64_t transfer = detail ? detail->burstBytes : bytes;
++        const uint64_t waves = detail ? detail->waves : rows;
++        const Tick memory = Tick(double(transfer) / eff_internal_bw) +
++                            waves * (tRP + tRCD_RD);
++        if (detail)
++            detail->serviceTicks = memory;
+         const Tick compute = Tick(2.0 * double(macs) * ticks_per_flop);
+         const Tick dq = divCeil(input_bytes + out, uint64_t(burstSize)) *
+                         tBURST;
+         const Tick work = std::max<Tick>(
+-            pimCmdLaunchLat + std::max(memory, compute) + pimSyncReduceLat,
++            // Detailed commands reduce after the final rank completes.
++            pimCmdLaunchLat + std::max(memory, compute) +
++                (detail ? 0 : pimSyncReduceLat),
+             Tick(num_chunks) * (tRP + tRCD_RD));
+         const Tick chunk = divCeil(work + dq, Tick(num_chunks));
+         const uint64_t parts = divCeil(chunk, budget);
+diff --git a/src/mem/dram_interface.hh b/src/mem/dram_interface.hh
+index 353bbe46b9..9e87686110 100644
+--- a/src/mem/dram_interface.hh
++++ b/src/mem/dram_interface.hh
+@@ -845,6 +845,41 @@ class DRAMInterface : public MemInterface
+                        uint64_t output_bytes, uint32_t num_chunks,
+                        Tick inter_chunk_gap_ticks, Tick start_delay_ticks);
+ 
++    // Per-command address census for the optional DDR5 detailed path.
++    // A physical row is counted once even if the functional traversal
++    // revisits it. The internal engine streams its bursts in row order.
++    struct PimBankWork
++    {
++        uint64_t burstBytes = 0;
++        uint64_t rows = 0;
++        uint64_t waves = 0;
++        Tick serviceTicks = 0;
++    };
++    struct PimLocation
++    {
++        Addr page;
++        uint32_t burst, bank, group;
++    };
++    PimLocation
++    pimLocation(Addr pa)
++    {
++        fatal_if(banksPerRank != 32 || bankGroupsPerRank != 8 ||
++                 rowBufferSize != 4096 || burstSize != 64,
++                 "Detailed PIM expects DDR5 32 banks, 8 groups, 4KiB rows");
++        const Addr local = getCtrlAddr(pa);
++        const Addr page = local / rowBufferSize;
++        const uint32_t bank = page % banksPerRank;
++        return {page, uint32_t((local % rowBufferSize) / burstSize),
++                bank, bank % bankGroupsPerRank};
++    }
++    bool pimAllBanks() const { return pimGranularity == "all_bank"; }
++
++    void schedulePimGemv(uint32_t rank_mask, uint64_t total_macs,
++                         uint64_t total_matrix_bytes, uint64_t input_bytes,
++                         uint64_t output_bytes, uint32_t num_chunks,
++                         Tick inter_chunk_gap_ticks, Tick start_delay_ticks,
++                         PimBankWork *detail);
++
+     /** Return latest PIM completion tick across all ranks on this channel. */
+     Tick getPimCompleteTick() const;
+ 

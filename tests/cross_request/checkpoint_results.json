@@ -1,0 +1,548 @@
+{
+  "manifest": {
+    "ace_opt_sha256": "0d42a60520b88999c56292eb4fff047e552ab7edfc65fa5c43d74af59056b091",
+    "weight_source": "checkpoint",
+    "simulator_sha256": "468d5e407ccc5aec0a4e84937489c7a89ca1d922e797bae3788eafdbd7430cda",
+    "runner_sha256": "9bfcc0cf8bdc7ddbed22c97356444583fd5d3d9c019fbe7075626e22bc64dd73"
+  },
+  "plan": {
+    "batch": 1,
+    "channels": 4,
+    "chunk_m": 64,
+    "decode_flops_per_layer": 429056,
+    "decode_kv_bytes_per_layer": 17920,
+    "dram_kind": 0,
+    "epoch_staged_kv": 1,
+    "est_ace_ns": 156022,
+    "est_makespan_ns": 187272,
+    "est_pim_ns": 37507,
+    "est_serial_ns": 188145,
+    "force_cross": 0,
+    "host_extra_ns": 0,
+    "layers": 2,
+    "pim_channel_mask": 12,
+    "pipeline_mode": 1,
+    "prefill_channel_mask": 3,
+    "prefill_flops_per_layer": 25165824,
+    "seq_len": 70
+  },
+  "weights_sha256": "621eba76f5b247530ac8ba4d9fd7ddaf5f2bb6ec9335403e471d00557c29eaca",
+  "numerical": {
+    "passed": true,
+    "atol": 0.01,
+    "requests": [
+      {
+        "request_id": 1,
+        "prompt_length": 69,
+        "generated": 3,
+        "valid_kv": 71,
+        "token_ids": [
+          1653,
+          193,
+          496
+        ],
+        "logits_checked": 6144,
+        "kv_checked": 18176,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "max_abs_k": 0.0,
+        "max_abs_v": 0.0,
+        "greedy_match": true,
+        "mismatched_steps": [],
+        "passed": true
+      },
+      {
+        "request_id": 2,
+        "prompt_length": 69,
+        "generated": 3,
+        "valid_kv": 71,
+        "token_ids": [
+          133,
+          72,
+          163
+        ],
+        "logits_checked": 6144,
+        "kv_checked": 18176,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "max_abs_k": 0.0,
+        "max_abs_v": 0.0,
+        "greedy_match": true,
+        "mismatched_steps": [],
+        "passed": true
+      },
+      {
+        "request_id": 3,
+        "prompt_length": 83,
+        "generated": 3,
+        "valid_kv": 85,
+        "token_ids": [
+          1178,
+          1590,
+          637
+        ],
+        "logits_checked": 6144,
+        "kv_checked": 21760,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "max_abs_k": 0.0,
+        "max_abs_v": 0.0,
+        "greedy_match": true,
+        "mismatched_steps": [],
+        "passed": true
+      }
+    ],
+    "greedy_match": true,
+    "max_abs_logits": 0.0,
+    "max_abs_kv": 0.0
+  },
+  "full_sha256": "cd600a36142d01b51103629c2ea8a59ae7a79cee488f2d8e2c6da0e54922d884",
+  "timing_output_sha256": "1b37df4c12a2422cb906ddf9cc3dff03ef644b07a0bd4b610125ec9ca8fd447d",
+  "sde_serial_plan_identical": true,
+  "gem5": {
+    "guest_sha256": "22c441aac25fe58c4bc236e8b40abae7f8d82d4d440aa7c0219bbd48be04f245",
+    "tick_unit": "ps",
+    "placement": "isolated_ch",
+    "workload": "Three simultaneous requests, two layers, two Decode steps each",
+    "geometry": {
+      "device_size": "536870912",
+      "devices_per_rank": "4",
+      "ranks_per_channel": "2",
+      "banks_per_rank": "32",
+      "bank_groups_per_rank": "8",
+      "device_rowbuffer_size": "1024",
+      "tREFI": "3900000",
+      "tRFC": "295000",
+      "tRP": "14545",
+      "tBURST": "3632",
+      "pim_granularity": "rank",
+      "pim_internal_bw_mult": "4.0",
+      "pim_gflops_per_rank": "128.0",
+      "pim_cmd_launch_lat": "150000",
+      "pim_sync_reduce_lat": "120000",
+      "pim_dual_row_buffer": "false",
+      "addr_mapping": "RoRaBaCoCh"
+    }
+  },
+  "cases": {
+    "gem_plan": {
+      "roi_ticks": 28895152000,
+      "matrix_ops": 294912,
+      "pim_by_channel": [
+        {
+          "OpsSubmitted": 0,
+          "ChunksCompleted": 0,
+          "MacOps": 0,
+          "MatrixBytes": 0,
+          "DqTransferBytes": 0,
+          "RefreshCount": 14818,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 0,
+          "MaxRefreshDelayTicks": 109850,
+          "DqBusTicks": 0,
+          "CaBusCmds": 0,
+          "WaitRefreshTicks": 0
+        },
+        {
+          "OpsSubmitted": 0,
+          "ChunksCompleted": 0,
+          "MacOps": 0,
+          "MatrixBytes": 0,
+          "DqTransferBytes": 0,
+          "RefreshCount": 14818,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 0,
+          "MaxRefreshDelayTicks": 148350,
+          "DqBusTicks": 0,
+          "CaBusCmds": 0,
+          "WaitRefreshTicks": 0
+        },
+        {
+          "OpsSubmitted": 198,
+          "ChunksCompleted": 198,
+          "MacOps": 1295104,
+          "MatrixBytes": 2590208,
+          "DqTransferBytes": 103056,
+          "RefreshCount": 14818,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 1135575,
+          "MaxRefreshDelayTicks": 75623,
+          "DqBusTicks": 6902672,
+          "CaBusCmds": 468,
+          "WaitRefreshTicks": 19399411
+        },
+        {
+          "OpsSubmitted": 198,
+          "ChunksCompleted": 198,
+          "MacOps": 1295104,
+          "MatrixBytes": 2590208,
+          "DqTransferBytes": 103056,
+          "RefreshCount": 14818,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 1135575,
+          "MaxRefreshDelayTicks": 31545,
+          "DqBusTicks": 6902672,
+          "CaBusCmds": 468,
+          "WaitRefreshTicks": 16686684
+        }
+      ],
+      "guest": {
+        "policy": "plan",
+        "requests": 3,
+        "chunks": 6,
+        "paired_steps": 4,
+        "prefill_publications": 6,
+        "plan_callbacks": 84,
+        "pim_ch_mask": 12,
+        "gemv_completed": 276,
+        "in_flight_ticks": 49341682,
+        "publish_ticks": 336130500,
+        "validation_readback_ticks": 3768893500,
+        "arena_bytes": 919808,
+        "timing_only": 0,
+        "token_ticks": [
+          [
+            6223295500,
+            11136462500,
+            13486818500
+          ],
+          [
+            14127532500,
+            20220330500,
+            24092460000
+          ],
+          [
+            24784472500,
+            26785882000,
+            27484921500
+          ]
+        ]
+      },
+      "matches_sde": true
+    },
+    "gem_serial": {
+      "roi_ticks": 28852802500,
+      "matrix_ops": 294912,
+      "pim_by_channel": [
+        {
+          "OpsSubmitted": 0,
+          "ChunksCompleted": 0,
+          "MacOps": 0,
+          "MatrixBytes": 0,
+          "DqTransferBytes": 0,
+          "RefreshCount": 14796,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 0,
+          "MaxRefreshDelayTicks": 126889,
+          "DqBusTicks": 0,
+          "CaBusCmds": 0,
+          "WaitRefreshTicks": 0
+        },
+        {
+          "OpsSubmitted": 0,
+          "ChunksCompleted": 0,
+          "MacOps": 0,
+          "MatrixBytes": 0,
+          "DqTransferBytes": 0,
+          "RefreshCount": 14796,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 0,
+          "MaxRefreshDelayTicks": 114752,
+          "DqBusTicks": 0,
+          "CaBusCmds": 0,
+          "WaitRefreshTicks": 0
+        },
+        {
+          "OpsSubmitted": 198,
+          "ChunksCompleted": 198,
+          "MacOps": 1295104,
+          "MatrixBytes": 2590208,
+          "DqTransferBytes": 103056,
+          "RefreshCount": 14796,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 1135575,
+          "MaxRefreshDelayTicks": 45811,
+          "DqBusTicks": 6902672,
+          "CaBusCmds": 460,
+          "WaitRefreshTicks": 15809594
+        },
+        {
+          "OpsSubmitted": 198,
+          "ChunksCompleted": 198,
+          "MacOps": 1295104,
+          "MatrixBytes": 2590208,
+          "DqTransferBytes": 103056,
+          "RefreshCount": 14796,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 1135575,
+          "MaxRefreshDelayTicks": 73387,
+          "DqBusTicks": 6902672,
+          "CaBusCmds": 460,
+          "WaitRefreshTicks": 11830180
+        }
+      ],
+      "guest": {
+        "policy": "serial",
+        "requests": 3,
+        "chunks": 6,
+        "paired_steps": 0,
+        "prefill_publications": 6,
+        "plan_callbacks": 84,
+        "pim_ch_mask": 12,
+        "gemv_completed": 276,
+        "in_flight_ticks": 0,
+        "publish_ticks": 336201500,
+        "validation_readback_ticks": 3769471500,
+        "arena_bytes": 919808,
+        "timing_only": 0,
+        "token_ticks": [
+          [
+            6225618000,
+            6967731000,
+            11882106000
+          ],
+          [
+            14092621000,
+            16073704500,
+            20987826000
+          ],
+          [
+            24743463000,
+            26739690500,
+            27442341500
+          ]
+        ]
+      },
+      "matches_sde": true
+    },
+    "timed_plan": {
+      "roi_ticks": 24988997000,
+      "matrix_ops": 294912,
+      "pim_by_channel": [
+        {
+          "OpsSubmitted": 0,
+          "ChunksCompleted": 0,
+          "MacOps": 0,
+          "MatrixBytes": 0,
+          "DqTransferBytes": 0,
+          "RefreshCount": 12814,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 0,
+          "MaxRefreshDelayTicks": 122538,
+          "DqBusTicks": 0,
+          "CaBusCmds": 0,
+          "WaitRefreshTicks": 0
+        },
+        {
+          "OpsSubmitted": 0,
+          "ChunksCompleted": 0,
+          "MacOps": 0,
+          "MatrixBytes": 0,
+          "DqTransferBytes": 0,
+          "RefreshCount": 12814,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 0,
+          "MaxRefreshDelayTicks": 109547,
+          "DqBusTicks": 0,
+          "CaBusCmds": 0,
+          "WaitRefreshTicks": 0
+        },
+        {
+          "OpsSubmitted": 198,
+          "ChunksCompleted": 198,
+          "MacOps": 1295104,
+          "MatrixBytes": 2590208,
+          "DqTransferBytes": 103056,
+          "RefreshCount": 12814,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 1135575,
+          "MaxRefreshDelayTicks": 75811,
+          "DqBusTicks": 6902672,
+          "CaBusCmds": 466,
+          "WaitRefreshTicks": 22568593
+        },
+        {
+          "OpsSubmitted": 198,
+          "ChunksCompleted": 198,
+          "MacOps": 1295104,
+          "MatrixBytes": 2590208,
+          "DqTransferBytes": 103056,
+          "RefreshCount": 12814,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 1135575,
+          "MaxRefreshDelayTicks": 74575,
+          "DqBusTicks": 6902672,
+          "CaBusCmds": 469,
+          "WaitRefreshTicks": 18824862
+        }
+      ],
+      "ttft_us": [
+        6223.177,
+        14130.479,
+        23603.2305
+      ],
+      "itl_us": [
+        [
+          4914.0875,
+          2351.526
+        ],
+        [
+          4908.1975,
+          3873.636
+        ],
+        [
+          687.7845,
+          697.6555
+        ]
+      ],
+      "guest": {
+        "policy": "plan",
+        "requests": 3,
+        "chunks": 6,
+        "paired_steps": 4,
+        "prefill_publications": 6,
+        "plan_callbacks": 84,
+        "pim_ch_mask": 12,
+        "gemv_completed": 276,
+        "in_flight_ticks": 50962807,
+        "publish_ticks": 336293500,
+        "validation_readback_ticks": 0,
+        "arena_bytes": 919808,
+        "timing_only": 1,
+        "token_ticks": [
+          [
+            6223177000,
+            11137264500,
+            13488790500
+          ],
+          [
+            14130479000,
+            19038676500,
+            22912312500
+          ],
+          [
+            23603230500,
+            24291015000,
+            24988670500
+          ]
+        ]
+      },
+      "matches_sde": true
+    },
+    "timed_serial": {
+      "roi_ticks": 24853488000,
+      "matrix_ops": 294912,
+      "pim_by_channel": [
+        {
+          "OpsSubmitted": 0,
+          "ChunksCompleted": 0,
+          "MacOps": 0,
+          "MatrixBytes": 0,
+          "DqTransferBytes": 0,
+          "RefreshCount": 12746,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 0,
+          "MaxRefreshDelayTicks": 118201,
+          "DqBusTicks": 0,
+          "CaBusCmds": 0,
+          "WaitRefreshTicks": 0
+        },
+        {
+          "OpsSubmitted": 0,
+          "ChunksCompleted": 0,
+          "MacOps": 0,
+          "MatrixBytes": 0,
+          "DqTransferBytes": 0,
+          "RefreshCount": 12746,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 0,
+          "MaxRefreshDelayTicks": 139510,
+          "DqBusTicks": 0,
+          "CaBusCmds": 0,
+          "WaitRefreshTicks": 0
+        },
+        {
+          "OpsSubmitted": 198,
+          "ChunksCompleted": 198,
+          "MacOps": 1295104,
+          "MatrixBytes": 2590208,
+          "DqTransferBytes": 103056,
+          "RefreshCount": 12746,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 1135575,
+          "MaxRefreshDelayTicks": 118218,
+          "DqBusTicks": 6902672,
+          "CaBusCmds": 467,
+          "WaitRefreshTicks": 15047776
+        },
+        {
+          "OpsSubmitted": 198,
+          "ChunksCompleted": 198,
+          "MacOps": 1295104,
+          "MatrixBytes": 2590208,
+          "DqTransferBytes": 103056,
+          "RefreshCount": 12746,
+          "RefreshDeadlineMisses": 0,
+          "MaxQuantumTicks": 1135575,
+          "MaxRefreshDelayTicks": 74755,
+          "DqBusTicks": 6902672,
+          "CaBusCmds": 469,
+          "WaitRefreshTicks": 14669093
+        }
+      ],
+      "ttft_us": [
+        6225.47,
+        14095.9285,
+        23465.195
+      ],
+      "itl_us": [
+        [
+          744.715,
+          4914.11
+        ],
+        [
+          695.5935,
+          4916.3995
+        ],
+        [
+          686.327,
+          701.64
+        ]
+      ],
+      "guest": {
+        "policy": "serial",
+        "requests": 3,
+        "chunks": 6,
+        "paired_steps": 0,
+        "prefill_publications": 6,
+        "plan_callbacks": 84,
+        "pim_ch_mask": 12,
+        "gemv_completed": 276,
+        "in_flight_ticks": 0,
+        "publish_ticks": 336780000,
+        "validation_readback_ticks": 0,
+        "arena_bytes": 919808,
+        "timing_only": 1,
+        "token_ticks": [
+          [
+            6225470000,
+            6970185000,
+            11884295000
+          ],
+          [
+            14095928500,
+            14791522000,
+            19707921500
+          ],
+          [
+            23465195000,
+            24151522000,
+            24853162000
+          ]
+        ]
+      },
+      "matches_sde": true
+    }
+  },
+  "serial_over_plan": 0.9945772533407403
+}

@@ -1,0 +1,272 @@
+"""Physical-time arrival replay on the persistent inference engine."""
+from pathlib import Path
+import struct
+
+from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, check_device, digest, graph_events,
+                        launch, open_bundle, prepare_batch, read, require, write)
+from .requests import decode_tokens, normalize_requests
+
+
+_NO_SLOT = (1 << 32) - 1
+_NO_TIME = (1 << 64) - 1
+
+
+def _distribution(values):
+    """Nearest-rank percentiles. Keep empty distributions distinguishable from zero."""
+    data = sorted(values)
+    n = len(data)
+
+    def percentile(p):
+        return data[(p*n+99)//100-1] if n else None
+
+    return dict(count=n, mean=sum(data)/n if n else None, p50=percentile(50),
+                p95=percentile(95), p99=percentile(99), max=data[-1] if n else None)
+
+
+def metrics(rows, elapsed_ns=None):
+    """Measure completed-request latency and all emitted tokens over the observation window.
+
+    All timestamps are nanoseconds from one monotonic origin. ITL pools successive
+    gaps, whereas TPOT contributes one mean gap per multi-token completion.
+    """
+    elapsed = max((r["finish_ns"] for r in rows), default=0)
+    if elapsed_ns is not None:
+        require(elapsed_ns >= elapsed, "observation window ends before the last request")
+        elapsed = elapsed_ns
+    completed = [r for r in rows if r["finish_reason"] != "cancelled"]
+    output = sum(len(r["token_ns"]) for r in rows)
+    sequences = [r["token_ns"] for r in completed if len(r["token_ns"]) > 1]
+    return dict(total=len(rows), admitted=sum(r["admitted_ns"] is not None for r in rows),
+                completed=len(completed), cancelled=len(rows)-len(completed),
+                output_tokens=output, elapsed_ns=elapsed,
+                output_tokens_per_s=output*1e9/elapsed if elapsed else None,
+                completed_per_s=len(completed)*1e9/elapsed if elapsed else None,
+                queue_ns=_distribution(r["admitted_ns"]-r["arrival_ns"] for r in completed),
+                ttft_ns=_distribution(r["token_ns"][0]-r["arrival_ns"] for r in completed),
+                itl_ns=_distribution(b-a for s in sequences for a, b in zip(s, s[1:])),
+                tpot_ns=_distribution((s[-1]-s[0])/(len(s)-1) for s in sequences),
+                e2e_ns=_distribution(r["finish_ns"]-r["arrival_ns"] for r in completed))
+
+
+def read_arrivals(path, cfg, tokenizer=None):
+    rows = read(Path(path))
+    require(isinstance(rows, list) and 1 <= len(rows) <= 65536,
+            "expected a nonempty array of up to 65536 timed requests")
+    deadlines = []
+    for i, row in enumerate(rows):
+        require(isinstance(row, dict) and "arrival_epoch" not in row,
+                f"requests[{i}] needs arrival_ns, logical epochs are unsupported")
+        arrival, cancel = row.pop("arrival_ns", None), row.pop("cancel_ns", None)
+        require(type(arrival) is int and 0 <= arrival < _NO_TIME,
+                f"requests[{i}].arrival_ns must be a nonnegative integer below {_NO_TIME}")
+        require(cancel is None or type(cancel) is int and arrival <= cancel < _NO_TIME,
+                f"requests[{i}].cancel_ns must be an integer at or after arrival_ns")
+        deadlines.append((arrival, cancel))
+    requests = normalize_requests(rows, cfg, tokenizer)
+    for r, (arrival, cancel) in zip(requests, deadlines, strict=True):
+        del r["arrival_epoch"]
+        r.update(arrival_ns=arrival, cancel_ns=cancel)
+    return sorted(requests, key=lambda r: r["arrival_ns"])
+
+
+def _encode(path, requests, layout, serial):
+    with path.open("xb") as f:
+        f.write(struct.pack("<7IQ", 0x41434554, 1, layout["slots"], len(requests),
+                            layout["capacity"], serial, layout["decode_batch"],
+                            layout["window_bytes"]))
+        for r in requests:
+            prompt, eos, cancel = r["prompt"], r["eos_token"], r["cancel_ns"]
+            f.write(struct.pack("<4I2Q", r["id"], len(prompt), r["max_new_tokens"],
+                                _NO_SLOT if eos is None else eos, r["arrival_ns"],
+                                _NO_TIME if cancel is None else cancel))
+            f.write(struct.pack(f"<{len(prompt)}I", *prompt))
+
+
+def _decode(path, requests, execution, layout, cfg, tokenizer):
+    results, events = [], []
+    with path.open("rb") as f:
+        def unpack(fmt):
+            record = struct.Struct("<" + fmt)
+            data = f.read(record.size)
+            require(len(data) == record.size, "incomplete replay record")
+            return record.unpack(data)
+
+        for r in requests:
+            rid, slot, cancelled, n, admitted, finish = unpack("4I2Q")
+            require(rid == r["id"] and cancelled <= 1 and n <= r["max_new_tokens"]
+                    and (slot < layout["slots"] or slot == _NO_SLOT)
+                    and (slot == _NO_SLOT) == (admitted == _NO_TIME), "invalid replay record")
+            tokens, times = list(unpack(f"{n}I")), list(unpack(f"{n}Q"))
+            eos = r["eos_token"]
+            require(all(t < cfg["vocab_size"] for t in tokens) and eos not in tokens[:-1],
+                    "invalid replay token sequence")
+            reason = "cancelled" if cancelled else "eos" if n and tokens[-1] == eos else "length"
+            result = dict(id=rid, arrival_ns=r["arrival_ns"], cancel_ns=r["cancel_ns"],
+                          admitted_ns=None if admitted == _NO_TIME else admitted,
+                          slot=None if slot == _NO_SLOT else slot,
+                          token_ids=tokens, token_ns=times, first_token_ns=times[0] if n else None,
+                          finish_ns=finish, finish_reason=reason,
+                          valid_kv=len(r["prompt"])+n-1 if n else 0)
+            if tokenizer:
+                result["text"] = decode_tokens(tokenizer, tokens) if tokens else ""
+            results.append(result)
+        for _ in range(execution["epochs"]):
+            epoch, start, end, prefill, chunk, n = unpack("3Q3I")
+            require(n <= layout["decode_batch"], "oversized replay Decode batch")
+            events.append(dict(epoch=epoch, start_ns=start, end_ns=end, prefill=prefill,
+                               chunk=chunk, decodes=list(unpack(f"{n}I"))))
+        require(not f.read(1), "trailing replay data")
+    return results, events
+
+
+def _audit(requests, results, events, execution, plan, layout, serial, host):
+    """Reconstruct eligible work from the physical clock at each admission boundary."""
+    inputs = {r["id"]: r for r in requests}
+    outputs = {r["id"]: r for r in results}
+    deadlines = sorted((r["cancel_ns"], r["id"]) for r in requests if r["cancel_ns"] is not None)
+    next_request = next_cancel = current = cursor = previous = 0
+    prefilled, generated = dict.fromkeys(inputs, 0), dict.fromkeys(inputs, 0)
+    active, done = {}, set()
+    chunks = steps = paired = paired_decodes = peak = admitted = cancelled = 0
+    slots = layout["slots"]
+    elapsed = execution["elapsed_ns"]
+
+    # A final cancellation may drain every slot without dispatching another step.
+    for index in range(len(events)+1):
+        event = events[index] if index < len(events) else None
+        start = event["start_ns"] if event else elapsed
+        require(previous <= start <= elapsed, "non-monotonic replay clock")
+        while next_cancel < len(deadlines) and deadlines[next_cancel][0] <= start:
+            deadline, rid = deadlines[next_cancel]
+            next_cancel += 1
+            if rid in done:
+                continue
+            o = outputs[rid]
+            require(o["finish_reason"] == "cancelled" and
+                    max(previous, deadline) <= o["finish_ns"] <= start, "missed cancellation")
+            if prefilled[rid]:
+                require(active.pop(o["slot"], None) == rid, "released an inactive slot")
+                if current == rid:
+                    current = 0
+                cancelled += 1
+            else:
+                require(o["slot"] is None, "waiting request occupied a slot")
+            done.add(rid)
+        if event is None:
+            break
+        end, p, batch = event["end_ns"], event["prefill"], event["decodes"]
+        require(event["epoch"] == index and start <= end <= elapsed and (p or batch),
+                "invalid replay epoch")
+        while next_request < len(requests) and requests[next_request]["id"] in done:
+            next_request += 1
+        if not current and len(active) < slots and next_request < len(requests):
+            r = requests[next_request]
+            if r["arrival_ns"] <= start:
+                current = r["id"]
+                o = outputs[current]
+                free = next(i for i in range(slots) if i not in active)
+                require(o["admitted_ns"] == start and o["slot"] == free, "invalid admission or slot")
+                active[free] = current
+                next_request += 1
+                admitted += 1
+        require(p == current, "out-of-order Prefill")
+        eligible = sorted((s for s, i in active.items() if generated[i]),
+                          key=lambda s: (s-cursor) % slots)
+        require(batch == [active[s] for s in eligible[:layout["decode_batch"]]],
+                "invalid Decode rotation or dependency")
+        if batch:
+            cursor = (outputs[batch[-1]]["slot"]+1) % slots
+        samples = list(batch)
+        if p:
+            length = len(inputs[p]["prompt"])
+            require(event["chunk"] == min(plan["chunk_m"], length-prefilled[p]),
+                    "invalid Prefill chunk")
+            chunks += 1
+            prefilled[p] += event["chunk"]
+            if prefilled[p] == length:
+                samples.append(p)
+                current = 0
+        else:
+            require(event["chunk"] == 0, "spurious prompt rows")
+        steps += len(batch)
+        peak = max(peak, len(batch))
+        if p and batch and not serial:
+            paired += 1
+            paired_decodes += len(batch)
+        for rid in samples:
+            r, o, j = inputs[rid], outputs[rid], generated[rid]
+            require(j < len(o["token_ids"]) and o["token_ns"][j] == end,
+                    "missing or mistimed token")
+            generated[rid] += 1
+            if o["token_ids"][j] == r["eos_token"] or generated[rid] == r["max_new_tokens"]:
+                require(o["finish_reason"] != "cancelled" and o["finish_ns"] == end,
+                        "natural completion must commit before cancellation")
+                del active[o["slot"]]
+                done.add(rid)
+        previous = end
+    require(not active and done == inputs.keys() and
+            all(generated[i] == len(o["token_ids"]) for i, o in outputs.items()),
+            "incomplete replay or unaccounted tokens")
+    layers, published = plan["layers"], sum(bool(n) for n in generated.values())
+    counters = dict(epochs=len(events), chunks=chunks, decode_steps=steps, paired_steps=paired,
+                    commands=steps*layers*plan["decode_commands_per_layer"],
+                    plan_callbacks=0 if host else 7*chunks*layers,
+                    graph_events=graph_events(plan, chunks, steps, published, admitted, cancelled),
+                    arena_bytes=layout["arena_bytes"], publications=published*layers)
+    for field, value in counters.items():
+        require(execution.get(field) == value, f"replay counter mismatch: {field}")
+    require(paired or not execution["paired_in_flight_ticks"], "spurious paired ticks")
+    for o in results:
+        o["prefilled"] = prefilled[o["id"]]
+    execution.update(peak_decode_batch=peak, paired_decode_steps=paired_decodes,
+                     slots=[o["slot"] for o in results], timed_events=events,
+                     events=[[e["epoch"], e["prefill"], (e["decodes"] or [0])[0], e["chunk"]]
+                             for e in events], decode_batches=[e["decodes"] for e in events])
+
+
+def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1,
+           policy="cross", tokenizer=None, simulator=GEM5, max_ticks=MAX_TICKS,
+           memory_gib=None, pim_detail=False, stable_argv=False):
+    """Replay timed requests against a compiled bundle, with one clock origin per run."""
+    require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial"),
+            "invalid execution mode")
+    require(not pim_detail or engine == "gem5", "detailed PIM timing requires gem5")
+    require(type(max_ticks) is int and 0 < max_ticks < 2**64, "invalid simulation tick limit")
+    bundle, out = Path(bundle).resolve(), Path(out).resolve()
+    cfg, plan, manifest = open_bundle(bundle)
+    require(manifest.get("stream_version") == 1, "rebuild the bundle for timed replay")
+    requests = read_arrivals(requests_path, cfg, tokenizer)
+    layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"])
+    if engine == "gem5":
+        require(manifest["doorbell_va"] == WIDE_DOORBELL, "rebuild with wide MMIO for replay")
+        require(requests[-1]["arrival_ns"]*1000 < max_ticks, "arrival exceeds gem5 ROI tick limit")
+        layout.update(doorbell_va=manifest["doorbell_va"], pim_detail=pim_detail)
+        if stable_argv:
+            layout["stable_argv"] = True
+    out.mkdir(parents=True)
+    write(out / "requests.json", requests)
+    case = out / f"{engine}-{policy}"
+    case.mkdir()
+    _encode(case / "batch.bin", requests, layout, policy == "serial")
+    execution = launch(bundle, case, engine, policy, simulator, layout, max_ticks, replay=True)
+    results, events = _decode(case / "actual.bin", requests, execution, layout, cfg, tokenizer)
+    _audit(requests, results, events, execution, plan, layout, policy == "serial", engine == "host")
+    report = dict(model=cfg["model_name"], source=manifest["source"], abi=manifest["abi"],
+                  stream_version=manifest["stream_version"], policy=policy, engine=engine,
+                  clock="gem5" if engine == "gem5" else "CLOCK_MONOTONIC",
+                  memory=layout, requests=results, execution=execution,
+                  metrics=metrics(results, execution["elapsed_ns"]),
+                  bundle_sha256=digest(bundle / "manifest.json"),
+                  requests_sha256=digest(out / "requests.json"),
+                  output_sha256=digest(case / "actual.bin"))
+    if engine == "gem5":
+        # A cancelled partial prompt consumed ACE work but never published KV.
+        emitted = [(r, o) for r, o in zip(requests, results) if o["token_ids"]]
+        device = check_device(case, cfg, [o for r, o in emitted], [r for r, o in emitted],
+                              execution, layout)
+        require(execution["elapsed_ns"]*1000 <= device["roi_end_tick"]-device["roi_begin_tick"],
+                "replay clock outside the gem5 ROI")
+        report.update(device=device, simulator_sha256=digest(Path(simulator)), max_ticks=max_ticks)
+    write(case / "execution.json", execution)
+    write(out / "result.json", report)
+    return report

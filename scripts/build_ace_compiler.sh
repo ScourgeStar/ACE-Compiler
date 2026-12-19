@@ -5,7 +5,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "${REPO_ROOT}/scripts/env_13950hx.sh"
 
-BUILD_DIR="${REPO_ROOT}/build/ace-compiler"
+BUILD_DIR="${ACE_COMPILER_BUILD_DIR:-${REPO_ROOT}/build/ace-compiler}"
 mkdir -p "$BUILD_DIR"
 
 TASKSET_PREFIX="${ACE_TASKSET:-taskset -c 16-31}"

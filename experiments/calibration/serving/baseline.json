@@ -1,0 +1,3061 @@
+{
+  "model": {
+    "model_type": "qwen2",
+    "model_name": "Qwen2.5-Tiny-Cross",
+    "hidden_size": 128,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "head_dim": 32,
+    "intermediate_size": 256,
+    "num_hidden_layers": 2,
+    "vocab_size": 256,
+    "max_position_embeddings": 512,
+    "rms_norm_eps": 1e-06,
+    "rope_theta": 1000000.0,
+    "hidden_act": "silu",
+    "qkv_bias": true,
+    "tie_word_embeddings": false,
+    "torch_dtype": "bfloat16",
+    "num_local_experts": 1,
+    "num_experts_per_tok": 1
+  },
+  "source": "synthetic",
+  "bundle_sha256": "963cc0f5f67380c4fd3be8e6d3fc46a139c3e255219040422fe873d5a7aa4f64",
+  "gem5_sha256": "b58de9681e580b298fdfd5bb6e7219534b0a25681c08ed9a918c599655ac81be",
+  "se_sha256": "6bbb7fadb39f8a4ebf11f9d220c5ec448c551e304a41cb17af49bef671364f2e",
+  "config": {
+    "ticks_per_s": 1000000000000,
+    "cycle_ticks": 500,
+    "cpu": "BaseO3CPU",
+    "ROB": 192,
+    "issue": 8,
+    "commit": 8,
+    "matrix": {
+      "units": 1,
+      "op_latency": 8,
+      "issue_interval": 2,
+      "pipelined": true
+    },
+    "channels": 4,
+    "cache_bytes": {
+      "l1dcaches": 32768,
+      "l1icaches": 32768,
+      "l2cache": 524288
+    },
+    "dram": {
+      "tCK": "454",
+      "tBURST": "3632",
+      "tREFI": "3900000",
+      "tRFC": "295000",
+      "tRCD": "14545",
+      "tRP": "14545",
+      "addr_mapping": "RoRaBaCoCh",
+      "device_bus_width": "8",
+      "device_rowbuffer_size": "1024",
+      "burst_length": "16",
+      "devices_per_rank": "4",
+      "ranks_per_channel": "2",
+      "banks_per_rank": "32",
+      "bank_groups_per_rank": "8",
+      "pim_cmd_launch_lat": "150000",
+      "pim_granularity": "rank",
+      "pim_internal_bw_mult": "4.0",
+      "pim_gflops_per_rank": "128.0"
+    }
+  },
+  "cases": {
+    "one_slot": {
+      "slots": 1,
+      "decode_batch": 1,
+      "prompts": [
+        2,
+        3,
+        1,
+        2
+      ],
+      "capacity": 6,
+      "arena_bytes": 594432,
+      "tokens": [
+        [
+          101,
+          [
+            137,
+            53,
+            191,
+            248
+          ],
+          5,
+          "length"
+        ],
+        [
+          7,
+          [
+            228,
+            236,
+            5
+          ],
+          5,
+          "length"
+        ],
+        [
+          42,
+          [
+            14,
+            191
+          ],
+          2,
+          "length"
+        ],
+        [
+          203,
+          [
+            106
+          ],
+          2,
+          "length"
+        ]
+      ],
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "greedy_match": true
+      },
+      "gate_sha256": "07c5f021a179fc8227a82d39168a53f65a0ce681f1ae72ce4e1738082ca38403",
+      "workload_sha256": "abfc0ef4e0bd1efb9fb8f52cc5fdad4b7f8928f70a03e12b8f4c0debe0a17b66",
+      "commands": 180,
+      "events": [
+        [
+          0,
+          101,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          101,
+          0
+        ],
+        [
+          2,
+          0,
+          101,
+          0
+        ],
+        [
+          3,
+          0,
+          101,
+          0
+        ],
+        [
+          4,
+          7,
+          0,
+          3
+        ],
+        [
+          5,
+          0,
+          7,
+          0
+        ],
+        [
+          6,
+          0,
+          7,
+          0
+        ],
+        [
+          7,
+          42,
+          0,
+          1
+        ],
+        [
+          8,
+          0,
+          42,
+          0
+        ],
+        [
+          9,
+          203,
+          0,
+          2
+        ]
+      ],
+      "decode_batches": [
+        [],
+        [
+          101
+        ],
+        [
+          101
+        ],
+        [
+          101
+        ],
+        [],
+        [
+          7
+        ],
+        [
+          7
+        ],
+        [],
+        [
+          42
+        ],
+        []
+      ],
+      "ticks_saved": 51500,
+      "serial_over_cross": 1.0000113066999443,
+      "serial": {
+        "roi": {
+          "ticks": 4554873000,
+          "cycles": 9109746,
+          "instructions": 14981102,
+          "matrix_ops": 147456,
+          "traffic": [
+            {
+              "system_read_B": 1786176,
+              "system_write_B": 1222848,
+              "dram_read_B": 1780800,
+              "dram_write_B": 1223040
+            },
+            {
+              "system_read_B": 1785216,
+              "system_write_B": 1221696,
+              "dram_read_B": 1779456,
+              "dram_write_B": 1222336
+            },
+            {
+              "system_read_B": 31040,
+              "system_write_B": 20096,
+              "dram_read_B": 248320,
+              "dram_write_B": 2304
+            },
+            {
+              "system_read_B": 30336,
+              "system_write_B": 17536,
+              "dram_read_B": 242688,
+              "dram_write_B": 2368
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 4554797,
+          "output_tokens_per_s": 2195.4875266669405,
+          "completed_per_s": 878.1950106667762,
+          "queue_ns": {
+            "count": 4,
+            "mean": 1938025.5,
+            "p50": 1415209,
+            "p95": 3689348,
+            "p99": 3689348,
+            "max": 3689348
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 2807622.75,
+            "p50": 2287298,
+            "p95": 4554304,
+            "p99": 4554304,
+            "max": 4554304
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 179230.16666666666,
+            "p50": 174798,
+            "p95": 186114,
+            "p99": 186114,
+            "max": 186114
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 180645.55555555553,
+            "p50": 180045.0,
+            "p95": 185192.0,
+            "p99": 185192.0,
+            "max": 185192.0
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 3076468.0,
+            "p50": 2647388,
+            "p95": 4554304,
+            "p99": 4554304,
+            "max": 4554304
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 884948,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 885438,
+            "end_ns": 1071062,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 1071368,
+            "end_ns": 1242752,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 1242930,
+            "end_ns": 1415047,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 1415209,
+            "end_ns": 2287298,
+            "prefill": 7,
+            "chunk": 3,
+            "decodes": []
+          },
+          {
+            "epoch": 5,
+            "start_ns": 2288142,
+            "end_ns": 2472590,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7
+            ]
+          },
+          {
+            "epoch": 6,
+            "start_ns": 2472740,
+            "end_ns": 2647388,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7
+            ]
+          },
+          {
+            "epoch": 7,
+            "start_ns": 2647545,
+            "end_ns": 3503941,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": []
+          },
+          {
+            "epoch": 8,
+            "start_ns": 3504512,
+            "end_ns": 3689133,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              42
+            ]
+          },
+          {
+            "epoch": 9,
+            "start_ns": 3689348,
+            "end_ns": 4554304,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": []
+          }
+        ],
+        "paired_epochs": 0,
+        "paired_decodes": 0,
+        "in_flight_ticks": 0,
+        "pim": {
+          "matrix_ops": 147456,
+          "pim_macs": 1781248,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3527166500,
+          "roi_end_tick": 8082039500,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 11944084,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1256,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 11973628,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1215,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1224,
+            "pimBgTouches": 1176,
+            "pimRowActivations": 1224,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3565568,
+            "pimBankServiceTicks": 63152992,
+            "pimPartialOutputs": 16496,
+            "pimReductionAdds": 2488,
+            "pimReductionTicks": 192000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 7168,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      },
+      "cross": {
+        "roi": {
+          "ticks": 4554821500,
+          "cycles": 9109643,
+          "instructions": 14988330,
+          "matrix_ops": 147456,
+          "traffic": [
+            {
+              "system_read_B": 1785920,
+              "system_write_B": 1222656,
+              "dram_read_B": 1780096,
+              "dram_write_B": 1223232
+            },
+            {
+              "system_read_B": 1785536,
+              "system_write_B": 1221760,
+              "dram_read_B": 1780672,
+              "dram_write_B": 1222400
+            },
+            {
+              "system_read_B": 31040,
+              "system_write_B": 20096,
+              "dram_read_B": 248320,
+              "dram_write_B": 2304
+            },
+            {
+              "system_read_B": 30336,
+              "system_write_B": 17536,
+              "dram_read_B": 242688,
+              "dram_write_B": 2368
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 4554745,
+          "output_tokens_per_s": 2195.5125918135923,
+          "completed_per_s": 878.2050367254369,
+          "queue_ns": {
+            "count": 4,
+            "mean": 1937922.75,
+            "p50": 1415209,
+            "p95": 3688937,
+            "p99": 3688937,
+            "max": 3688937
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 2807235.5,
+            "p50": 2287730,
+            "p95": 4554253,
+            "p99": 4554253,
+            "max": 4554253
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 179411.33333333334,
+            "p50": 174798,
+            "p95": 186711,
+            "p99": 186711,
+            "max": 186711
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 181079.88888888888,
+            "p50": 179829.0,
+            "p95": 186711.0,
+            "p99": 186711.0,
+            "max": 186711.0
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 3076352.5,
+            "p50": 2647388,
+            "p95": 4554253,
+            "p99": 4554253,
+            "max": 4554253
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 884948,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 885438,
+            "end_ns": 1071062,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 1071368,
+            "end_ns": 1242752,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 1242930,
+            "end_ns": 1415047,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 1415209,
+            "end_ns": 2287730,
+            "prefill": 7,
+            "chunk": 3,
+            "decodes": []
+          },
+          {
+            "epoch": 5,
+            "start_ns": 2288537,
+            "end_ns": 2472590,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7
+            ]
+          },
+          {
+            "epoch": 6,
+            "start_ns": 2472740,
+            "end_ns": 2647388,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7
+            ]
+          },
+          {
+            "epoch": 7,
+            "start_ns": 2647545,
+            "end_ns": 3502011,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": []
+          },
+          {
+            "epoch": 8,
+            "start_ns": 3502582,
+            "end_ns": 3688722,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              42
+            ]
+          },
+          {
+            "epoch": 9,
+            "start_ns": 3688937,
+            "end_ns": 4554253,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": []
+          }
+        ],
+        "paired_epochs": 0,
+        "paired_decodes": 0,
+        "in_flight_ticks": 0,
+        "pim": {
+          "matrix_ops": 147456,
+          "pim_macs": 1781248,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3527166500,
+          "roi_end_tick": 8081988000,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 14972855,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1255,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 14987854,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1211,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1224,
+            "pimBgTouches": 1176,
+            "pimRowActivations": 1224,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3565568,
+            "pimBankServiceTicks": 63152992,
+            "pimPartialOutputs": 16496,
+            "pimReductionAdds": 2488,
+            "pimReductionTicks": 192000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 7168,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      }
+    },
+    "one_lane": {
+      "slots": 3,
+      "decode_batch": 1,
+      "prompts": [
+        2,
+        3,
+        1,
+        2
+      ],
+      "capacity": 6,
+      "arena_bytes": 600576,
+      "tokens": [
+        [
+          101,
+          [
+            137,
+            53,
+            191,
+            248
+          ],
+          5,
+          "length"
+        ],
+        [
+          7,
+          [
+            228,
+            236,
+            5
+          ],
+          5,
+          "length"
+        ],
+        [
+          42,
+          [
+            14,
+            191
+          ],
+          2,
+          "length"
+        ],
+        [
+          203,
+          [
+            106
+          ],
+          2,
+          "length"
+        ]
+      ],
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "greedy_match": true
+      },
+      "gate_sha256": "07c5f021a179fc8227a82d39168a53f65a0ce681f1ae72ce4e1738082ca38403",
+      "workload_sha256": "abfc0ef4e0bd1efb9fb8f52cc5fdad4b7f8928f70a03e12b8f4c0debe0a17b66",
+      "commands": 180,
+      "events": [
+        [
+          0,
+          101,
+          0,
+          2
+        ],
+        [
+          1,
+          7,
+          101,
+          3
+        ],
+        [
+          2,
+          42,
+          7,
+          1
+        ],
+        [
+          3,
+          0,
+          42,
+          0
+        ],
+        [
+          4,
+          203,
+          101,
+          2
+        ],
+        [
+          5,
+          0,
+          7,
+          0
+        ],
+        [
+          6,
+          0,
+          101,
+          0
+        ]
+      ],
+      "decode_batches": [
+        [],
+        [
+          101
+        ],
+        [
+          7
+        ],
+        [
+          42
+        ],
+        [
+          101
+        ],
+        [
+          7
+        ],
+        [
+          101
+        ]
+      ],
+      "ticks_saved": -11766000,
+      "serial_over_cross": 0.9974372523232661,
+      "serial": {
+        "roi": {
+          "ticks": 4579400000,
+          "cycles": 9158800,
+          "instructions": 14981865,
+          "matrix_ops": 147456,
+          "traffic": [
+            {
+              "system_read_B": 1802752,
+              "system_write_B": 1231552,
+              "dram_read_B": 1797504,
+              "dram_write_B": 1232256
+            },
+            {
+              "system_read_B": 1799168,
+              "system_write_B": 1229184,
+              "dram_read_B": 1794240,
+              "dram_write_B": 1229568
+            },
+            {
+              "system_read_B": 31040,
+              "system_write_B": 20096,
+              "dram_read_B": 248320,
+              "dram_write_B": 4672
+            },
+            {
+              "system_read_B": 30336,
+              "system_write_B": 17536,
+              "dram_read_B": 242688,
+              "dram_write_B": 4672
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 4579326,
+          "output_tokens_per_s": 2183.7274743051707,
+          "completed_per_s": 873.4909897220683,
+          "queue_ns": {
+            "count": 4,
+            "mean": 1503905.5,
+            "p50": 887300,
+            "p95": 3181321,
+            "p99": 3181321,
+            "max": 3181321
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 2512036.25,
+            "p50": 1946024,
+            "p95": 4221575,
+            "p99": 4221575,
+            "max": 4221575
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 1056918.5,
+            "p50": 1047612,
+            "p95": 2275551,
+            "p99": 2275551,
+            "max": 2275551
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 883049.2777777776,
+            "p50": 1230738.3333333333,
+            "p95": 1230886.5,
+            "p99": 1230886.5,
+            "max": 1230886.5
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 4097414.0,
+            "p50": 4221575,
+            "p95": 4579125,
+            "p99": 4579125,
+            "max": 4579125
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 886910,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 887300,
+            "end_ns": 1946024,
+            "prefill": 7,
+            "chunk": 3,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 1947001,
+            "end_ns": 2993636,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": [
+              7
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 2994330,
+            "end_ns": 3181159,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              42
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 3181321,
+            "end_ns": 4221575,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 5,
+            "start_ns": 4222253,
+            "end_ns": 4407797,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7
+            ]
+          },
+          {
+            "epoch": 6,
+            "start_ns": 4408094,
+            "end_ns": 4579125,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              101
+            ]
+          }
+        ],
+        "paired_epochs": 0,
+        "paired_decodes": 0,
+        "in_flight_ticks": 0,
+        "pim": {
+          "matrix_ops": 147456,
+          "pim_macs": 1781248,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3533031500,
+          "roi_end_tick": 8112431500,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 13856676,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1253,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 13798496,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1215,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1224,
+            "pimBgTouches": 1176,
+            "pimRowActivations": 1224,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3565568,
+            "pimBankServiceTicks": 63152992,
+            "pimPartialOutputs": 16496,
+            "pimReductionAdds": 2488,
+            "pimReductionTicks": 192000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 7168,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      },
+      "cross": {
+        "roi": {
+          "ticks": 4591166000,
+          "cycles": 9182332,
+          "instructions": 14920591,
+          "matrix_ops": 147456,
+          "traffic": [
+            {
+              "system_read_B": 1816064,
+              "system_write_B": 1246464,
+              "dram_read_B": 1810880,
+              "dram_write_B": 1246720
+            },
+            {
+              "system_read_B": 1818496,
+              "system_write_B": 1246656,
+              "dram_read_B": 1813696,
+              "dram_write_B": 1246784
+            },
+            {
+              "system_read_B": 31040,
+              "system_write_B": 20096,
+              "dram_read_B": 248320,
+              "dram_write_B": 4672
+            },
+            {
+              "system_read_B": 30336,
+              "system_write_B": 17536,
+              "dram_read_B": 242688,
+              "dram_write_B": 4672
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 4591092,
+          "output_tokens_per_s": 2178.1310415909766,
+          "completed_per_s": 871.2524166363906,
+          "queue_ns": {
+            "count": 4,
+            "mean": 1507325.0,
+            "p50": 887300,
+            "p95": 3187903,
+            "p99": 3187903,
+            "max": 3187903
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 2520945.0,
+            "p50": 1953485,
+            "p95": 4236780,
+            "p99": 4236780,
+            "max": 4236780
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 1058124.6666666667,
+            "p50": 1053120,
+            "p95": 2283295,
+            "p99": 2283295,
+            "max": 2283295
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 882534.9444444444,
+            "p50": 1231796.5,
+            "p95": 1234673.3333333333,
+            "p99": 1234673.3333333333,
+            "max": 1234673.3333333333
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 4108132.0,
+            "p50": 4236780,
+            "p95": 4590930,
+            "p99": 4590930,
+            "max": 4590930
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 886910,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 887300,
+            "end_ns": 1953485,
+            "prefill": 7,
+            "chunk": 3,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 1954097,
+            "end_ns": 3006605,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": [
+              7
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 3007232,
+            "end_ns": 3187740,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              42
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 3187903,
+            "end_ns": 4236780,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 5,
+            "start_ns": 4237487,
+            "end_ns": 4417078,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7
+            ]
+          },
+          {
+            "epoch": 6,
+            "start_ns": 4417376,
+            "end_ns": 4590930,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              101
+            ]
+          }
+        ],
+        "paired_epochs": 3,
+        "paired_decodes": 3,
+        "in_flight_ticks": 24842703,
+        "pim": {
+          "matrix_ops": 147456,
+          "pim_macs": 1781248,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3533031500,
+          "roi_end_tick": 8124197500,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 13916356,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1249,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 13902265,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1211,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1224,
+            "pimBgTouches": 1176,
+            "pimRowActivations": 1224,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3565568,
+            "pimBankServiceTicks": 63152992,
+            "pimPartialOutputs": 16496,
+            "pimReductionAdds": 2488,
+            "pimReductionTicks": 192000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 7168,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      }
+    },
+    "two_lanes": {
+      "slots": 3,
+      "decode_batch": 2,
+      "prompts": [
+        2,
+        3,
+        1,
+        2
+      ],
+      "capacity": 6,
+      "arena_bytes": 600576,
+      "tokens": [
+        [
+          101,
+          [
+            137,
+            53,
+            191,
+            248
+          ],
+          5,
+          "length"
+        ],
+        [
+          7,
+          [
+            228,
+            236,
+            5
+          ],
+          5,
+          "length"
+        ],
+        [
+          42,
+          [
+            14,
+            191
+          ],
+          2,
+          "length"
+        ],
+        [
+          203,
+          [
+            106
+          ],
+          2,
+          "length"
+        ]
+      ],
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "greedy_match": true
+      },
+      "gate_sha256": "07c5f021a179fc8227a82d39168a53f65a0ce681f1ae72ce4e1738082ca38403",
+      "workload_sha256": "abfc0ef4e0bd1efb9fb8f52cc5fdad4b7f8928f70a03e12b8f4c0debe0a17b66",
+      "commands": 180,
+      "events": [
+        [
+          0,
+          101,
+          0,
+          2
+        ],
+        [
+          1,
+          7,
+          101,
+          3
+        ],
+        [
+          2,
+          42,
+          7,
+          1
+        ],
+        [
+          3,
+          0,
+          7,
+          0
+        ],
+        [
+          4,
+          203,
+          101,
+          2
+        ]
+      ],
+      "decode_batches": [
+        [],
+        [
+          101
+        ],
+        [
+          7,
+          101
+        ],
+        [
+          7,
+          42
+        ],
+        [
+          101
+        ]
+      ],
+      "ticks_saved": -13732500,
+      "serial_over_cross": 0.9970085378388649,
+      "serial": {
+        "roi": {
+          "ticks": 4576832000,
+          "cycles": 9153664,
+          "instructions": 14975970,
+          "matrix_ops": 147456,
+          "traffic": [
+            {
+              "system_read_B": 1806528,
+              "system_write_B": 1245888,
+              "dram_read_B": 1801344,
+              "dram_write_B": 1245888
+            },
+            {
+              "system_read_B": 1801152,
+              "system_write_B": 1241280,
+              "dram_read_B": 1795712,
+              "dram_write_B": 1241216
+            },
+            {
+              "system_read_B": 31040,
+              "system_write_B": 20096,
+              "dram_read_B": 248320,
+              "dram_write_B": 5888
+            },
+            {
+              "system_read_B": 30336,
+              "system_write_B": 17536,
+              "dram_read_B": 242688,
+              "dram_write_B": 5760
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 4576772,
+          "output_tokens_per_s": 2184.946071161072,
+          "completed_per_s": 873.9784284644286,
+          "queue_ns": {
+            "count": 4,
+            "mean": 1591565.0,
+            "p50": 886649,
+            "p95": 3533321,
+            "p99": 3533321,
+            "max": 3533321
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 2643936.75,
+            "p50": 1945335,
+            "p95": 4576023,
+            "p99": 4576023,
+            "max": 4576023
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 940347.5,
+            "p50": 1059068,
+            "p95": 1407901,
+            "p99": 1407901,
+            "max": 1407901
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 796156.2222222224,
+            "p50": 793779.0,
+            "p95": 1229918.6666666667,
+            "p99": 1229918.6666666667,
+            "max": 1229918.6666666667
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 4054458.0,
+            "p50": 3532893,
+            "p95": 4576023,
+            "p99": 4576023,
+            "max": 4576023
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 886267,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 886649,
+            "end_ns": 1945335,
+            "prefill": 7,
+            "chunk": 3,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 1946290,
+            "end_ns": 3168122,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": [
+              7,
+              101
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 3168862,
+            "end_ns": 3532893,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7,
+              42
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 3533321,
+            "end_ns": 4576023,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": [
+              101
+            ]
+          }
+        ],
+        "paired_epochs": 0,
+        "paired_decodes": 0,
+        "in_flight_ticks": 0,
+        "pim": {
+          "matrix_ops": 147456,
+          "pim_macs": 1781248,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3537759500,
+          "roi_end_tick": 8114591500,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 13004859,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1265,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 13004859,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1223,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1224,
+            "pimBgTouches": 1176,
+            "pimRowActivations": 1224,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3565568,
+            "pimBankServiceTicks": 63152992,
+            "pimPartialOutputs": 16496,
+            "pimReductionAdds": 2488,
+            "pimReductionTicks": 192000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 7168,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      },
+      "cross": {
+        "roi": {
+          "ticks": 4590564500,
+          "cycles": 9181129,
+          "instructions": 14911076,
+          "matrix_ops": 147456,
+          "traffic": [
+            {
+              "system_read_B": 1824896,
+              "system_write_B": 1264320,
+              "dram_read_B": 1820032,
+              "dram_write_B": 1264384
+            },
+            {
+              "system_read_B": 1826560,
+              "system_write_B": 1262720,
+              "dram_read_B": 1821696,
+              "dram_write_B": 1263040
+            },
+            {
+              "system_read_B": 31040,
+              "system_write_B": 20096,
+              "dram_read_B": 248320,
+              "dram_write_B": 5888
+            },
+            {
+              "system_read_B": 30336,
+              "system_write_B": 17536,
+              "dram_read_B": 242688,
+              "dram_write_B": 5760
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 4590504,
+          "output_tokens_per_s": 2178.4100395076443,
+          "completed_per_s": 871.3640158030578,
+          "queue_ns": {
+            "count": 4,
+            "mean": 1593848.5,
+            "p50": 886649,
+            "p95": 3538306,
+            "p99": 3538306,
+            "max": 3538306
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 2651733.75,
+            "p50": 1949563,
+            "p95": 4589509,
+            "p99": 4589509,
+            "max": 4589509
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 941388.5,
+            "p50": 1063296,
+            "p95": 1407913,
+            "p99": 1407913,
+            "max": 1407913
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 795074.1666666666,
+            "p50": 794280.5,
+            "p95": 1234414.0,
+            "p99": 1234414.0,
+            "max": 1234414.0
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 4063816.5,
+            "p50": 3538124,
+            "p95": 4589509,
+            "p99": 4589509,
+            "max": 4589509
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 886267,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 886649,
+            "end_ns": 1949563,
+            "prefill": 7,
+            "chunk": 3,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 1950439,
+            "end_ns": 3181596,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": [
+              7,
+              101
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 3182665,
+            "end_ns": 3538124,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7,
+              42
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 3538306,
+            "end_ns": 4589509,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": [
+              101
+            ]
+          }
+        ],
+        "paired_epochs": 3,
+        "paired_decodes": 4,
+        "in_flight_ticks": 24449296,
+        "pim": {
+          "matrix_ops": 147456,
+          "pim_macs": 1781248,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3537759500,
+          "roi_end_tick": 8128324000,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 13546038,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1247,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            },
+            {
+              "MacOps": 890624,
+              "MatrixBytes": 1781248,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 12934269,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1218,
+              "DqBusTicks": 4899072,
+              "DqTransferBytes": 65616
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1224,
+            "pimBgTouches": 1176,
+            "pimRowActivations": 1224,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3565568,
+            "pimBankServiceTicks": 63152992,
+            "pimPartialOutputs": 16496,
+            "pimReductionAdds": 2488,
+            "pimReductionTicks": 192000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 7168,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      }
+    },
+    "prompt64": {
+      "slots": 3,
+      "decode_batch": 2,
+      "prompts": [
+        2,
+        64,
+        1,
+        2
+      ],
+      "capacity": 66,
+      "arena_bytes": 692736,
+      "tokens": [
+        [
+          101,
+          [
+            137,
+            53,
+            191,
+            248
+          ],
+          5,
+          "length"
+        ],
+        [
+          7,
+          [
+            13,
+            128,
+            71
+          ],
+          66,
+          "length"
+        ],
+        [
+          42,
+          [
+            14,
+            191
+          ],
+          2,
+          "length"
+        ],
+        [
+          203,
+          [
+            106
+          ],
+          2,
+          "length"
+        ]
+      ],
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "greedy_match": true
+      },
+      "gate_sha256": "c63bc17d5d58d760ddbebbb3e6d0ff0d75f1e8195ead002d40877b59a553db2d",
+      "workload_sha256": "7496e7410c24cd528d8460506910325096ae2712ae4e98d6c07075b57ec1b042",
+      "commands": 180,
+      "events": [
+        [
+          0,
+          101,
+          0,
+          2
+        ],
+        [
+          1,
+          7,
+          101,
+          64
+        ],
+        [
+          2,
+          42,
+          7,
+          1
+        ],
+        [
+          3,
+          0,
+          7,
+          0
+        ],
+        [
+          4,
+          203,
+          101,
+          2
+        ]
+      ],
+      "decode_batches": [
+        [],
+        [
+          101
+        ],
+        [
+          7,
+          101
+        ],
+        [
+          7,
+          42
+        ],
+        [
+          101
+        ]
+      ],
+      "ticks_saved": -10030500,
+      "serial_over_cross": 0.9986236674046076,
+      "serial": {
+        "roi": {
+          "ticks": 7277815500,
+          "cycles": 14555631,
+          "instructions": 36355711,
+          "matrix_ops": 147456,
+          "traffic": [
+            {
+              "system_read_B": 1879936,
+              "system_write_B": 1334528,
+              "dram_read_B": 1875200,
+              "dram_write_B": 1335104
+            },
+            {
+              "system_read_B": 1877888,
+              "system_write_B": 1334784,
+              "dram_read_B": 1873024,
+              "dram_write_B": 1334464
+            },
+            {
+              "system_read_B": 32928,
+              "system_write_B": 36272,
+              "dram_read_B": 263680,
+              "dram_write_B": 21184
+            },
+            {
+              "system_read_B": 33056,
+              "system_write_B": 34384,
+              "dram_read_B": 264704,
+              "dram_write_B": 20992
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 7277747,
+          "output_tokens_per_s": 1374.0516124014753,
+          "completed_per_s": 549.6206449605901,
+          "queue_ns": {
+            "count": 4,
+            "mean": 2929461.5,
+            "p50": 891750,
+            "p95": 6237033,
+            "p99": 6237033,
+            "max": 6237033
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 4650095.0,
+            "p50": 4588125,
+            "p95": 7276967,
+            "p99": 7276967,
+            "max": 7276967
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 1404544.6666666667,
+            "p50": 1255814,
+            "p95": 3696776,
+            "p99": 3696776,
+            "max": 3696776
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 1115274.4444444445,
+            "p50": 824366.0,
+            "p95": 2128539.3333333335,
+            "p99": 2128539.3333333335,
+            "max": 2128539.3333333335
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 6756912.0,
+            "p50": 6236857,
+            "p95": 7276967,
+            "p99": 7276967,
+            "max": 7276967
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 891349,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 891750,
+            "end_ns": 4588125,
+            "prefill": 7,
+            "chunk": 64,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 4589063,
+            "end_ns": 5843939,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": [
+              7,
+              101
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 5845028,
+            "end_ns": 6236857,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7,
+              42
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 6237033,
+            "end_ns": 7276967,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": [
+              101
+            ]
+          }
+        ],
+        "paired_epochs": 0,
+        "paired_decodes": 0,
+        "in_flight_ticks": 0,
+        "pim": {
+          "matrix_ops": 147456,
+          "pim_macs": 1843712,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3625281500,
+          "roi_end_tick": 10903097000,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 921856,
+              "MatrixBytes": 1843712,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 11074991,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1279,
+              "DqBusTicks": 5247744,
+              "DqTransferBytes": 71472
+            },
+            {
+              "MacOps": 921856,
+              "MatrixBytes": 1843712,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 10420768,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1267,
+              "DqBusTicks": 5247744,
+              "DqTransferBytes": 71472
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1256,
+            "pimBgTouches": 1208,
+            "pimRowActivations": 1256,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3690496,
+            "pimBankServiceTicks": 64925408,
+            "pimPartialOutputs": 18448,
+            "pimReductionAdds": 3464,
+            "pimReductionTicks": 256000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 38400,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      },
+      "cross": {
+        "roi": {
+          "ticks": 7287846000,
+          "cycles": 14575692,
+          "instructions": 36303517,
+          "matrix_ops": 147456,
+          "traffic": [
+            {
+              "system_read_B": 1896896,
+              "system_write_B": 1346560,
+              "dram_read_B": 1891840,
+              "dram_write_B": 1347328
+            },
+            {
+              "system_read_B": 1895872,
+              "system_write_B": 1348096,
+              "dram_read_B": 1891136,
+              "dram_write_B": 1347968
+            },
+            {
+              "system_read_B": 32928,
+              "system_write_B": 36272,
+              "dram_read_B": 263680,
+              "dram_write_B": 22336
+            },
+            {
+              "system_read_B": 33056,
+              "system_write_B": 34384,
+              "dram_read_B": 264704,
+              "dram_write_B": 20992
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 7287777,
+          "output_tokens_per_s": 1372.1605367452928,
+          "completed_per_s": 548.8642146981172,
+          "queue_ns": {
+            "count": 4,
+            "mean": 2930382.0,
+            "p50": 891750,
+            "p95": 6239313,
+            "p99": 6239313,
+            "max": 6239313
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 4655555.0,
+            "p50": 4589795,
+            "p95": 7286724,
+            "p99": 7286724,
+            "max": 7286724
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 1404918.3333333333,
+            "p50": 1264557,
+            "p95": 3698446,
+            "p99": 3698446,
+            "max": 3698446
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 1113751.2222222222,
+            "p50": 824673.0,
+            "p95": 2131791.6666666665,
+            "p99": 2131791.6666666665,
+            "max": 2131791.6666666665
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 6762932.5,
+            "p50": 6239141,
+            "p95": 7286724,
+            "p99": 7286724,
+            "max": 7286724
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 891349,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 891750,
+            "end_ns": 4589795,
+            "prefill": 7,
+            "chunk": 64,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 4590465,
+            "end_ns": 5854352,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": [
+              7,
+              101
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 5855132,
+            "end_ns": 6239141,
+            "prefill": 0,
+            "chunk": 0,
+            "decodes": [
+              7,
+              42
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 6239313,
+            "end_ns": 7286724,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": [
+              101
+            ]
+          }
+        ],
+        "paired_epochs": 3,
+        "paired_decodes": 4,
+        "in_flight_ticks": 23978956,
+        "pim": {
+          "matrix_ops": 147456,
+          "pim_macs": 1843712,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3625281500,
+          "roi_end_tick": 10913127500,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 921856,
+              "MatrixBytes": 1843712,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 15323808,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1263,
+              "DqBusTicks": 5247744,
+              "DqTransferBytes": 71472
+            },
+            {
+              "MacOps": 921856,
+              "MatrixBytes": 1843712,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 15220177,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1252,
+              "DqBusTicks": 5247744,
+              "DqTransferBytes": 71472
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1256,
+            "pimBgTouches": 1208,
+            "pimRowActivations": 1256,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3690496,
+            "pimBankServiceTicks": 64925408,
+            "pimPartialOutputs": 18448,
+            "pimReductionAdds": 3464,
+            "pimReductionTicks": 256000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 38400,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      }
+    },
+    "prompt65": {
+      "slots": 3,
+      "decode_batch": 2,
+      "prompts": [
+        2,
+        65,
+        1,
+        2
+      ],
+      "capacity": 68,
+      "arena_bytes": 695808,
+      "tokens": [
+        [
+          101,
+          [
+            137,
+            53,
+            191,
+            248
+          ],
+          5,
+          "length"
+        ],
+        [
+          7,
+          [
+            230,
+            118,
+            7
+          ],
+          67,
+          "length"
+        ],
+        [
+          42,
+          [
+            14,
+            191
+          ],
+          2,
+          "length"
+        ],
+        [
+          203,
+          [
+            106
+          ],
+          2,
+          "length"
+        ]
+      ],
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "greedy_match": true
+      },
+      "gate_sha256": "9b024db0d9cd2485ed2f10421b09e60e67859ea4d690ad9f9f55ea62f1c3a073",
+      "workload_sha256": "f14371e4b5158cf2a39edc4541ce3bf93bb45458f274420fb99a8e034c8606ef",
+      "commands": 180,
+      "events": [
+        [
+          0,
+          101,
+          0,
+          2
+        ],
+        [
+          1,
+          7,
+          101,
+          64
+        ],
+        [
+          2,
+          7,
+          101,
+          1
+        ],
+        [
+          3,
+          42,
+          7,
+          1
+        ],
+        [
+          4,
+          203,
+          7,
+          2
+        ]
+      ],
+      "decode_batches": [
+        [],
+        [
+          101
+        ],
+        [
+          101
+        ],
+        [
+          7,
+          101
+        ],
+        [
+          7,
+          42
+        ]
+      ],
+      "ticks_saved": -34444000,
+      "serial_over_cross": 0.9958322702964619,
+      "serial": {
+        "roi": {
+          "ticks": 8230007500,
+          "cycles": 16460015,
+          "instructions": 40176845,
+          "matrix_ops": 184320,
+          "traffic": [
+            {
+              "system_read_B": 2344576,
+              "system_write_B": 1619840,
+              "dram_read_B": 2341952,
+              "dram_write_B": 1619904
+            },
+            {
+              "system_read_B": 2344128,
+              "system_write_B": 1621376,
+              "dram_read_B": 2339840,
+              "dram_write_B": 1621248
+            },
+            {
+              "system_read_B": 32992,
+              "system_write_B": 36816,
+              "dram_read_B": 264192,
+              "dram_write_B": 22208
+            },
+            {
+              "system_read_B": 32992,
+              "system_write_B": 34992,
+              "dram_read_B": 264192,
+              "dram_write_B": 22528
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 8229947,
+          "output_tokens_per_s": 1215.0746535791786,
+          "completed_per_s": 486.0298614316714,
+          "queue_ns": {
+            "count": 4,
+            "mean": 3390071.25,
+            "p50": 895131,
+            "p95": 6961745,
+            "p99": 6961745,
+            "max": 6961745
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 5446762.5,
+            "p50": 5702670,
+            "p95": 8229031,
+            "p99": 8229031,
+            "max": 8229031
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 1643440.3333333333,
+            "p50": 1268432,
+            "p95": 3524767,
+            "p99": 3524767,
+            "max": 3524767
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 1517854.0555555557,
+            "p50": 1268432.0,
+            "p95": 2021949.6666666667,
+            "p99": 2021949.6666666667,
+            "max": 2021949.6666666667
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 7911923.0,
+            "p50": 8229031,
+            "p95": 8229031,
+            "p99": 8229031,
+            "max": 8229031
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 894750,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 895131,
+            "end_ns": 4419517,
+            "prefill": 7,
+            "chunk": 64,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 4420097,
+            "end_ns": 5702670,
+            "prefill": 7,
+            "chunk": 1,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 5703409,
+            "end_ns": 6960599,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": [
+              7,
+              101
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 6961745,
+            "end_ns": 8229031,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": [
+              7,
+              42
+            ]
+          }
+        ],
+        "paired_epochs": 0,
+        "paired_decodes": 0,
+        "in_flight_ticks": 0,
+        "pim": {
+          "matrix_ops": 184320,
+          "pim_macs": 1844736,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3627547500,
+          "roi_end_tick": 11857555000,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 922368,
+              "MatrixBytes": 1844736,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 14301947,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1277,
+              "DqBusTicks": 5247744,
+              "DqTransferBytes": 71568
+            },
+            {
+              "MacOps": 922368,
+              "MatrixBytes": 1844736,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 14243767,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1263,
+              "DqBusTicks": 5247744,
+              "DqTransferBytes": 71568
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1256,
+            "pimBgTouches": 1208,
+            "pimRowActivations": 1256,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3692544,
+            "pimBankServiceTicks": 64954464,
+            "pimPartialOutputs": 18480,
+            "pimReductionAdds": 3480,
+            "pimReductionTicks": 256000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 38912,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      },
+      "cross": {
+        "roi": {
+          "ticks": 8264451500,
+          "cycles": 16528903,
+          "instructions": 40091836,
+          "matrix_ops": 184320,
+          "traffic": [
+            {
+              "system_read_B": 2365120,
+              "system_write_B": 1635136,
+              "dram_read_B": 2360064,
+              "dram_write_B": 1634816
+            },
+            {
+              "system_read_B": 2366336,
+              "system_write_B": 1639104,
+              "dram_read_B": 2361536,
+              "dram_write_B": 1639360
+            },
+            {
+              "system_read_B": 32992,
+              "system_write_B": 36816,
+              "dram_read_B": 264192,
+              "dram_write_B": 22208
+            },
+            {
+              "system_read_B": 32992,
+              "system_write_B": 34992,
+              "dram_read_B": 264192,
+              "dram_write_B": 22528
+            }
+          ]
+        },
+        "metrics": {
+          "total": 4,
+          "admitted": 4,
+          "completed": 4,
+          "cancelled": 0,
+          "output_tokens": 10,
+          "elapsed_ns": 8264391,
+          "output_tokens_per_s": 1210.0105137813543,
+          "completed_per_s": 484.0042055125417,
+          "queue_ns": {
+            "count": 4,
+            "mean": 3400992.25,
+            "p50": 895131,
+            "p95": 6990617,
+            "p99": 6990617,
+            "max": 6990617
+          },
+          "ttft_ns": {
+            "count": 4,
+            "mean": 5466296.25,
+            "p50": 5717427,
+            "p95": 8263244,
+            "p99": 8263244,
+            "max": 8263244
+          },
+          "itl_ns": {
+            "count": 6,
+            "mean": 1652385.1666666667,
+            "p50": 1272337,
+            "p95": 3582680,
+            "p99": 3582680,
+            "max": 3582680
+          },
+          "tpot_ns": {
+            "count": 3,
+            "mean": 1526019.9444444443,
+            "p50": 1273480.0,
+            "p95": 2031671.3333333333,
+            "p99": 2031671.3333333333,
+            "max": 2031671.3333333333
+          },
+          "e2e_ns": {
+            "count": 4,
+            "mean": 7944874.0,
+            "p50": 8263244,
+            "p95": 8263244,
+            "p99": 8263244,
+            "max": 8263244
+          }
+        },
+        "timed_events": [
+          {
+            "epoch": 0,
+            "start_ns": 0,
+            "end_ns": 894750,
+            "prefill": 101,
+            "chunk": 2,
+            "decodes": []
+          },
+          {
+            "epoch": 1,
+            "start_ns": 895131,
+            "end_ns": 4477430,
+            "prefill": 7,
+            "chunk": 64,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 2,
+            "start_ns": 4477902,
+            "end_ns": 5717427,
+            "prefill": 7,
+            "chunk": 1,
+            "decodes": [
+              101
+            ]
+          },
+          {
+            "epoch": 3,
+            "start_ns": 5718221,
+            "end_ns": 6989764,
+            "prefill": 42,
+            "chunk": 1,
+            "decodes": [
+              7,
+              101
+            ]
+          },
+          {
+            "epoch": 4,
+            "start_ns": 6990617,
+            "end_ns": 8263244,
+            "prefill": 203,
+            "chunk": 2,
+            "decodes": [
+              7,
+              42
+            ]
+          }
+        ],
+        "paired_epochs": 4,
+        "paired_decodes": 6,
+        "in_flight_ticks": 30516758,
+        "pim": {
+          "matrix_ops": 184320,
+          "pim_macs": 1844736,
+          "rank_jobs": 384,
+          "roi_begin_tick": 3627547500,
+          "roi_end_tick": 11891999000,
+          "channels": [
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 0,
+              "MatrixBytes": 0,
+              "OpsSubmitted": 0,
+              "ChunksCompleted": 0,
+              "QuantaCompleted": 0,
+              "MaxQuantumTicks": 0,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 0,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 0,
+              "DqBusTicks": 0,
+              "DqTransferBytes": 0
+            },
+            {
+              "MacOps": 922368,
+              "MatrixBytes": 1844736,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 11688769,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1269,
+              "DqBusTicks": 5247744,
+              "DqTransferBytes": 71568
+            },
+            {
+              "MacOps": 922368,
+              "MatrixBytes": 1844736,
+              "OpsSubmitted": 192,
+              "ChunksCompleted": 192,
+              "QuantaCompleted": 192,
+              "MaxQuantumTicks": 743554,
+              "RefreshDeadlineMisses": 0,
+              "WaitRefreshTicks": 11150631,
+              "WaitHostTicks": 0,
+              "CaBusCmds": 1258,
+              "DqBusTicks": 5247744,
+              "DqTransferBytes": 71568
+            }
+          ],
+          "detail_parameters": {
+            "pim_detail": true,
+            "pim_reduction_lanes": 16,
+            "pim_reduction_stage": "1ns",
+            "pim_kv_fence": "20ns"
+          },
+          "detail_counters": {
+            "pimDetailedCommands": 180,
+            "pimRankJobs": 384,
+            "pimBankTouches": 1256,
+            "pimBgTouches": 1208,
+            "pimRowActivations": 1256,
+            "pimRowWaves": 432,
+            "pimBurstBytes": 3692544,
+            "pimBankServiceTicks": 64954464,
+            "pimPartialOutputs": 18480,
+            "pimReductionAdds": 3480,
+            "pimReductionTicks": 256000,
+            "pimKvPublications": 20,
+            "pimKvVisibleBytes": 38912,
+            "pimKvVisibilityTicks": 400000
+          }
+        }
+      }
+    }
+  }
+}

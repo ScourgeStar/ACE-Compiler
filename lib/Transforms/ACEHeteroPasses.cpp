@@ -1,5 +1,6 @@
 #include "ace/Transforms/Passes.h"
 #include "ace/Dialect/ACE/ACEDialect.h"
+#include "ace/Runtime/ace_graph.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -13,10 +14,13 @@
 #include "mlir/IR/IRMapping.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
+#include <string>
 #include <tuple>
 
 namespace mlir::ace {
@@ -314,13 +318,15 @@ static HeteroScheduleSolution solveThreeEngineSchedule(
 }
 
 static double estimateLayerAceNs(int64_t M, int64_t NLayer, int64_t K,
-                                 unsigned prefillCh, unsigned totalCh) {
+                                 unsigned prefillCh, unsigned totalCh,
+                                 double measuredGflops = 0.0) {
   const double flops = 2.0 * double(M) * double(NLayer) * double(K);
   const int64_t paddedM = ((M + 15) / 16) * 16;
   const double rowUtil = double(M) / double(std::max<int64_t>(paddedM, 1));
   // Exp-2 calibrated sustained O3 ACEv1 V4_full_fused throughput (2 GHz O3, 1 ACE unit)
-  const double sustainedGflops =
-      std::max(((totalCh >= 4) ? 398.0 : 410.0) * rowUtil, 1e-6);
+  const double rate = measuredGflops > 0.0 ? measuredGflops :
+                      ((totalCh >= 4) ? 398.0 : 410.0);
+  const double sustainedGflops = std::max(rate * rowUtil, 1e-6);
   const double tCompNs = flops / sustainedGflops;
   const double dramBytes =
       1.5 * (2.0 * double(NLayer) * double(K) + 2.0 * double(M) * double(K));
@@ -328,6 +334,153 @@ static double estimateLayerAceNs(int64_t M, int64_t NLayer, int64_t K,
   const double tMemNs = dramBytes / std::max(double(prefillCh) * perChBw, 1e-6);
   // Power-mean O3 roofline (p=3) capturing MSHR queueing under reduced channel count
   return std::cbrt(tCompNs * tCompNs * tCompNs + tMemNs * tMemNs * tMemNs);
+}
+
+// The frontend emits one set of seven kernels reused across layers. Keep each
+// reduction extent: down_proj has K=intermediate_size, unlike the other six.
+struct DenseLayer {
+  int64_t m, hidden, q, kv, ffn;
+
+  double weightElements() const {
+    return double(hidden) * (2.0 * q + 2.0 * kv + 3.0 * ffn);
+  }
+
+  double kvBytes(double tokens) const { return 4.0 * tokens * kv; }
+
+  double decodeFlops(unsigned batch, unsigned seq) const {
+    return 2.0 * batch * weightElements() + 4.0 * batch * seq * q;
+  }
+
+  double prefillNs(unsigned channels, unsigned total) const {
+    // Exp4 gem5, one 2GHz O3 core, M=64: 29.83 GFLOP / 89.27ms
+    // across seven Qwen projections. This is a reference throughput, not
+    // a measurement for other models. Non-GEMM time is supplied separately.
+    auto projection = [&](int64_t n, int64_t k) {
+      return estimateLayerAceNs(m, n, k, channels, total, 334.2);
+    };
+    return projection(q, hidden) + 2 * projection(kv, hidden) +
+           projection(hidden, q) + 2 * projection(ffn, hidden) +
+           projection(hidden, ffn);
+  }
+
+  double pimNs(unsigned batch, unsigned seq, unsigned channels,
+               unsigned bwMult, bool ddr4) const {
+    // Mirror the four BF16 submissions in ace_pim_submit_full_decode_layer.
+    // Two ranks/channel, 128 GFLOP/s per rank, 64-byte bursts, 32 KiB
+    // across bank groups. Model the idle-controller service time. Queue
+    // stalls, refresh and host interference still require gem5 validation.
+    const double ranks = 2.0 * channels;
+    const double burstNs = ddr4 ? 3.332 : 3.632;
+    const double rowNs = ddr4 ? 28.32 : 29.09;
+    auto gemv = [&](double rows, double n, double k, unsigned chunks) {
+      const double matrix = std::ceil(2.0 * n * k / ranks);
+      const double macs = std::ceil(rows * n * k / ranks);
+      const double internal = matrix * burstNs / (64.0 * bwMult) +
+                              std::ceil(matrix / 32768.0) * rowNs;
+      const double dqBytes = 2.0 * rows * k + std::ceil(2.0 * rows * n / ranks);
+      const double dq = std::ceil(dqBytes / 64.0) * burstNs;
+      const double work = 150.0 + dq + std::max(internal, 2.0 * macs / 128.0) + 120.0;
+      return std::max(work, chunks * (rowNs + burstNs)) + chunks * 200.0;
+    };
+    const double kvRows = 2.0 * batch * seq;
+    return gemv(batch, q + 2 * kv + hidden, hidden, 16) +
+           gemv(q / kv, kvRows, kv, kvRows >= 8192.0 ? 32 : 16) +
+           gemv(batch, 2 * ffn, hidden, 32) +
+           gemv(batch, hidden, ffn, 16) - 200.0; // No trailing FIFO gap.
+  }
+};
+
+static std::optional<DenseLayer> inferDenseLayer(ModuleOp mod) {
+  constexpr StringLiteral suffixes[] = {"_q_proj", "_k_proj", "_v_proj", "_o_proj",
+                                       "_gate_proj", "_up_proj", "_down_proj"};
+  std::array<MatmulShape, 7> ops{};
+  std::optional<StringRef> prefix;
+  unsigned count = 0;
+  for (func::FuncOp fn : mod.getOps<func::FuncOp>()) {
+    auto result = fn.walk([&](Operation *op) -> WalkResult {
+      if (!isa<linalg::MatmulOp, linalg::MatmulTransposeBOp>(op))
+        return WalkResult::advance();
+      auto shape = extractStaticMatmul(op);
+      if (!shape || !op->hasAttr("ace.force_cpu_ace") ||
+          !cast<MemRefType>(shape->lhs.getType()).getElementType().isBF16() ||
+          !cast<MemRefType>(shape->rhs.getType()).getElementType().isBF16() ||
+          !cast<MemRefType>(shape->out.getType()).getElementType().isF32())
+        return WalkResult::interrupt();
+      for (unsigned i = 0; i < ops.size(); ++i) {
+        StringRef name = fn.getSymName();
+        if (!name.consume_back(suffixes[i]))
+          continue;
+        if (ops[i].lhs || (prefix && name != *prefix))
+          return WalkResult::interrupt();
+        prefix = name;
+        ops[i] = *shape;
+        ++count;
+        return WalkResult::advance();
+      }
+      return WalkResult::interrupt();
+    });
+    if (result.wasInterrupted())
+      return std::nullopt;
+  }
+  if (count != ops.size())
+    return std::nullopt;
+  const auto &[q, k, v, o, gate, up, down] = ops;
+  const DenseLayer l{q.M, q.K, q.N, k.N, gate.N};
+  auto matches = [&](const MatmulShape &s, int64_t n, int64_t reduction) {
+    return s.M == l.m && s.N == n && s.K == reduction;
+  };
+  // The current four-command doorbell folds QKVO into a common K=hidden.
+  if (l.m <= 0 || l.hidden <= 0 || l.kv <= 0 || l.ffn <= 0 ||
+      l.q != l.hidden || l.q % l.kv || !matches(k, l.kv, l.hidden) ||
+      !matches(v, l.kv, l.hidden) || !matches(o, l.hidden, l.q) ||
+      !matches(gate, l.ffn, l.hidden) || !matches(up, l.ffn, l.hidden) ||
+      !matches(down, l.hidden, l.ffn))
+    return std::nullopt;
+  return l;
+}
+
+static HeteroScheduleSolution solveDenseSchedule(
+    const DenseLayer &layer, unsigned batch, unsigned seq, unsigned numLayers,
+    unsigned channels, unsigned bwMult, unsigned extraNs, bool ddr4,
+    bool forceCross, bool adaptive, bool staged) {
+  HeteroScheduleSolution sol;
+  sol.dramKind = ddr4 ? 1 : 0;
+  auto hostNs = [&](unsigned c) {
+    return numLayers * (layer.prefillNs(c, channels) + extraNs);
+  };
+  auto pimNs = [&](unsigned c) {
+    return numLayers * layer.pimNs(batch, seq, c, bwMult, ddr4);
+  };
+  const int32_t all = static_cast<int32_t>((1u << channels) - 1u);
+  sol.pipelineMode = 0;
+  sol.prefillChMask = sol.pimChMask = all;
+  sol.useEpochStagedKv = false;
+  sol.dmaKvPolicy = 0;
+  sol.estAceNs = hostNs(channels);
+  sol.estPimNs = pimNs(channels);
+  sol.estSerialNs = sol.estMakespanNs = sol.estAceNs + sol.estPimNs;
+
+  // Exp4 staged K+V memcpy: ~125 us for 128 KiB, scaled by actual bytes.
+  const double copyNs = staged ? numLayers * layer.kvBytes(layer.m) *
+                                     (125000.0 / 131072.0) : 0.0;
+  for (unsigned pre = 1; pre < channels; pre *= 2) {
+    if (!adaptive && pre != channels / 2)
+      continue;
+    const double ace = hostNs(pre);
+    const double pim = pimNs(channels - pre);
+    const double makespan = std::max(ace, pim) + copyNs;
+    if ((!forceCross || sol.pipelineMode == 1) && makespan >= sol.estMakespanNs)
+      continue;
+    sol.pipelineMode = 1;
+    sol.prefillChMask = static_cast<int32_t>((1u << pre) - 1u);
+    sol.pimChMask = all ^ sol.prefillChMask;
+    sol.useEpochStagedKv = staged;
+    sol.dmaKvPolicy = staged ? 1 : 0;
+    sol.estAceNs = ace;
+    sol.estPimNs = pim;
+    sol.estMakespanNs = makespan;
+  }
+  return sol;
 }
 
 static double estimateLayerPimDecodeNs(unsigned bDec, unsigned sDec,
@@ -477,26 +630,116 @@ static HeteroScheduleSolution solveHeteroSchedule(
 //   - Exp-2 calibrated adaptive pipeline mode (Mode A / Mode C / Serial fallback),
 //     asymmetric physical DDR channel isolation (2+2 / 1+3 / 1+1), and Epoch-Staged KV
 // ============================================================================
+// The addressed program describes both devices and the intervening host
+// code. Local predecessor masks stay compact even for large head counts.
+// Separate rules instantiate loop-carried edges at request admission.
+static void emitExecutionGraph(ModuleOp mod, OpBuilder &b, int64_t layers,
+                               int64_t heads, int64_t chunk) {
+  static_assert(ACE_G_COUNT < 64);
+  SmallVector<Attribute> nodes, rules;
+#define D(name) (uint64_t{1} << ACE_G_##name)
+#define ACE_NODE(name, scope, engine, deps)                                    \
+  nodes.push_back(b.getStringAttr(#name ":" #scope ":" #engine ":" +           \
+                                  std::to_string(deps)));
+#define ACE_RULE(label, src, dst)                                             \
+  rules.push_back(b.getStringAttr(#label ":" #src ":" #dst));
+#include "ace/Runtime/ace_graph.def"
+#undef ACE_RULE
+#undef ACE_NODE
+#undef D
+  mod->setAttr("ace.graph_nodes", b.getArrayAttr(nodes));
+  mod->setAttr("ace.graph_rules", b.getArrayAttr(rules));
+  mod->setAttr("ace.graph_shape", b.getDenseI64ArrayAttr({layers, heads, chunk}));
+}
+
 struct ACEDDRPIMPartitionPass
     : public impl::ACEDDRPIMPartitionBase<ACEDDRPIMPartitionPass> {
   using impl::ACEDDRPIMPartitionBase<
       ACEDDRPIMPartitionPass>::ACEDDRPIMPartitionBase;
 
   void runOnOperation() override {
-    func::FuncOp func = getOperation();
-    SmallVector<Operation *> candidates;
-    func.walk([&](Operation *op) {
-      if (isa<linalg::MatmulOp, linalg::MatmulTransposeBOp>(op) &&
-          !op->getParentOfType<ace::HeteroStageOp>()) {
-        candidates.push_back(op);
+    // Solve once before rewriting any sibling function. A func-level pass
+    // cannot safely walk siblings being concurrently transformed by MLIR.
+    ModuleOp mod = getOperation();
+    const auto dense = inferDenseLayer(mod);
+    const bool denseOptions = hostEngine == 0 && layerPrefillN == 0 &&
+                              pipelineMode <= 1 && decodeBatch > 0 &&
+                              enableChannelIsolation;
+    if ((fullLayer || addressedHeadDim) && (!dense || !denseOptions)) {
+      mod.emitError("full-layer requires seven consistent BF16 ACE projections, "
+                    "decode-batch > 0, isolated channels, mode 0 or 1, and no reduced width");
+      return signalPassFailure();
+    }
+    if (dense && denseOptions) {
+      const double preFlops = 2.0 * dense->m * dense->weightElements();
+      const double decFlops = dense->decodeFlops(decodeBatch, decodeSeqLen);
+      if (!isPowerOfTwo(ddrChannels) || ddrChannels < 2 || ddrChannels > 16 ||
+          dramKind > 1 || !pimBwMult || !numLayers || !decodeSeqLen ||
+          2.0 * decodeBatch * decodeSeqLen > std::numeric_limits<int32_t>::max() ||
+          std::max(preFlops, decFlops) * numLayers >=
+              double(std::numeric_limits<int64_t>::max())) {
+        mod.emitError("invalid dense schedule: expected 2/4/8/16 DDR channels, "
+                      "DDR4/5, positive workload and bandwidth, representable command sizes");
+        return signalPassFailure();
       }
-    });
+      auto plan = solveDenseSchedule(*dense, decodeBatch, decodeSeqLen, numLayers,
+                                    ddrChannels, pimBwMult, hostExtraNs, dramKind == 1,
+                                    pipelineMode == 1, adaptiveChannelSplit, epochStagedKv);
+      OpBuilder b(mod.getContext());
+      auto setCount = [&](StringRef key, double value) {
+        mod->setAttr(key, b.getI64IntegerAttr(std::llround(value)));
+      };
+      setCount("ace.prefill_flops_per_layer", preFlops);
+      setCount("ace.decode_flops_per_layer", decFlops);
+      setCount("ace.decode_kv_bytes_per_layer", dense->kvBytes(double(decodeBatch) * decodeSeqLen));
+      setCount("ace.est_serial_ns", plan.estSerialNs);
+      setCount("ace.chunk_m", dense->m);
+      if (addressedHeadDim) {
+        // The functional doorbell has one vector slot. Emit one group per
+        // decoder layer, with a zero extent denoting the published KV length.
+        const int64_t h = addressedHeadDim;
+        if (decodeBatch != 1 || ddrChannels != 4 || dramKind != 0 ||
+            pipelineMode != 1 || adaptiveChannelSplit || !epochStagedKv ||
+            dense->m != 64 || h % 2 || dense->kv % h || dense->kv % 32 ||
+            dense->hidden % 32 || dense->ffn % 32) {
+          mod.emitError("addressed Decode needs one stream, M=64, a valid head "
+                        "dimension, aligned BF16 projections and fixed DDR5 2+2 staged mode");
+          return signalPassFailure();
+        }
+        const int64_t d = dense->hidden, kv = dense->kv, f = dense->ffn;
+        SmallVector<int64_t> program;
+        auto issue = [&](int64_t op, int64_t k, int64_t n, int64_t col = 0) {
+          program.append({op, k, n, col});
+        };
+        issue(1, d, d);     // Q
+        issue(1, d, kv);    // K
+        issue(1, d, kv);    // V, then host RoPE and KV publication
+        for (int64_t q = 0; q < d / h; ++q) {
+          int64_t col = q / (d / kv) * h;
+          issue(2, h, 0, col); // QK, then host softmax
+          issue(3, 0, h, col); // PV
+        }
+        issue(1, d, d);     // O
+        issue(1, d, f);     // Gate
+        issue(1, d, f);     // Up
+        issue(1, f, d);     // Down
+        mod->setAttr("ace.decode_program", b.getDenseI64ArrayAttr(program));
+        setCount("ace.decode_commands_per_layer", program.size() / 4);
+        emitExecutionGraph(mod, b, numLayers, d / h, dense->m);
+        // The four-descriptor timing estimate is inapplicable to this ABI.
+        plan.estAceNs = plan.estPimNs = plan.estMakespanNs = 0;
+        setCount("ace.est_serial_ns", 0);
+      }
+      for (func::FuncOp fn : mod.getOps<func::FuncOp>())
+        partitionFunction(fn, plan);
+      return;
+    }
 
-    // Infer a module-consistent representative Prefill shape so every function in the
-    // same ModuleOp (Prefill kernels & Decode kernels) solves the exact same channel split!
+    // Explicit reduced-width experiments and non-dense/NPU kernels use
+    // the existing representative-shape model.
     int64_t sumPrefillN = 0;
     int64_t repM = 64, repK = 3584;
-    if (auto mod = func->getParentOfType<ModuleOp>()) {
+    {
       int64_t maxM = 0, maxK = 0;
       mod.walk([&](Operation *op) {
         if (isa<linalg::MatmulOp, linalg::MatmulTransposeBOp>(op)) {
@@ -528,6 +771,19 @@ struct ACEDDRPIMPartitionPass
                                        enableChannelIsolation, adaptiveChannelSplit,
                                        epochStagedKv, hostEngine, dramKind, npuTops,
                                        npuSramBytes, pcieLinkGbps, pcieLatencyNs);
+
+    for (func::FuncOp fn : mod.getOps<func::FuncOp>())
+      partitionFunction(fn, plan);
+  }
+
+  void partitionFunction(func::FuncOp func, const HeteroScheduleSolution &plan) {
+    SmallVector<Operation *> candidates;
+    func.walk([&](Operation *op) {
+      if (isa<linalg::MatmulOp, linalg::MatmulTransposeBOp>(op) &&
+          !op->getParentOfType<ace::HeteroStageOp>()) {
+        candidates.push_back(op);
+      }
+    });
 
     // Stamp resolved schedule plan on function for downstream passes & inspection
     {

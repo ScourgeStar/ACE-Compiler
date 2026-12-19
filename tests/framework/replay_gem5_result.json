@@ -1,0 +1,409 @@
+{
+  "model": "Qwen2.5-Tiny-Cross",
+  "source": "synthetic",
+  "abi": 2,
+  "stream_version": 1,
+  "policy": "cross",
+  "engine": "gem5",
+  "clock": "gem5",
+  "memory": {
+    "slots": 3,
+    "capacity": 68,
+    "vector_bytes": 1536,
+    "projection_bytes": 589824,
+    "kv_bytes": 104448,
+    "arena_bytes": 695808,
+    "window_bytes": 696320,
+    "abi": 2,
+    "decode_batch": 2,
+    "memory_gib": 2,
+    "host_estimate_bytes": 68584804,
+    "doorbell_va": 137438953472,
+    "pim_detail": true
+  },
+  "requests": [
+    {
+      "id": 73,
+      "arrival_ns": 0,
+      "cancel_ns": 1,
+      "admitted_ns": 0,
+      "slot": 0,
+      "token_ids": [],
+      "token_ns": [],
+      "first_token_ns": null,
+      "finish_ns": 3340921,
+      "finish_reason": "cancelled",
+      "valid_kv": 0,
+      "prefilled": 64
+    },
+    {
+      "id": 101,
+      "arrival_ns": 100,
+      "cancel_ns": 4600000,
+      "admitted_ns": 3340921,
+      "slot": 0,
+      "token_ids": [
+        137,
+        53
+      ],
+      "token_ns": [
+        4200238,
+        5261498
+      ],
+      "first_token_ns": 4200238,
+      "finish_ns": 5262157,
+      "finish_reason": "cancelled",
+      "valid_kv": 3,
+      "prefilled": 2
+    },
+    {
+      "id": 7,
+      "arrival_ns": 100,
+      "cancel_ns": null,
+      "admitted_ns": 4200902,
+      "slot": 1,
+      "token_ids": [
+        228,
+        236,
+        5
+      ],
+      "token_ns": [
+        5261498,
+        6312396,
+        6671590
+      ],
+      "first_token_ns": 5261498,
+      "finish_ns": 6671590,
+      "finish_reason": "length",
+      "valid_kv": 5,
+      "prefilled": 3
+    },
+    {
+      "id": 9,
+      "arrival_ns": 500,
+      "cancel_ns": 1000,
+      "admitted_ns": null,
+      "slot": null,
+      "token_ids": [],
+      "token_ns": [],
+      "first_token_ns": null,
+      "finish_ns": 3340921,
+      "finish_reason": "cancelled",
+      "valid_kv": 0,
+      "prefilled": 0
+    },
+    {
+      "id": 42,
+      "arrival_ns": 3700000,
+      "cancel_ns": null,
+      "admitted_ns": 5262157,
+      "slot": 0,
+      "token_ids": [
+        14,
+        191
+      ],
+      "token_ns": [
+        6312396,
+        6671590
+      ],
+      "first_token_ns": 6312396,
+      "finish_ns": 6671590,
+      "finish_reason": "length",
+      "valid_kv": 2,
+      "prefilled": 1
+    },
+    {
+      "id": 203,
+      "arrival_ns": 7400000,
+      "cancel_ns": null,
+      "admitted_ns": 7400017,
+      "slot": 0,
+      "token_ids": [
+        106
+      ],
+      "token_ns": [
+        8262635
+      ],
+      "first_token_ns": 8262635,
+      "finish_ns": 8262635,
+      "finish_reason": "length",
+      "valid_kv": 2,
+      "prefilled": 2
+    }
+  ],
+  "execution": {
+    "epochs": 6,
+    "chunks": 5,
+    "decode_steps": 4,
+    "paired_steps": 2,
+    "paired_in_flight_ticks": 16188240,
+    "graph_events": 410,
+    "arena_bytes": 695808,
+    "commands": 120,
+    "plan_callbacks": 70,
+    "publications": 8,
+    "elapsed_ns": 8263417,
+    "peak_decode_batch": 2,
+    "paired_decode_steps": 2,
+    "slots": [
+      0,
+      0,
+      1,
+      null,
+      0,
+      0
+    ],
+    "timed_events": [
+      {
+        "epoch": 0,
+        "start_ns": 0,
+        "end_ns": 3340708,
+        "prefill": 73,
+        "chunk": 64,
+        "decodes": []
+      },
+      {
+        "epoch": 1,
+        "start_ns": 3340921,
+        "end_ns": 4200238,
+        "prefill": 101,
+        "chunk": 2,
+        "decodes": []
+      },
+      {
+        "epoch": 2,
+        "start_ns": 4200902,
+        "end_ns": 5261498,
+        "prefill": 7,
+        "chunk": 3,
+        "decodes": [
+          101
+        ]
+      },
+      {
+        "epoch": 3,
+        "start_ns": 5262157,
+        "end_ns": 6312396,
+        "prefill": 42,
+        "chunk": 1,
+        "decodes": [
+          7
+        ]
+      },
+      {
+        "epoch": 4,
+        "start_ns": 6313623,
+        "end_ns": 6671590,
+        "prefill": 0,
+        "chunk": 0,
+        "decodes": [
+          42,
+          7
+        ]
+      },
+      {
+        "epoch": 5,
+        "start_ns": 7400017,
+        "end_ns": 8262635,
+        "prefill": 203,
+        "chunk": 2,
+        "decodes": []
+      }
+    ],
+    "events": [
+      [
+        0,
+        73,
+        0,
+        64
+      ],
+      [
+        1,
+        101,
+        0,
+        2
+      ],
+      [
+        2,
+        7,
+        101,
+        3
+      ],
+      [
+        3,
+        42,
+        7,
+        1
+      ],
+      [
+        4,
+        0,
+        42,
+        0
+      ],
+      [
+        5,
+        203,
+        0,
+        2
+      ]
+    ],
+    "decode_batches": [
+      [],
+      [],
+      [
+        101
+      ],
+      [
+        7
+      ],
+      [
+        42,
+        7
+      ],
+      []
+    ]
+  },
+  "metrics": {
+    "total": 6,
+    "admitted": 5,
+    "completed": 3,
+    "cancelled": 3,
+    "output_tokens": 8,
+    "elapsed_ns": 8263417,
+    "output_tokens_per_s": 968.1225091266724,
+    "completed_per_s": 363.04594092250215,
+    "queue_ns": {
+      "count": 3,
+      "mean": 1920992.0,
+      "p50": 1562157,
+      "p95": 4200802,
+      "p99": 4200802,
+      "max": 4200802
+    },
+    "ttft_ns": {
+      "count": 3,
+      "mean": 2912143.0,
+      "p50": 2612396,
+      "p95": 5261398,
+      "p99": 5261398,
+      "max": 5261398
+    },
+    "itl_ns": {
+      "count": 3,
+      "mean": 589762.0,
+      "p50": 359194,
+      "p95": 1050898,
+      "p99": 1050898,
+      "max": 1050898
+    },
+    "tpot_ns": {
+      "count": 2,
+      "mean": 532120.0,
+      "p50": 359194.0,
+      "p95": 705046.0,
+      "p99": 705046.0,
+      "max": 705046.0
+    },
+    "e2e_ns": {
+      "count": 3,
+      "mean": 3501905.0,
+      "p50": 2971590,
+      "p95": 6671490,
+      "p99": 6671490,
+      "max": 6671490
+    }
+  },
+  "bundle_sha256": "85feee4d1a7d5ae380fccc7641b0ac767b7157a6bed807db607f678c9a548c41",
+  "requests_sha256": "8eec7f3ca75bed3fd49545e33577cc833b5a0a5ba740ea3b28162ff359869850",
+  "output_sha256": "470db87cb36c63e0c7320342c9b5aefbdf8ad0940e678ca80378ecff139bd838",
+  "device": {
+    "matrix_ops": 184320,
+    "pim_macs": 1186816,
+    "rank_jobs": 256,
+    "roi_begin_tick": 3632131500,
+    "roi_end_tick": 11895722000,
+    "channels": [
+      {
+        "MacOps": 0,
+        "MatrixBytes": 0,
+        "OpsSubmitted": 0,
+        "ChunksCompleted": 0,
+        "QuantaCompleted": 0,
+        "MaxQuantumTicks": 0,
+        "RefreshDeadlineMisses": 0,
+        "WaitRefreshTicks": 0,
+        "WaitHostTicks": 0,
+        "CaBusCmds": 0,
+        "DqBusTicks": 0,
+        "DqTransferBytes": 0
+      },
+      {
+        "MacOps": 0,
+        "MatrixBytes": 0,
+        "OpsSubmitted": 0,
+        "ChunksCompleted": 0,
+        "QuantaCompleted": 0,
+        "MaxQuantumTicks": 0,
+        "RefreshDeadlineMisses": 0,
+        "WaitRefreshTicks": 0,
+        "WaitHostTicks": 0,
+        "CaBusCmds": 0,
+        "DqBusTicks": 0,
+        "DqTransferBytes": 0
+      },
+      {
+        "MacOps": 593408,
+        "MatrixBytes": 1186816,
+        "OpsSubmitted": 128,
+        "ChunksCompleted": 128,
+        "QuantaCompleted": 128,
+        "MaxQuantumTicks": 743554,
+        "RefreshDeadlineMisses": 0,
+        "WaitRefreshTicks": 7406045,
+        "WaitHostTicks": 0,
+        "CaBusCmds": 833,
+        "DqBusTicks": 3266048,
+        "DqTransferBytes": 43680
+      },
+      {
+        "MacOps": 593408,
+        "MatrixBytes": 1186816,
+        "OpsSubmitted": 128,
+        "ChunksCompleted": 128,
+        "QuantaCompleted": 128,
+        "MaxQuantumTicks": 743554,
+        "RefreshDeadlineMisses": 0,
+        "WaitRefreshTicks": 7419952,
+        "WaitHostTicks": 0,
+        "CaBusCmds": 812,
+        "DqBusTicks": 3266048,
+        "DqTransferBytes": 43680
+      }
+    ],
+    "detail_parameters": {
+      "pim_detail": true,
+      "pim_reduction_lanes": 16,
+      "pim_reduction_stage": "1ns",
+      "pim_kv_fence": "20ns"
+    },
+    "detail_counters": {
+      "pimDetailedCommands": 120,
+      "pimRankJobs": 256,
+      "pimBankTouches": 820,
+      "pimBgTouches": 788,
+      "pimRowActivations": 820,
+      "pimRowWaves": 288,
+      "pimBurstBytes": 2375680,
+      "pimBankServiceTicks": 42082624,
+      "pimPartialOutputs": 10976,
+      "pimReductionAdds": 1648,
+      "pimReductionTicks": 128000,
+      "pimKvPublications": 16,
+      "pimKvVisibleBytes": 6144,
+      "pimKvVisibilityTicks": 320000
+    }
+  },
+  "simulator_sha256": "b58de9681e580b298fdfd5bb6e7219534b0a25681c08ed9a918c599655ac81be",
+  "max_ticks": 1500000000000
+}

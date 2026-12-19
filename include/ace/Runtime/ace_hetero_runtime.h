@@ -5,6 +5,12 @@
 #include <stdint.h>
 #include "ace/Runtime/ace_ddr_pim_abi.h"
 
+/* Must match the SE doorbell mapping. Guests built for --wide-mmio use
+ * -DACE_DOORBELL_VA=0x2000000000ULL in every runtime translation unit. */
+#ifndef ACE_DOORBELL_VA
+#define ACE_DOORBELL_VA 0x80000000ULL
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -92,6 +98,9 @@ typedef struct ace_layer_workspace {
     float    *gate_fp32;     /* [M, I] */
     float    *up_fp32;       /* [M, I] */
     uint16_t *swiglu_bf16;   /* [M, I] */
+#ifdef ACE_EXECUTION_GRAPH
+    struct ace_graph_slot *graph;
+#endif
 } ace_layer_workspace_t;
 
 typedef enum ace_kv_pool_policy {
@@ -238,6 +247,29 @@ void ace_sw_decode_layer_pim_ref(const ace_model_config_t *cfg,
 /* ---- Full Transformer Layer Engine (`runtime/ace_transformer_layer.c`) ---- */
 void ace_workspace_init(ace_layer_workspace_t *ws, const ace_model_config_t *cfg);
 void ace_workspace_destroy(ace_layer_workspace_t *ws);
+/* One append-only host cache per request and layer, with fixed 32-column
+ * panels. Stride includes room for future tokens, rows excludes padding. */
+typedef struct {
+    uint16_t *k, *v;
+    int capacity, rows;
+    /* Optional cooperative scheduling of an independent decode request. */
+    void (*advance)(void *state, int projection);
+    void *state;
+} ace_prefill_prefix_t;
+
+enum ace_projection {
+    ACE_Q, ACE_K, ACE_V, ACE_O, ACE_GATE, ACE_UP, ACE_DOWN, ACE_FINISH
+};
+
+void ace_run_transformer_layer_chunk(const ace_model_config_t *cfg,
+                                     const ace_layer_kernel_table_t *kt,
+                                     const ace_layer_weights_t *w,
+                                     ace_layer_workspace_t *ws,
+                                     ace_kv_pool_t *kv_pool,
+                                     int layer_id, int pos_offset,
+                                     const float *h_in, float *h_out,
+                                     ace_layer_breakdown_t *bd,
+                                     ace_prefill_prefix_t *prefix, int valid);
 void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
                                        const ace_layer_kernel_table_t *kt,
                                        const ace_layer_weights_t *w,

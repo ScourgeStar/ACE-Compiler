@@ -60,7 +60,7 @@ def ACEScheduleAndPrefetch : Pass<"ace-schedule-prefetch", "mlir::func::FuncOp">
   ];
 }
 
-def ACEDDRPIMPartition : Pass<"ace-ddr-pim-partition", "mlir::func::FuncOp"> {
+def ACEDDRPIMPartition : Pass<"ace-ddr-pim-partition", "mlir::ModuleOp"> {
   let summary = "Calibrated cost-model operator partitioning & physical DDR/LPDDR channel isolation across CPU/ACE, NPU, and PIM";
   let dependentDialects = [
     "mlir::ace::ACEDialect"
@@ -73,7 +73,10 @@ def ACEDDRPIMPartition : Pass<"ace-ddr-pim-partition", "mlir::func::FuncOp"> {
     Option<"decodeBatch", "decode-batch", "unsigned", "2", "Concurrent ready Decode batch size B_dec (0 selects single-user Mode C dynamic full-channel)">,
     Option<"decodeSeqLen", "decode-seq-len", "unsigned", "4096", "Concurrent Decode KV-cache sequence length S_dec">,
     Option<"numLayers", "num-layers", "unsigned", "2", "Number of Transformer layers per scheduling epoch">,
-    Option<"layerPrefillN", "layer-prefill-n", "unsigned", "0", "Total per-layer Prefill output width N_eff (0 infers from function ops)">,
+    Option<"layerPrefillN", "layer-prefill-n", "unsigned", "0", "Explicit reduced-kernel width (Exp3), disables dense layer inference">,
+    Option<"fullLayer", "full-layer", "bool", "false", "Require a dense seven-projection layer from emit_model_mlir.py, use all projection and GQA shapes for cross-request planning">,
+    Option<"addressedHeadDim", "addressed-head-dim", "unsigned", "0", "Emit the exact single-request addressed Decode command stream with this GQA head dimension">,
+    Option<"hostExtraNs", "host-extra-ns", "unsigned", "0", "Optional measured per-layer non-GEMM Prefill time in ns for dense planning">,
     Option<"enableChannelIsolation", "channel-isolation", "bool", "true", "Enable compiler physical DDR/LPDDR channel isolation (false = unisolated shared memory)">,
     Option<"adaptiveChannelSplit", "adaptive-channel-split", "bool", "true", "Search asymmetric splits (e.g. 1ch+3ch, 2ch+6ch) & Serial/Host fallback vs fixed symmetric C/2 split">,
     Option<"epochStagedKv", "epoch-staged-kv", "bool", "true", "Stage fused Prefill KV in Pool 0 during active PIM and publish post-barrier (zero cross-pool writeback stall)">,

@@ -1,0 +1,89 @@
+#ifndef ACE_RUNTIME_INFERENCE_H
+#define ACE_RUNTIME_INFERENCE_H
+
+#include "ace/Runtime/ace_addressed_pim.h"
+#include "ace/Runtime/ace_queue.h"
+#include "ace/Runtime/ace_graph.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Static AOT model and placement, independent of incoming requests. */
+typedef struct {
+    ace_model_config_t cfg;
+    ace_layer_kernel_table_t kernels;
+    uint32_t vocab_size, max_positions, tied;
+    uint32_t prefill_mask, pim_mask, pipeline_mode, staged;
+    const ace_decode_command_t *commands;
+    uint32_t command_count;
+    const ace_graph_template_t *graph;
+} ace_program_t;
+
+/* Keep all prompt arrays alive until ace_execute returns. */
+typedef struct {
+    const ace_queue_request_t *requests;
+    const uint32_t *const *prompts;
+    uint32_t count, slots, capacity;
+    int serial, capture;
+    uint32_t decode_batch; /* Zero selects the original single decoder. */
+    size_t window_bytes;   /* Zero selects the legacy mapping. */
+} ace_batch_t;
+
+typedef struct {
+    uint32_t slot, produced, rows;
+    uint32_t *tokens;
+    float *logits;      /* Optional [generated, vocab] */
+    uint16_t *kv;       /* Optional [layer, K/V, rows, KV_width] */
+} ace_output_t;
+
+typedef struct {
+    uint32_t count;
+    ace_output_t *outputs;
+    ace_queue_plan_t *events; /* Indices into the original request array. */
+    uint32_t *decode_indices; /* Storage retained for every event's decodes. */
+    size_t epochs, chunks, decode_steps, paired_steps;
+    size_t arena_bytes;
+    uint64_t commands, plan_callbacks, publications;
+    uint64_t paired_in_flight_ticks; /* gem5 only, includes host work before wait */
+    uint64_t graph_events;
+} ace_result_t;
+
+/* One caller at a time (global MLIR callbacks and one MMIO device).
+ * Start with a zeroed result. The caller owns output until destroy. */
+int ace_execute(const ace_program_t *program, const char *weights,
+                const ace_batch_t *batch, ace_result_t *result);
+void ace_result_destroy(ace_result_t *result);
+
+/* Persistent execution. A single owner controls admission and cancellation
+ * between epochs. Keep the program alive until destroy. Open uses slots,
+ * capacity, serial, decode_batch and window_bytes. Capture is unsupported.
+ * A single step returns at most (decode_batch + 1) token records. */
+typedef struct ace_stream ace_stream_t;
+typedef struct { uint32_t id, token, done; } ace_sample_t;
+typedef struct {
+    uint64_t epoch;
+    uint32_t prefill, chunk, ndecode, nsamples;
+    const uint32_t *decodes;
+    const ace_sample_t *samples;
+} ace_step_t;
+ace_stream_t *ace_stream_open(const ace_program_t *program, const char *weights,
+                              const ace_batch_t *options);
+int ace_stream_ready(const ace_stream_t *stream);
+/* Offer copies the prompt on admission. Offer and cancel follow the return
+ * conventions of ace_queue_offer and ace_queue_cancel. */
+int ace_stream_offer(ace_stream_t *stream, const ace_queue_request_t *r,
+                     const uint32_t *prompt, uint32_t *slot);
+int ace_stream_cancel(ace_stream_t *stream, uint32_t id);
+/* 1 for one complete epoch, 0 with an empty step when idle, -1 on failure.
+ * Returned IDs are external request IDs, with zero for absent Prefill.
+ * Step pointers remain valid until the next step or destroy. Finish checks
+ * that all slots have drained and copies aggregate counters only. */
+int ace_stream_step(ace_stream_t *stream, ace_step_t *step);
+int ace_stream_finish(ace_stream_t *stream, ace_result_t *stats);
+void ace_stream_destroy(ace_stream_t *stream);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

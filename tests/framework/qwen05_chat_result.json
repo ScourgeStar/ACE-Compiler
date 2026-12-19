@@ -1,0 +1,103 @@
+{
+  "abi": 2,
+  "model": "qwen2",
+  "source": "checkpoint",
+  "rope": "fp64-pow-sin-cos-rounded-to-fp32",
+  "bundle_sha256": "aaa8713cb98f271d9a80909d6bf38a63f396552eaa5e6563dc967d13ddaf7198",
+  "requests_sha256": "3ff4a8a59668c6b6fcc80969d299c6247f75d7fea8741f4f2c02ee485d425291",
+  "policy": "cross",
+  "engine": "sde",
+  "memory": {
+    "slots": 2,
+    "capacity": 42,
+    "vector_bytes": 29184,
+    "projection_bytes": 715653120,
+    "kv_bytes": 1032192,
+    "arena_bytes": 716714496,
+    "window_bytes": 716718080,
+    "abi": 2,
+    "decode_batch": 2,
+    "memory_gib": 4,
+    "host_estimate_bytes": 1077214392
+  },
+  "verified": true,
+  "reference": {
+    "atol": 0.01,
+    "max_abs_logits": 0.0,
+    "max_abs_kv": 0.0,
+    "greedy_match": true
+  },
+  "requests": [
+    {
+      "id": 101,
+      "token_ids": [
+        16,
+        151645
+      ],
+      "valid_kv": 39,
+      "finish_reason": "eos",
+      "text": "1"
+    },
+    {
+      "id": 102,
+      "token_ids": [
+        68990,
+        151645
+      ],
+      "valid_kv": 40,
+      "finish_reason": "eos",
+      "text": "北京"
+    }
+  ],
+  "execution": {
+    "epochs": 3,
+    "chunks": 2,
+    "decode_steps": 2,
+    "paired_steps": 1,
+    "peak_decode_batch": 1,
+    "paired_decode_steps": 1,
+    "paired_in_flight_ticks": 0,
+    "arena_bytes": 716714496,
+    "commands": 1680,
+    "plan_callbacks": 336,
+    "publications": 48,
+    "slots": [
+      0,
+      1
+    ],
+    "events": [
+      [
+        0,
+        101,
+        0,
+        38
+      ],
+      [
+        1,
+        102,
+        101,
+        39
+      ],
+      [
+        2,
+        0,
+        102,
+        0
+      ]
+    ],
+    "decode_batches": [
+      [],
+      [
+        101
+      ],
+      [
+        102
+      ]
+    ]
+  },
+  "output_sha256": "2f2654e8f532fc0d636b51ae5d5a254bdf4508c5d3ac0123f1367e31d6e269b7",
+  "checks": [
+    "sde-cross",
+    "sde-serial"
+  ]
+}

@@ -18,6 +18,7 @@ Modern x86 processors introduce **AI Compute Extensions (ACE v1.15)**—an outer
 ## Key Documents
 
 - [Consolidated Research Achievement Summary (`RESEARCH_SUMMARY.md`)](docs/RESEARCH_SUMMARY.md)
+- [Research Architecture & Mechanism Design Diagrams (`docs/figures/fig1..fig5.svg`)](docs/figures/fig1_research_overview.svg)
 - [Research Plan & Experimental Methodology](docs/RESEARCH_PLAN.md)
 - [Pillar 1 ACE Codegen & Scheduling Ablation Report (`Exp 1`)](experiments/exp1_pillar1_codegen/results/PILLAR1_ABLATION_REPORT.md)
 - [Heterogeneous Pipeline Modes & Adaptive Channel-Isolation Report (`Exp 2`)](experiments/exp2_pipeline_modes/results/EXP2_PIPELINE_MODES_REPORT.md)
@@ -37,7 +38,9 @@ ACE-Compiler/
 ├── AGENTS.md                        # Environment map, hardware constraints, and verification gates
 ├── CMakeLists.txt                   # Out-of-tree C++20 MLIR/LLVM build configuration
 ├── docs/
+│   ├── RESEARCH_SUMMARY.md          # Consolidated Exp 1–5 research summary & paper contributions
 │   ├── RESEARCH_PLAN.md             # ACE Prefill + DDR DIMM-PIM Decode research plan & milestones
+│   ├── figures/                     # 5 publication-grade vector SVG design diagrams (fig1–fig5)
 │   └── baselines/                   # Verified toolchain & kernel calibration records
 ├── models/                          # HuggingFace model configs (Qwen2.5-7B, Qwen2.5-Tiny, Mixtral-8x7B)
 ├── include/ace/
@@ -49,7 +52,7 @@ ACE-Compiler/
 ├── runtime/                         # Unified C11 heterogeneous runtime (`libace_hetero_rt.a`: doorbell, Ping-Pong KV, Transformer layer)
 ├── tools/ace-opt/                   # Modular MLIR optimizer driver
 ├── python/ace_compiler/             # Analytical Roofline/PIM cost model & HF-config -> MLIR/LIBXSMM kernel emitter
-├── experiments/                     # Exp 1–4 benchmarks, scripts, and verified gem5 O3 / SDE reports
+├── experiments/                     # Exp 1–5 benchmarks, scripts, and verified gem5 O3 / SDE reports
 ├── third_party/gem5-patches/        # Clean `gem5 v26.0` ACE v1.15 O3 + DDR DIMM-PIM patches (`ace-v1-ddr-pim`)
 ├── scripts/                         # `13950hx` environment, MLIR builder, and SDE + gem5 smoke runners
 ├── tests/                           # Smoke, E2E MLIR pipeline, and bit-exact 2-layer full-graph SDE verification

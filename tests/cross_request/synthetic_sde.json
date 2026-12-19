@@ -1,0 +1,100 @@
+{
+  "manifest": {
+    "ace_opt_sha256": "0d42a60520b88999c56292eb4fff047e552ab7edfc65fa5c43d74af59056b091",
+    "weight_source": "synthetic"
+  },
+  "plan": {
+    "batch": 1,
+    "channels": 4,
+    "chunk_m": 64,
+    "decode_flops_per_layer": 429056,
+    "decode_kv_bytes_per_layer": 17920,
+    "dram_kind": 0,
+    "epoch_staged_kv": 1,
+    "est_ace_ns": 156022,
+    "est_makespan_ns": 187272,
+    "est_pim_ns": 37507,
+    "est_serial_ns": 188145,
+    "force_cross": 0,
+    "host_extra_ns": 0,
+    "layers": 2,
+    "pim_channel_mask": 12,
+    "pipeline_mode": 1,
+    "prefill_channel_mask": 3,
+    "prefill_flops_per_layer": 25165824,
+    "seq_len": 70
+  },
+  "weights_sha256": "ce5bd38745c5893726dfc409479c7922ef463dcde4bb3b1381275bc9a6ac2484",
+  "numerical": {
+    "passed": true,
+    "atol": 0.01,
+    "requests": [
+      {
+        "request_id": 1,
+        "prompt_length": 69,
+        "generated": 3,
+        "valid_kv": 71,
+        "token_ids": [
+          677,
+          1722,
+          4
+        ],
+        "logits_checked": 6144,
+        "kv_checked": 18176,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "max_abs_k": 0.0,
+        "max_abs_v": 0.0,
+        "greedy_match": true,
+        "mismatched_steps": [],
+        "passed": true
+      },
+      {
+        "request_id": 2,
+        "prompt_length": 69,
+        "generated": 3,
+        "valid_kv": 71,
+        "token_ids": [
+          1491,
+          1723,
+          255
+        ],
+        "logits_checked": 6144,
+        "kv_checked": 18176,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "max_abs_k": 0.0,
+        "max_abs_v": 0.0,
+        "greedy_match": true,
+        "mismatched_steps": [],
+        "passed": true
+      },
+      {
+        "request_id": 3,
+        "prompt_length": 83,
+        "generated": 3,
+        "valid_kv": 85,
+        "token_ids": [
+          556,
+          1389,
+          368
+        ],
+        "logits_checked": 6144,
+        "kv_checked": 21760,
+        "max_abs_logits": 0.0,
+        "max_abs_kv": 0.0,
+        "max_abs_k": 0.0,
+        "max_abs_v": 0.0,
+        "greedy_match": true,
+        "mismatched_steps": [],
+        "passed": true
+      }
+    ],
+    "greedy_match": true,
+    "max_abs_logits": 0.0,
+    "max_abs_kv": 0.0
+  },
+  "full_sha256": "1bd108d198b851e718e15d12c7010b4064b87e690250e7e1bee750575555ae82",
+  "timing_output_sha256": "181fb8f681a35a8276ae03d6b8024490001327ff359b10789f53a67d8f466198",
+  "sde_serial_plan_identical": true
+}

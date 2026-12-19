@@ -8,7 +8,7 @@
 /* ============================================================================
  * Exp 2 Heterogeneous Pipeline Runtime Driver (Modes A / B / C / Serial / CPU)
  *
- * Drives REAL MLIR-compiled `V4_full_fused` ACEv1 Prefill kernels alongside
+ * Drives MLIR-compiled ACEv1 Prefill kernels alongside
  * native gem5 DDR DIMM-PIM Decode engines via uncacheable MMIO Doorbell BAR
  * (PA=VA=0x80000000) and physically isolated PIM KV window (VA=0x50000000).
  * ============================================================================ */
@@ -101,11 +101,31 @@ static void kv_publish_fence(uint64_t token_tag) {
     g_kv_publish_cnt++;
 }
 
+// The m32 KV kernel in exp2_qwen_kernels.mlir uses four 16-column tiles.
+// The m64 kernel uses two. A panel contains row pairs, then columns, then
+// the even/odd BF16 lane. Only the m32 control has a host repack path.
+enum { KV_M32_PANEL = 4 * 16, KV_M64_PANEL = 2 * 16 };
+static const float *g_unfused_m32_src;
+static void host_unfused_kv_repack(const float *C, uint16_t *KV_pim);
+
 // Runtime hooks emitted by ACE-Compiler LowerACEToLLVM
 void ace_runtime_kv_publish(void *kv_ptr, int32_t layer_id, int32_t head_begin,
                             int32_t head_count, int32_t tok_begin,
                             int32_t tok_count, int32_t layout_kind) {
-    (void)kv_ptr; (void)head_begin; (void)head_count; (void)layout_kind;
+    (void)head_begin;
+    // Layout 0 means the final FP32 sum is ready in C. Layout 1 has
+    // already written BF16 directly to kv_ptr and C contains partial sums.
+    if (layout_kind != (g_unfused_m32_src ? 0 : 1)) {
+        fprintf(stderr, "Exp2 guest mode and compiled KV fusion setting disagree\n");
+        exit(2);
+    }
+    if (g_unfused_m32_src) {
+        if (tok_count != 32 || head_count != 4) {
+            fprintf(stderr, "Expected the 32x512 KV control\n");
+            exit(2);
+        }
+        host_unfused_kv_repack(g_unfused_m32_src, kv_ptr);
+    }
     kv_publish_fence(((uint64_t)(uint32_t)layer_id << 32) | (uint64_t)(uint32_t)(tok_begin + tok_count));
 }
 
@@ -162,8 +182,8 @@ static void *aligned64_alloc(size_t bytes) {
 }
 
 // Host unfused KV repack cost (simulating row-major FP32 -> PIM bank-balanced VNNI-2 BF16)
-static void host_unfused_kv_repack(const float *C, uint16_t *KV_pim, int M, int N) {
-    const int nTile = 32;
+static void host_unfused_kv_repack(const float *C, uint16_t *KV_pim) {
+    const int M = 32, N = 512, nTile = KV_M32_PANEL;
     for (int np = 0; np < N / nTile; ++np) {
         for (int m = 0; m < M; m += 2) {
             size_t base = ((size_t)np * M + m) * nTile;
@@ -174,6 +194,51 @@ static void host_unfused_kv_repack(const float *C, uint16_t *KV_pim, int M, int 
         }
     }
 }
+
+#ifndef ACE_GEM5_DOORBELL
+// Exact BF16 inputs vary by token, column, K block and lane. For the
+// 32x512 kernel W is laid out as [8 panels][1792 pairs][4 tiles][32].
+static void init_mode_c_pattern(uint16_t *A, uint16_t *W) {
+    for (int m = 0; m < 64; ++m)
+        for (int k = 0; k < 3584; ++k) {
+            int a = ((k & 1) ? 64 - m : m + 1) + k / 512;
+            A[m * 3584 + k] = fp32_to_bf16_rne(a / 1024.0f);
+        }
+    for (int panel = 0; panel < 8; ++panel)
+        for (int pair = 0; pair < 1792; ++pair)
+            for (int col = 0; col < 64; ++col) {
+                size_t off = ((panel * 1792 + pair) * 64 + col) * 2;
+                W[off] = fp32_to_bf16_rne((col + 1) / 1024.0f);
+                W[off + 1] = fp32_to_bf16_rne((panel + 1) / 1024.0f);
+            }
+}
+
+static int check_mode_c_kv(const uint16_t *kv, int layers, int patterned) {
+    size_t bad = 0;
+    for (int l = 0; l < layers; ++l)
+        for (int m = 0; m < 64; ++m)
+            for (int n = 0; n < 512; ++n) {
+                // Independent reference for the m32 layout. Each of seven
+                // K blocks repeats 256 pairs. The integer sum fits in 24
+                // bits, so the FP32 pairwise dot product is exact.
+                int sum = 0;
+                for (int b = 0; b < 7; ++b)
+                    sum += 256 * ((m + 1 + b) * (n % 64 + 1) +
+                                  (64 - m + b) * (n / 64 + 1));
+                // Constant input: BF16 0x3d3d * 0x3c3c over all 3584 terms.
+                uint16_t ref = patterned ? fp32_to_bf16_rne(sum / 1048576.0f) : 0x3ff3;
+                size_t idx = (l * 2 + m / 32) * 16384 + (n / 64) * 2048 +
+                             (m % 32 / 2) * 128 + 2 * (n % 64) + m % 2;
+                if (kv[idx] != ref && bad++ == 0)
+                    fprintf(stderr, "KV mismatch layer=%d m=%d n=%d got=%u ref=%u\n",
+                            l, m, n, kv[idx], ref);
+            }
+    printf("EXP2_KV_CHECK pattern=%s mismatches=%zu/%zu publishes=%llu\n",
+           patterned ? "nonuniform" : "constant", bad, (size_t)layers * 32768,
+           (unsigned long long)g_kv_publish_cnt);
+    return bad == 0 && g_kv_publish_cnt == (uint64_t)layers * 2;
+}
+#endif
 
 // Submit 1 Qwen2.5-7B layer of DDR DIMM-PIM Decode (Linear GEMV + B_dec x GQA KV Attention)
 static void submit_pim_decode_layer(int b_dec, int s_dec, uint32_t ch_mask) {
@@ -212,8 +277,8 @@ static void run_cpu_only_decode_layer(int b_dec, int s_dec,
 
 int main(int argc, char **argv) {
     if (argc < 5) {
-        fprintf(stderr, "Usage: %s <mode:serial|mode_a|mode_b|mode_c|mode_c_unfused|cpu_only> "
-                        "<b_dec> <s_dec> <pim_ch_mask_hex> [use_pim_kv_va:0|1] [layers:2]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <mode:serial|mode_a|mode_a_staged|mode_b|mode_c|mode_c_unfused|cpu_only> "
+                        "<b_dec> <s_dec> <pim_ch_mask_hex> [use_pim_kv_va:0|1] [layers:2] [--nonuniform (SDE Mode C)]\n", argv[0]);
         return 2;
     }
     const char *mode = argv[1];
@@ -224,8 +289,14 @@ int main(int argc, char **argv) {
     int num_layers = (argc >= 7) ? atoi(argv[6]) : 2;
 
     // Allocate & initialize ONLY the tensors actually touched by this mode (4-5x faster gem5 pre-ROI warmup!)
-    const int need_m32 = (strcmp(mode, "mode_b") == 0 || strcmp(mode, "mode_c") == 0 ||
-                          strcmp(mode, "mode_c_unfused") == 0);
+    const int is_unfused = strcmp(mode, "mode_c_unfused") == 0;
+    const int mode_c = is_unfused || strcmp(mode, "mode_c") == 0;
+    const int need_m32 = strcmp(mode, "mode_b") == 0 || mode_c;
+    if (num_layers < 1 || (mode_c && b_dec != 1)) {
+        fprintf(stderr, "Expected positive layer count and batch 1 for Mode C\n");
+        return 2;
+    }
+    const size_t kv_bytes = (size_t)num_layers * 32768u * sizeof(uint16_t);
     const int need_m64 = !need_m32;
     const int need_cpu_dec = (strcmp(mode, "cpu_only") == 0);
     const int need_kv_stage = (strcmp(mode, "mode_a_staged") == 0);
@@ -237,8 +308,14 @@ int main(int argc, char **argv) {
     uint16_t *W_proj_m32 = need_m32 ? aligned64_alloc_fill(1024u * 3584u * 2u, 0x3d) : NULL;
     uint16_t *W_dec_m16 = need_cpu_dec ? aligned64_alloc_fill(512u * 3584u * 2u, 0x3c) : NULL;
     float *C64 = aligned64_alloc(64u * 1024u * 4u);
+    if (is_unfused) g_unfused_m32_src = C64;
+#ifndef ACE_GEM5_DOORBELL
+    const int patterned = argc == 8 && strcmp(argv[7], "--nonuniform") == 0;
+    if (argc > 7 && (!mode_c || !patterned)) return 2;
+    if (patterned) init_mode_c_pattern(A64, W_kv_m32);
+#endif
     uint16_t *Out_bf16 = aligned64_alloc(64u * 1024u * 2u);
-    uint16_t *KV_stage = need_kv_stage ? aligned64_alloc((size_t)num_layers * 32768u * sizeof(uint16_t)) : NULL;
+    uint16_t *KV_stage = need_kv_stage ? aligned64_alloc(kv_bytes) : NULL;
 
     // KV target: either mapped PIM-channel physical pool (0x50000000 -> PA 1GiB -> Channels 0xC!)
     // or regular heap (for SDE verification / shared_ddr).
@@ -246,15 +323,20 @@ int main(int argc, char **argv) {
     uint16_t *KV_heap = NULL;
 #ifdef ACE_GEM5_DOORBELL
     if (use_pim_kv_va) {
+        if (kv_bytes > 64u * 1024u * 1024u) {
+            fprintf(stderr, "KV slices exceed the mapped 64 MiB window\n");
+            return 2;
+        }
         KV_pim = (uint16_t *)(uintptr_t)ACE_PIM_KV_VA;
     } else {
         size_t kv_alloc = need_cpu_dec ? (32u * 1024u * 1024u) : (2u * 1024u * 1024u);
-        KV_heap = aligned64_alloc(kv_alloc);
+        KV_heap = aligned64_alloc(kv_alloc > kv_bytes ? kv_alloc : kv_bytes);
         KV_pim = KV_heap;
     }
 #else
     (void)use_pim_kv_va;
-    KV_heap = aligned64_alloc(32u * 1024u * 1024u);
+    size_t kv_alloc = 32u * 1024u * 1024u;
+    KV_heap = aligned64_alloc(kv_alloc > kv_bytes ? kv_alloc : kv_bytes);
     KV_pim = KV_heap;
 #endif
 
@@ -363,17 +445,13 @@ int main(int argc, char **argv) {
         }
         t_prefill_end = hw_cur_tick();
         t_decode_end = t_prefill_end;
-    } else if (strcmp(mode, "mode_c") == 0 || strcmp(mode, "mode_c_unfused") == 0) {
-        // Mode C (Single-Prompt Chunked-Prefill + Online PIM-Layout KV Handoff):
-        //   Single user (B=1): 2 chunks x 32 tokens (= 64 tokens/layer, same FLOPs!) appending
-        //   to cached long prefix `s_dec`, followed immediately by Decode Token 1!
-        //   Causally legal overlap: Chunk 0 prefix KV Attention (PIM) || Chunk 1 QKV/Proj (ACE)!
-        const int is_unfused = (strcmp(mode, "mode_c_unfused") == 0);
+    } else if (mode_c) {
+        // Single-request layout control. Prefix attention and Decode are
+        // timing commands. Decode starts only after both chunks of all layers.
         for (int l = 0; l < num_layers; ++l) {
             // Chunk 0 Prefill on ACE (32 tokens) -> publish KV_0
             uint64_t ta0 = hw_cur_tick();
             ace_prefill_kv_m32(A64, A64, C64, W_kv_m32, KV_pim + (size_t)(2 * l) * 16384u);
-            if (is_unfused) host_unfused_kv_repack(C64, KV_pim + (size_t)(2 * l) * 16384u, 32, 512);
             ace_prefill_proj_m32(A64, A64, C64, W_proj_m32, Out_bf16);
             ace_busy_ticks += (hw_cur_tick() - ta0);
 
@@ -384,7 +462,6 @@ int main(int argc, char **argv) {
 
             uint64_t ta1 = hw_cur_tick();
             ace_prefill_kv_m32(A64 + 32u * 3584u, A64, C64, W_kv_m32, KV_pim + (size_t)(2 * l + 1) * 16384u);
-            if (is_unfused) host_unfused_kv_repack(C64, KV_pim + (size_t)(2 * l + 1) * 16384u, 32, 512);
             ace_prefill_proj_m32(A64 + 32u * 3584u, A64, C64, W_proj_m32, Out_bf16 + 32768u);
             ace_busy_ticks += (hw_cur_tick() - ta1);
 
@@ -408,6 +485,9 @@ int main(int argc, char **argv) {
 
     t_end = hw_cur_tick();
     gem5_m5_work_end();
+#ifndef ACE_GEM5_DOORBELL
+    if (mode_c && !check_mode_c_kv(KV_pim, num_layers, patterned)) return 1;
+#endif
 
     if (t_end <= t_start) {
         uint64_t best = (t_prefill_end > t_decode_end) ? t_prefill_end : t_decode_end;
@@ -422,12 +502,13 @@ int main(int argc, char **argv) {
     printf("EXP2_JSON {\"mode\":\"%s\",\"b_dec\":%d,\"s_dec\":%d,\"layers\":%d,"
            "\"pim_ch_mask\":%u,\"makespan_us\":%.2f,\"prefill_ttft_us\":%.2f,"
            "\"decode_complete_us\":%.2f,\"ace_busy_us\":%.2f,\"barrier_wait_us\":%.2f,"
-           "\"pim_submits\":%llu,\"kv_publishes\":%llu,\"kv0\":%u}\n",
+           "\"pim_submits\":%llu,\"kv_publishes\":%llu,\"kv0\":%u,"
+           "\"kv_fused\":%d,\"kv_panel_cols\":%d}\n",
            mode, b_dec, s_dec, num_layers, pim_ch_mask,
            makespan_us, ttft_us, decode_us, ace_us, wait_us,
            (unsigned long long)g_pim_submit_cnt,
            (unsigned long long)g_kv_publish_cnt,
-           (unsigned)KV_pim[0]);
+           (unsigned)KV_pim[0], !is_unfused, need_m32 ? KV_M32_PANEL : KV_M64_PANEL);
 
     free(A64); free(W_kv_m64); free(W_kv_m32); free(W_proj_m64);
     free(W_proj_m32); free(W_dec_m16); free(C64); free(Out_bf16);

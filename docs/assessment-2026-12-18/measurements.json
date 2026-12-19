@@ -1,0 +1,2182 @@
+{
+  "date": "2026-12-18",
+  "zone": "Asia/Shanghai",
+  "versions": {
+    "ace_compiler": "d3dd2b887e2a2ce6e8b9858fafa41509d0bbefa0",
+    "gem5": "601bdb9efe7eb4eeb2ee4995f9c1edfbce6f3b13",
+    "gem5_base": "9d368896ce119c17e1289dcbb18f33624724b843",
+    "gcc": "Ubuntu 15.2.0-16ubuntu1",
+    "llc": "24.0.0git",
+    "mlir_translate": "22.1.2",
+    "binary_sha256": {
+      "ace_opt": "d4dccd5861943d93de2da17e45673f59cf725cf0020aef31520ede1540b62e75",
+      "gem5_fast": "94d9c1b29df01bd88f8a81453a330d86717cf4f7218646d43e47fc57f098e241",
+      "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+    }
+  },
+  "notes": [
+    "See README.md for the scope of each test. Timings are simulated, not wall-clock hardware measurements.",
+    "exp2_new keys are B_S_guestMode_prefillChannels, 0 means shared. roi_us spans both work markers. guest_metrics are reported by the guest and are provided for comparison only.",
+    "exp2_control_new uses separate kernels for unfused and fused. Host repack uses a 64-column panel in the unfused case. No inspection code in the timed run.",
+    "preexisting_selected contains extracted fields from the remote paths listed. These are preexisting results, not reruns. The separate shared-DDR failure is not included as a successful run."
+  ],
+  "tiny_sde_new": {
+    "layers": 2,
+    "chunk": 64,
+    "weights": "synthetic",
+    "decode": "ace_sw_decode_layer_pim_ref",
+    "prefill_max_abs_diff_printed": [
+      0,
+      0
+    ],
+    "v_pim_mismatches_by_test": [
+      0,
+      0
+    ],
+    "decode_max_abs_diff_printed": [
+      0.000061,
+      0.000069
+    ],
+    "decode_rel_l2_printed": [
+      0.000001,
+      0.000001
+    ],
+    "plan_calls": 14,
+    "profile_calls": 14,
+    "kv_pub_calls": 2,
+    "passed": true
+  },
+  "mode_c_sde_new": [
+    "fusion=1 guest=mode_c host_width=32 row_input=0 width=32 mismatches=0/65536 width=64 mismatches=0/65536",
+    "fusion=1 guest=mode_c host_width=32 row_input=1 width=32 mismatches=61440/65536 width=64 mismatches=0/65536",
+    "fusion=1 guest=mode_c_unfused host_width=32 row_input=0 width=32 mismatches=65536/65536 width=64 mismatches=65536/65536",
+    "fusion=1 guest=mode_c_unfused host_width=32 row_input=1 width=32 mismatches=65536/65536 width=64 mismatches=65536/65536",
+    "fusion=0 guest=mode_c_unfused host_width=32 row_input=0 width=32 mismatches=0/65536 width=64 mismatches=0/65536",
+    "fusion=0 guest=mode_c_unfused host_width=32 row_input=1 width=32 mismatches=0/65536 width=64 mismatches=61440/65536",
+    "fusion=0 guest=mode_c_unfused host_width=64 row_input=0 width=32 mismatches=0/65536 width=64 mismatches=0/65536",
+    "fusion=0 guest=mode_c_unfused host_width=64 row_input=1 width=32 mismatches=61440/65536 width=64 mismatches=0/65536"
+  ],
+  "exp2_new": {
+    "1_1024_mode_a_0": {
+      "dram": "ddr5_4ch",
+      "placement": "shared_ddr",
+      "guest_args": [
+        "mode_a",
+        "1",
+        "1024",
+        "0xF",
+        "0",
+        "2"
+      ],
+      "roi_us": 3936.1955,
+      "roi_metrics": {
+        "sim_seconds": 0.003936,
+        "num_cycles": 7872391,
+        "ipc": 0.701351,
+        "committed_insts": 5521310,
+        "l1d_hit_rate": 26.240991681699157,
+        "l2_hit_rate": 68.11758146513797,
+        "dram_read_bytes_total": 27850624,
+        "dram_write_bytes_total": 4902784,
+        "dram_read_bytes_per_ch": [
+          6961600,
+          6966912,
+          6960192,
+          6961920
+        ],
+        "dram_write_bytes_per_ch": [
+          1221376,
+          1229760,
+          1229440,
+          1222208
+        ],
+        "pim_ops_submitted": 16,
+        "pim_chunks_completed": 512,
+        "pim_busy_ticks": 697363712,
+        "pim_wait_host_ticks": 25195314,
+        "pim_row_conflicts_caused": 344,
+        "host_pkts_blocked_by_pim": 860
+      },
+      "guest_metrics": {
+        "mode": "mode_a",
+        "b_dec": 1,
+        "s_dec": 1024,
+        "layers": 2,
+        "pim_ch_mask": 15,
+        "makespan_us": 3935.8,
+        "prefill_ttft_us": 3935.8,
+        "decode_complete_us": 105.05,
+        "ace_busy_us": 3934.33,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "1_1024_mode_a_1": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a",
+        "1",
+        "1024",
+        "0xE",
+        "1",
+        "2"
+      ],
+      "roi_us": 4124.052,
+      "roi_metrics": {
+        "sim_seconds": 0.004124,
+        "num_cycles": 8248104,
+        "ipc": 0.669404,
+        "committed_insts": 5521310,
+        "l1d_hit_rate": 27.917893761331513,
+        "l2_hit_rate": 68.11114978110747,
+        "dram_read_bytes_total": 27854528,
+        "dram_write_bytes_total": 4895616,
+        "dram_read_bytes_per_ch": [
+          27854528,
+          0,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          4764544,
+          131072,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 12,
+        "pim_chunks_completed": 384,
+        "pim_busy_ticks": 692095104,
+        "pim_wait_host_ticks": 15883140,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "mode_a",
+        "b_dec": 1,
+        "s_dec": 1024,
+        "layers": 2,
+        "pim_ch_mask": 14,
+        "makespan_us": 4123.66,
+        "prefill_ttft_us": 4123.66,
+        "decode_complete_us": 131.28,
+        "ace_busy_us": 4122.31,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "1_1024_mode_a_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a",
+        "1",
+        "1024",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 3616.4765,
+      "roi_metrics": {
+        "sim_seconds": 0.003616,
+        "num_cycles": 7232953,
+        "ipc": 0.763355,
+        "committed_insts": 5521310,
+        "l1d_hit_rate": 26.407312247587136,
+        "l2_hit_rate": 68.11115930645596,
+        "dram_read_bytes_total": 27854336,
+        "dram_write_bytes_total": 4894912,
+        "dram_read_bytes_per_ch": [
+          13923968,
+          13930368,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          2381952,
+          2381888,
+          65536,
+          65536
+        ],
+        "pim_ops_submitted": 8,
+        "pim_chunks_completed": 256,
+        "pim_busy_ticks": 686535168,
+        "pim_wait_host_ticks": 29031820,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "mode_a",
+        "b_dec": 1,
+        "s_dec": 1024,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 3616.09,
+        "prefill_ttft_us": 3616.09,
+        "decode_complete_us": 192.09,
+        "ace_busy_us": 3614.82,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "1_1024_mode_a_staged_1": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a_staged",
+        "1",
+        "1024",
+        "0xE",
+        "1",
+        "2"
+      ],
+      "roi_us": 4262.6175,
+      "roi_metrics": {
+        "sim_seconds": 0.004263,
+        "num_cycles": 8525235,
+        "ipc": 0.650868,
+        "committed_insts": 5548800,
+        "l1d_hit_rate": 28.415100451920413,
+        "l2_hit_rate": 67.90847648796566,
+        "dram_read_bytes_total": 28115456,
+        "dram_write_bytes_total": 4925184,
+        "dram_read_bytes_per_ch": [
+          27984384,
+          131072,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          4925184,
+          0,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 12,
+        "pim_chunks_completed": 384,
+        "pim_busy_ticks": 692095104,
+        "pim_wait_host_ticks": 16494030,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "mode_a_staged",
+        "b_dec": 1,
+        "s_dec": 1024,
+        "layers": 2,
+        "pim_ch_mask": 14,
+        "makespan_us": 4131.96,
+        "prefill_ttft_us": 4131.96,
+        "decode_complete_us": 131.72,
+        "ace_busy_us": 4130.27,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 3,
+        "kv0": 16371
+      }
+    },
+    "1_1024_mode_a_staged_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a_staged",
+        "1",
+        "1024",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 3753.485,
+      "roi_metrics": {
+        "sim_seconds": 0.003753,
+        "num_cycles": 7506970,
+        "ipc": 0.739153,
+        "committed_insts": 5548800,
+        "l1d_hit_rate": 26.895649103414396,
+        "l2_hit_rate": 67.91030547595062,
+        "dram_read_bytes_total": 28113792,
+        "dram_write_bytes_total": 4924608,
+        "dram_read_bytes_per_ch": [
+          13988096,
+          13994624,
+          65536,
+          65536
+        ],
+        "dram_write_bytes_per_ch": [
+          2462464,
+          2462144,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 8,
+        "pim_chunks_completed": 256,
+        "pim_busy_ticks": 686535168,
+        "pim_wait_host_ticks": 29031820,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "mode_a_staged",
+        "b_dec": 1,
+        "s_dec": 1024,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 3622.04,
+        "prefill_ttft_us": 3622.04,
+        "decode_complete_us": 192.51,
+        "ace_busy_us": 3620.35,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 3,
+        "kv0": 16371
+      }
+    },
+    "1_1024_serial_0": {
+      "dram": "ddr5_4ch",
+      "placement": "shared_ddr",
+      "guest_args": [
+        "serial",
+        "1",
+        "1024",
+        "0xF",
+        "0",
+        "2"
+      ],
+      "roi_us": 3629.6405,
+      "roi_metrics": {
+        "sim_seconds": 0.00363,
+        "num_cycles": 7259281,
+        "ipc": 0.80181,
+        "committed_insts": 5820562,
+        "l1d_hit_rate": 27.45378984810628,
+        "l2_hit_rate": 68.11488549842036,
+        "dram_read_bytes_total": 27852096,
+        "dram_write_bytes_total": 4904768,
+        "dram_read_bytes_per_ch": [
+          6962048,
+          6967232,
+          6961088,
+          6961728
+        ],
+        "dram_write_bytes_per_ch": [
+          1222400,
+          1230144,
+          1230208,
+          1222016
+        ],
+        "pim_ops_submitted": 16,
+        "pim_chunks_completed": 512,
+        "pim_busy_ticks": 697363712,
+        "pim_wait_host_ticks": 19548480,
+        "pim_row_conflicts_caused": 21,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "serial",
+        "b_dec": 1,
+        "s_dec": 1024,
+        "layers": 2,
+        "pim_ch_mask": 15,
+        "makespan_us": 3629.54,
+        "prefill_ttft_us": 3526.16,
+        "decode_complete_us": 3629.54,
+        "ace_busy_us": 3525.81,
+        "barrier_wait_us": 102.2,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "1_1024_serial_1": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "serial",
+        "1",
+        "1024",
+        "0xE",
+        "1",
+        "2"
+      ],
+      "roi_us": 4250.0105,
+      "roi_metrics": {
+        "sim_seconds": 0.00425,
+        "num_cycles": 8500021,
+        "ipc": 0.694481,
+        "committed_insts": 5903099,
+        "l1d_hit_rate": 29.45037399572402,
+        "l2_hit_rate": 68.10874339001356,
+        "dram_read_bytes_total": 27855808,
+        "dram_write_bytes_total": 4897152,
+        "dram_read_bytes_per_ch": [
+          27855808,
+          0,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          4766080,
+          131072,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 12,
+        "pim_chunks_completed": 384,
+        "pim_busy_ticks": 692095104,
+        "pim_wait_host_ticks": 15883140,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "serial",
+        "b_dec": 1,
+        "s_dec": 1024,
+        "layers": 2,
+        "pim_ch_mask": 14,
+        "makespan_us": 4249.91,
+        "prefill_ttft_us": 4118.41,
+        "decode_complete_us": 4249.91,
+        "ace_busy_us": 4118.27,
+        "barrier_wait_us": 130.32,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "1_1024_serial_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "serial",
+        "1",
+        "1024",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 3808.816,
+      "roi_metrics": {
+        "sim_seconds": 0.003809,
+        "num_cycles": 7617632,
+        "ipc": 0.798382,
+        "committed_insts": 6081778,
+        "l1d_hit_rate": 28.573690729112272,
+        "l2_hit_rate": 68.11271927446548,
+        "dram_read_bytes_total": 27853376,
+        "dram_write_bytes_total": 4894336,
+        "dram_read_bytes_per_ch": [
+          13922880,
+          13930496,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          2381440,
+          2381824,
+          65536,
+          65536
+        ],
+        "pim_ops_submitted": 8,
+        "pim_chunks_completed": 256,
+        "pim_busy_ticks": 686535168,
+        "pim_wait_host_ticks": 28275480,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "serial",
+        "b_dec": 1,
+        "s_dec": 1024,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 3808.72,
+        "prefill_ttft_us": 3616.34,
+        "decode_complete_us": 3808.72,
+        "ace_busy_us": 3616.21,
+        "barrier_wait_us": 191.19,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "4_16384_mode_a_0": {
+      "dram": "ddr5_4ch",
+      "placement": "shared_ddr",
+      "guest_args": [
+        "mode_a",
+        "4",
+        "16384",
+        "0xF",
+        "0",
+        "2"
+      ],
+      "roi_us": 5660.507,
+      "roi_metrics": {
+        "sim_seconds": 0.005661,
+        "num_cycles": 11321014,
+        "ipc": 0.487705,
+        "committed_insts": 5521310,
+        "l1d_hit_rate": 26.242955838578798,
+        "l2_hit_rate": 68.1138596559357,
+        "dram_read_bytes_total": 27851648,
+        "dram_write_bytes_total": 4903936,
+        "dram_read_bytes_per_ch": [
+          6961600,
+          6967680,
+          6960640,
+          6961728
+        ],
+        "dram_write_bytes_per_ch": [
+          1221696,
+          1230400,
+          1229888,
+          1221952
+        ],
+        "pim_ops_submitted": 16,
+        "pim_chunks_completed": 768,
+        "pim_busy_ticks": 15848883968,
+        "pim_wait_host_ticks": 99522009,
+        "pim_row_conflicts_caused": 408,
+        "host_pkts_blocked_by_pim": 1069
+      },
+      "guest_metrics": {
+        "mode": "mode_a",
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 15,
+        "makespan_us": 5659.9,
+        "prefill_ttft_us": 5659.9,
+        "decode_complete_us": 2015.74,
+        "ace_busy_us": 5658.41,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "4_16384_mode_a_1": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a",
+        "4",
+        "16384",
+        "0xE",
+        "1",
+        "2"
+      ],
+      "roi_us": 4641.2645,
+      "roi_metrics": {
+        "sim_seconds": 0.004641,
+        "num_cycles": 9282529,
+        "ipc": 0.594807,
+        "committed_insts": 5521310,
+        "l1d_hit_rate": 27.94585151616221,
+        "l2_hit_rate": 68.11258639651871,
+        "dram_read_bytes_total": 27852416,
+        "dram_write_bytes_total": 4893888,
+        "dram_read_bytes_per_ch": [
+          27852416,
+          0,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          4762816,
+          131072,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 12,
+        "pim_chunks_completed": 576,
+        "pim_busy_ticks": 15838617408,
+        "pim_wait_host_ticks": 65011569,
+        "pim_row_conflicts_caused": 87,
+        "host_pkts_blocked_by_pim": 2278
+      },
+      "guest_metrics": {
+        "mode": "mode_a",
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 14,
+        "makespan_us": 4640.87,
+        "prefill_ttft_us": 4640.87,
+        "decode_complete_us": 2676.83,
+        "ace_busy_us": 4639.58,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "4_16384_mode_a_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a",
+        "4",
+        "16384",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 4457.6785,
+      "roi_metrics": {
+        "sim_seconds": 0.004458,
+        "num_cycles": 8915357,
+        "ipc": 0.619303,
+        "committed_insts": 5521310,
+        "l1d_hit_rate": 26.39488223456373,
+        "l2_hit_rate": 68.11017593066818,
+        "dram_read_bytes_total": 27854848,
+        "dram_write_bytes_total": 4895936,
+        "dram_read_bytes_per_ch": [
+          13924288,
+          13930560,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          2382848,
+          2382016,
+          65536,
+          65536
+        ],
+        "pim_ops_submitted": 8,
+        "pim_chunks_completed": 384,
+        "pim_busy_ticks": 15828292480,
+        "pim_wait_host_ticks": 52874582,
+        "pim_row_conflicts_caused": 121,
+        "host_pkts_blocked_by_pim": 4435
+      },
+      "guest_metrics": {
+        "mode": "mode_a",
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 4457.29,
+        "prefill_ttft_us": 4457.29,
+        "decode_complete_us": 3994.29,
+        "ace_busy_us": 4455.94,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "4_16384_mode_a_staged_1": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a_staged",
+        "4",
+        "16384",
+        "0xE",
+        "1",
+        "2"
+      ],
+      "roi_us": 4266.425,
+      "roi_metrics": {
+        "sim_seconds": 0.004266,
+        "num_cycles": 8532850,
+        "ipc": 0.650288,
+        "committed_insts": 5548809,
+        "l1d_hit_rate": 28.42986734138502,
+        "l2_hit_rate": 67.90771709981803,
+        "dram_read_bytes_total": 28116224,
+        "dram_write_bytes_total": 4926400,
+        "dram_read_bytes_per_ch": [
+          27985152,
+          131072,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          4926400,
+          0,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 12,
+        "pim_chunks_completed": 576,
+        "pim_busy_ticks": 15838617408,
+        "pim_wait_host_ticks": 58034550,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "mode_a_staged",
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 14,
+        "makespan_us": 4135.38,
+        "prefill_ttft_us": 4135.38,
+        "decode_complete_us": 2669.72,
+        "ace_busy_us": 4133.44,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 3,
+        "kv0": 16371
+      }
+    },
+    "4_16384_mode_a_staged_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a_staged",
+        "4",
+        "16384",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 4117.9255,
+      "roi_metrics": {
+        "sim_seconds": 0.004118,
+        "num_cycles": 8235851,
+        "ipc": 0.8038,
+        "committed_insts": 6619978,
+        "l1d_hit_rate": 30.9041845144573,
+        "l2_hit_rate": 67.91071761212346,
+        "dram_read_bytes_total": 28113472,
+        "dram_write_bytes_total": 4923904,
+        "dram_read_bytes_per_ch": [
+          13988544,
+          13993856,
+          65536,
+          65536
+        ],
+        "dram_write_bytes_per_ch": [
+          2462336,
+          2461568,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 8,
+        "pim_chunks_completed": 384,
+        "pim_busy_ticks": 15828292480,
+        "pim_wait_host_ticks": 38689700,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "mode_a_staged",
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 3986.93,
+        "prefill_ttft_us": 3621.89,
+        "decode_complete_us": 3986.93,
+        "ace_busy_us": 3620.05,
+        "barrier_wait_us": 365.06,
+        "pim_submits": 4,
+        "kv_publishes": 3,
+        "kv0": 16371
+      }
+    },
+    "4_16384_serial_0": {
+      "dram": "ddr5_4ch",
+      "placement": "shared_ddr",
+      "guest_args": [
+        "serial",
+        "4",
+        "16384",
+        "0xF",
+        "0",
+        "2"
+      ],
+      "roi_us": 5538.232,
+      "roi_metrics": {
+        "sim_seconds": 0.005538,
+        "num_cycles": 11076464,
+        "ipc": 1.030885,
+        "committed_insts": 11418566,
+        "l1d_hit_rate": 44.39969584370541,
+        "l2_hit_rate": 68.11388312319168,
+        "dram_read_bytes_total": 27852992,
+        "dram_write_bytes_total": 4904704,
+        "dram_read_bytes_per_ch": [
+          6961152,
+          6968192,
+          6960896,
+          6962752
+        ],
+        "dram_write_bytes_per_ch": [
+          1221824,
+          1230336,
+          1229888,
+          1222656
+        ],
+        "pim_ops_submitted": 16,
+        "pim_chunks_completed": 768,
+        "pim_busy_ticks": 15848883968,
+        "pim_wait_host_ticks": 76564880,
+        "pim_row_conflicts_caused": 11,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "serial",
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 15,
+        "makespan_us": 5538.13,
+        "prefill_ttft_us": 3527.54,
+        "decode_complete_us": 5538.13,
+        "ace_busy_us": 3527.18,
+        "barrier_wait_us": 2009.35,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "4_16384_serial_1": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "serial",
+        "4",
+        "16384",
+        "0xE",
+        "1",
+        "2"
+      ],
+      "roi_us": 6790.6075,
+      "roi_metrics": {
+        "sim_seconds": 0.006791,
+        "num_cycles": 13581215,
+        "ipc": 0.983144,
+        "committed_insts": 13352290,
+        "l1d_hit_rate": 49.69488871454475,
+        "l2_hit_rate": 68.10992006213318,
+        "dram_read_bytes_total": 27855168,
+        "dram_write_bytes_total": 4896704,
+        "dram_read_bytes_per_ch": [
+          27855168,
+          0,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          4765632,
+          131072,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 12,
+        "pim_chunks_completed": 576,
+        "pim_busy_ticks": 15838617408,
+        "pim_wait_host_ticks": 57423660,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "serial",
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 14,
+        "makespan_us": 6790.51,
+        "prefill_ttft_us": 4121.19,
+        "decode_complete_us": 6790.51,
+        "ace_busy_us": 4121.04,
+        "barrier_wait_us": 2668.13,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "4_16384_serial_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "serial",
+        "4",
+        "16384",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 7602.3755,
+      "roi_metrics": {
+        "sim_seconds": 0.007602,
+        "num_cycles": 15204751,
+        "ipc": 1.132404,
+        "committed_insts": 17217924,
+        "l1d_hit_rate": 55.29975815389627,
+        "l2_hit_rate": 68.11165200774906,
+        "dram_read_bytes_total": 27853696,
+        "dram_write_bytes_total": 4895232,
+        "dram_read_bytes_per_ch": [
+          13923392,
+          13930304,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          2382208,
+          2381952,
+          65536,
+          65536
+        ],
+        "pim_ops_submitted": 8,
+        "pim_chunks_completed": 384,
+        "pim_busy_ticks": 15828292480,
+        "pim_wait_host_ticks": 38282440,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "serial",
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 7602.28,
+        "prefill_ttft_us": 3616,
+        "decode_complete_us": 7602.28,
+        "ace_busy_us": 3615.86,
+        "barrier_wait_us": 3985.09,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "8_16384_mode_a_0": {
+      "dram": "ddr5_4ch",
+      "placement": "shared_ddr",
+      "guest_args": [
+        "mode_a",
+        "8",
+        "16384",
+        "0xF",
+        "0",
+        "2"
+      ],
+      "roi_us": 7625.3335,
+      "roi_metrics": {
+        "sim_seconds": 0.007625,
+        "num_cycles": 15250667,
+        "ipc": 0.362037,
+        "committed_insts": 5521310,
+        "l1d_hit_rate": 26.23688196714812,
+        "l2_hit_rate": 68.11474106621475,
+        "dram_read_bytes_total": 27851840,
+        "dram_write_bytes_total": 4903744,
+        "dram_read_bytes_per_ch": [
+          6961152,
+          6968128,
+          6960576,
+          6961984
+        ],
+        "dram_write_bytes_per_ch": [
+          1221312,
+          1230336,
+          1229952,
+          1222144
+        ],
+        "pim_ops_submitted": 16,
+        "pim_chunks_completed": 768,
+        "pim_busy_ticks": 31682619136,
+        "pim_wait_host_ticks": 102311819,
+        "pim_row_conflicts_caused": 393,
+        "host_pkts_blocked_by_pim": 1464
+      },
+      "guest_metrics": {
+        "mode": "mode_a",
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 15,
+        "makespan_us": 7624.94,
+        "prefill_ttft_us": 7624.94,
+        "decode_complete_us": 3995.41,
+        "ace_busy_us": 7623.46,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "8_16384_mode_a_1": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a",
+        "8",
+        "16384",
+        "0xE",
+        "1",
+        "2"
+      ],
+      "roi_us": 6519.2535,
+      "roi_metrics": {
+        "sim_seconds": 0.006519,
+        "num_cycles": 13038507,
+        "ipc": 0.423462,
+        "committed_insts": 5521310,
+        "l1d_hit_rate": 27.96509892214973,
+        "l2_hit_rate": 68.11128565692565,
+        "dram_read_bytes_total": 27854144,
+        "dram_write_bytes_total": 4895168,
+        "dram_read_bytes_per_ch": [
+          27854144,
+          0,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          4764096,
+          131072,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 12,
+        "pim_chunks_completed": 576,
+        "pim_busy_ticks": 31665873216,
+        "pim_wait_host_ticks": 71276460,
+        "pim_row_conflicts_caused": 176,
+        "host_pkts_blocked_by_pim": 4715
+      },
+      "guest_metrics": {
+        "mode": "mode_a",
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 14,
+        "makespan_us": 6518.86,
+        "prefill_ttft_us": 6518.86,
+        "decode_complete_us": 5321.8,
+        "ace_busy_us": 6517.56,
+        "barrier_wait_us": 0.1,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "8_16384_mode_a_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a",
+        "8",
+        "16384",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 7951.0555,
+      "roi_metrics": {
+        "sim_seconds": 0.007951,
+        "num_cycles": 15902111,
+        "ipc": 0.866865,
+        "committed_insts": 13784989,
+        "l1d_hit_rate": 49.47670458229352,
+        "l2_hit_rate": 68.11128134449693,
+        "dram_read_bytes_total": 27853760,
+        "dram_write_bytes_total": 4894656,
+        "dram_read_bytes_per_ch": [
+          13923648,
+          13930112,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          2381824,
+          2381760,
+          65536,
+          65536
+        ],
+        "pim_ops_submitted": 8,
+        "pim_chunks_completed": 384,
+        "pim_busy_ticks": 31649010560,
+        "pim_wait_host_ticks": 54854511,
+        "pim_row_conflicts_caused": 128,
+        "host_pkts_blocked_by_pim": 4539
+      },
+      "guest_metrics": {
+        "mode": "mode_a",
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 7950.59,
+        "prefill_ttft_us": 5135.33,
+        "decode_complete_us": 7950.59,
+        "ace_busy_us": 5133.99,
+        "barrier_wait_us": 2815.43,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "8_16384_mode_a_staged_1": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a_staged",
+        "8",
+        "16384",
+        "0xE",
+        "1",
+        "2"
+      ],
+      "roi_us": 5438.693,
+      "roi_metrics": {
+        "sim_seconds": 0.005439,
+        "num_cycles": 10877386,
+        "ipc": 0.826482,
+        "committed_insts": 8989969,
+        "l1d_hit_rate": 39.747574133134286,
+        "l2_hit_rate": 67.90771709981803,
+        "dram_read_bytes_total": 28116224,
+        "dram_write_bytes_total": 4926400,
+        "dram_read_bytes_per_ch": [
+          27985152,
+          131072,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          4926400,
+          0,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 12,
+        "pim_chunks_completed": 576,
+        "pim_busy_ticks": 31665873216,
+        "pim_wait_host_ticks": 58034550,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "mode_a_staged",
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 14,
+        "makespan_us": 5307.59,
+        "prefill_ttft_us": 4135.38,
+        "decode_complete_us": 5307.59,
+        "ace_busy_us": 4133.44,
+        "barrier_wait_us": 1172.48,
+        "pim_submits": 4,
+        "kv_publishes": 3,
+        "kv0": 16371
+      }
+    },
+    "8_16384_mode_a_staged_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_a_staged",
+        "8",
+        "16384",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 8072.18,
+      "roi_metrics": {
+        "sim_seconds": 0.008072,
+        "num_cycles": 16144360,
+        "ipc": 1.129161,
+        "committed_insts": 18229578,
+        "l1d_hit_rate": 56.780738356062166,
+        "l2_hit_rate": 67.91071761212346,
+        "dram_read_bytes_total": 28113472,
+        "dram_write_bytes_total": 4923904,
+        "dram_read_bytes_per_ch": [
+          13988544,
+          13993856,
+          65536,
+          65536
+        ],
+        "dram_write_bytes_per_ch": [
+          2462336,
+          2461568,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 8,
+        "pim_chunks_completed": 384,
+        "pim_busy_ticks": 31649010560,
+        "pim_wait_host_ticks": 38689700,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "mode_a_staged",
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 7942.11,
+        "prefill_ttft_us": 3621.89,
+        "decode_complete_us": 7942.11,
+        "ace_busy_us": 3620.05,
+        "barrier_wait_us": 4320.26,
+        "pim_submits": 4,
+        "kv_publishes": 3,
+        "kv0": 16371
+      }
+    },
+    "8_16384_serial_0": {
+      "dram": "ddr5_4ch",
+      "placement": "shared_ddr",
+      "guest_args": [
+        "serial",
+        "8",
+        "16384",
+        "0xF",
+        "0",
+        "2"
+      ],
+      "roi_us": 7517.6155,
+      "roi_metrics": {
+        "sim_seconds": 0.007518,
+        "num_cycles": 15035231,
+        "ipc": 1.145896,
+        "committed_insts": 17228808,
+        "l1d_hit_rate": 55.2418508001127,
+        "l2_hit_rate": 68.11388312319168,
+        "dram_read_bytes_total": 27852992,
+        "dram_write_bytes_total": 4904704,
+        "dram_read_bytes_per_ch": [
+          6961152,
+          6968192,
+          6960896,
+          6962752
+        ],
+        "dram_write_bytes_per_ch": [
+          1221824,
+          1230336,
+          1229888,
+          1222656
+        ],
+        "pim_ops_submitted": 16,
+        "pim_chunks_completed": 768,
+        "pim_busy_ticks": 31682619136,
+        "pim_wait_host_ticks": 76564880,
+        "pim_row_conflicts_caused": 11,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "serial",
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 15,
+        "makespan_us": 7517.52,
+        "prefill_ttft_us": 3527.54,
+        "decode_complete_us": 7517.52,
+        "ace_busy_us": 3527.18,
+        "barrier_wait_us": 3988.8,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "8_16384_serial_1": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "serial",
+        "8",
+        "16384",
+        "0xE",
+        "1",
+        "2"
+      ],
+      "roi_us": 9428.2315,
+      "roi_metrics": {
+        "sim_seconds": 0.009428,
+        "num_cycles": 18856463,
+        "ipc": 1.118685,
+        "committed_insts": 21094442,
+        "l1d_hit_rate": 61.26565065359887,
+        "l2_hit_rate": 68.10992006213318,
+        "dram_read_bytes_total": 27855168,
+        "dram_write_bytes_total": 4896704,
+        "dram_read_bytes_per_ch": [
+          27855168,
+          0,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          4765632,
+          131072,
+          0,
+          0
+        ],
+        "pim_ops_submitted": 12,
+        "pim_chunks_completed": 576,
+        "pim_busy_ticks": 31665873216,
+        "pim_wait_host_ticks": 57423660,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "serial",
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 14,
+        "makespan_us": 9428.13,
+        "prefill_ttft_us": 4121.19,
+        "decode_complete_us": 9428.13,
+        "ace_busy_us": 4121.04,
+        "barrier_wait_us": 5305.76,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    },
+    "8_16384_serial_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "serial",
+        "8",
+        "16384",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 11557.5755,
+      "roi_metrics": {
+        "sim_seconds": 0.011558,
+        "num_cycles": 23115151,
+        "ipc": 1.247127,
+        "committed_insts": 28827524,
+        "l1d_hit_rate": 67.83661281405179,
+        "l2_hit_rate": 68.11165200774906,
+        "dram_read_bytes_total": 27853696,
+        "dram_write_bytes_total": 4895232,
+        "dram_read_bytes_per_ch": [
+          13923392,
+          13930304,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          2382208,
+          2381952,
+          65536,
+          65536
+        ],
+        "pim_ops_submitted": 8,
+        "pim_chunks_completed": 384,
+        "pim_busy_ticks": 31649010560,
+        "pim_wait_host_ticks": 38282440,
+        "pim_row_conflicts_caused": 0,
+        "host_pkts_blocked_by_pim": 0
+      },
+      "guest_metrics": {
+        "mode": "serial",
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 11557.48,
+        "prefill_ttft_us": 3616,
+        "decode_complete_us": 11557.48,
+        "ace_busy_us": 3615.86,
+        "barrier_wait_us": 7940.29,
+        "pim_submits": 4,
+        "kv_publishes": 2,
+        "kv0": 16371
+      }
+    }
+  },
+  "exp2_control_new": {
+    "control_fused_0": {
+      "dram": "ddr5_4ch",
+      "placement": "shared_ddr",
+      "guest_args": [
+        "mode_c",
+        "1",
+        "16384",
+        "0xF",
+        "0",
+        "2"
+      ],
+      "roi_us": 5712.1075,
+      "roi_metrics": {
+        "sim_seconds": 0.005712,
+        "num_cycles": 11424215,
+        "ipc": 0.781479,
+        "committed_insts": 8927784,
+        "l1d_hit_rate": 48.33762082814382,
+        "l2_hit_rate": 43.52515220747506,
+        "dram_read_bytes_total": 49374720,
+        "dram_write_bytes_total": 4508736,
+        "dram_read_bytes_per_ch": [
+          12339904,
+          12353088,
+          12341888,
+          12339840
+        ],
+        "dram_write_bytes_per_ch": [
+          1126400,
+          1127808,
+          1127296,
+          1127232
+        ],
+        "pim_ops_submitted": 32,
+        "pim_chunks_completed": 1280,
+        "pim_busy_ticks": 11674496512,
+        "pim_wait_host_ticks": 119624711,
+        "pim_row_conflicts_caused": 291,
+        "host_pkts_blocked_by_pim": 686
+      },
+      "guest_metrics": {
+        "mode": "mode_c",
+        "b_dec": 1,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 15,
+        "makespan_us": 5712.01,
+        "prefill_ttft_us": 5158.6,
+        "decode_complete_us": 5712.01,
+        "ace_busy_us": 4678.27,
+        "barrier_wait_us": 1028.97,
+        "pim_submits": 8,
+        "kv_publishes": 4,
+        "kv0": 16371
+      }
+    },
+    "control_unfused_0": {
+      "dram": "ddr5_4ch",
+      "placement": "shared_ddr",
+      "guest_args": [
+        "mode_c_unfused",
+        "1",
+        "16384",
+        "0xF",
+        "0",
+        "2"
+      ],
+      "roi_us": 5872.1275,
+      "roi_metrics": {
+        "sim_seconds": 0.005872,
+        "num_cycles": 11744255,
+        "ipc": 0.815891,
+        "committed_insts": 9582027,
+        "l1d_hit_rate": 48.31084386559246,
+        "l2_hit_rate": 43.603481261192215,
+        "dram_read_bytes_total": 49542400,
+        "dram_write_bytes_total": 4584896,
+        "dram_read_bytes_per_ch": [
+          12382848,
+          12395072,
+          12382720,
+          12381760
+        ],
+        "dram_write_bytes_per_ch": [
+          1145344,
+          1147136,
+          1146112,
+          1146304
+        ],
+        "pim_ops_submitted": 32,
+        "pim_chunks_completed": 1280,
+        "pim_busy_ticks": 11674496512,
+        "pim_wait_host_ticks": 120466673,
+        "pim_row_conflicts_caused": 271,
+        "host_pkts_blocked_by_pim": 381
+      },
+      "guest_metrics": {
+        "mode": "mode_c_unfused",
+        "b_dec": 1,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 15,
+        "makespan_us": 5872.03,
+        "prefill_ttft_us": 5318.67,
+        "decode_complete_us": 5872.03,
+        "ace_busy_us": 4837.81,
+        "barrier_wait_us": 1029.2,
+        "pim_submits": 8,
+        "kv_publishes": 4,
+        "kv0": 16371
+      }
+    },
+    "control_fused_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_c",
+        "1",
+        "16384",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 6694.933,
+      "roi_metrics": {
+        "sim_seconds": 0.006695,
+        "num_cycles": 13389866,
+        "ipc": 0.884466,
+        "committed_insts": 11842882,
+        "l1d_hit_rate": 54.766160583312015,
+        "l2_hit_rate": 43.51662317962054,
+        "dram_read_bytes_total": 49377216,
+        "dram_write_bytes_total": 4504448,
+        "dram_read_bytes_per_ch": [
+          24680960,
+          24696256,
+          0,
+          0
+        ],
+        "dram_write_bytes_per_ch": [
+          2186176,
+          2187200,
+          65536,
+          65536
+        ],
+        "pim_ops_submitted": 16,
+        "pim_chunks_completed": 640,
+        "pim_busy_ticks": 11652810112,
+        "pim_wait_host_ticks": 77793474,
+        "pim_row_conflicts_caused": 26,
+        "host_pkts_blocked_by_pim": 1528
+      },
+      "guest_metrics": {
+        "mode": "mode_c",
+        "b_dec": 1,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 6694.83,
+        "prefill_ttft_us": 5615.05,
+        "decode_complete_us": 6694.83,
+        "ace_busy_us": 4668.81,
+        "barrier_wait_us": 2022.09,
+        "pim_submits": 8,
+        "kv_publishes": 4,
+        "kv0": 16371
+      }
+    },
+    "control_unfused_2": {
+      "dram": "ddr5_4ch",
+      "placement": "isolated_ch",
+      "guest_args": [
+        "mode_c_unfused",
+        "1",
+        "16384",
+        "0xC",
+        "1",
+        "2"
+      ],
+      "roi_us": 6922.9515,
+      "roi_metrics": {
+        "sim_seconds": 0.006923,
+        "num_cycles": 13845903,
+        "ipc": 0.902586,
+        "committed_insts": 12497125,
+        "l1d_hit_rate": 54.70660552993421,
+        "l2_hit_rate": 43.60332606642806,
+        "dram_read_bytes_total": 49536320,
+        "dram_write_bytes_total": 4576448,
+        "dram_read_bytes_per_ch": [
+          24696768,
+          24708480,
+          65536,
+          65536
+        ],
+        "dram_write_bytes_per_ch": [
+          2221568,
+          2223808,
+          65536,
+          65536
+        ],
+        "pim_ops_submitted": 16,
+        "pim_chunks_completed": 640,
+        "pim_busy_ticks": 11652810112,
+        "pim_wait_host_ticks": 73346488,
+        "pim_row_conflicts_caused": 4,
+        "host_pkts_blocked_by_pim": 8
+      },
+      "guest_metrics": {
+        "mode": "mode_c_unfused",
+        "b_dec": 1,
+        "s_dec": 16384,
+        "layers": 2,
+        "pim_ch_mask": 12,
+        "makespan_us": 6922.85,
+        "prefill_ttft_us": 5843.07,
+        "decode_complete_us": 6922.85,
+        "ace_busy_us": 4896.81,
+        "barrier_wait_us": 2022.1,
+        "pim_submits": 8,
+        "kv_publishes": 4,
+        "kv0": 16371
+      }
+    }
+  },
+  "azure_conv_analytical_new": {
+    "model": "Qwen2.5-7B",
+    "hw": "ddr5_4ch_rank",
+    "calibration_slice": [
+      0,
+      2000
+    ],
+    "test_slice": [
+      2000,
+      12000
+    ],
+    "eps": 0.02,
+    "max_batch": 128,
+    "ttft_slo_ms": 6000,
+    "tpot_slo_ms": 120,
+    "observed_peak_batch_for_synthetic_129_simultaneous_requests": 129,
+    "runs": [
+      {
+        "qps": 0.18,
+        "chunk": 128,
+        "policy": "cpu_only",
+        "peak_batch": 21,
+        "goodput_rps": 0.02331,
+        "slo_pct": 12.95,
+        "ttft_p95_ms": 18507.33973,
+        "tpot_p95_ms": 261.54263
+      },
+      {
+        "qps": 0.18,
+        "chunk": 128,
+        "policy": "serial_hetero",
+        "peak_batch": 21,
+        "goodput_rps": 0.1079,
+        "slo_pct": 59.94,
+        "ttft_p95_ms": 18731.18746,
+        "tpot_p95_ms": 263.43109
+      },
+      {
+        "qps": 0.18,
+        "chunk": 128,
+        "policy": "static_iso_pingpong",
+        "peak_batch": 10,
+        "goodput_rps": 0.10022,
+        "slo_pct": 55.68,
+        "ttft_p95_ms": 29943.65489,
+        "tpot_p95_ms": 60.3195
+      },
+      {
+        "qps": 0.18,
+        "chunk": 128,
+        "policy": "ace_compiler",
+        "peak_batch": 9,
+        "goodput_rps": 0.10719,
+        "slo_pct": 59.55,
+        "ttft_p95_ms": 24569.08236,
+        "tpot_p95_ms": 60.31228
+      },
+      {
+        "qps": 0.18,
+        "chunk": 256,
+        "policy": "cpu_only",
+        "peak_batch": 30,
+        "goodput_rps": 0.02127,
+        "slo_pct": 11.82,
+        "ttft_p95_ms": 15259.2085,
+        "tpot_p95_ms": 433.34928
+      },
+      {
+        "qps": 0.18,
+        "chunk": 256,
+        "policy": "serial_hetero",
+        "peak_batch": 30,
+        "goodput_rps": 0.11461,
+        "slo_pct": 63.67,
+        "ttft_p95_ms": 15199.40476,
+        "tpot_p95_ms": 407.05597
+      },
+      {
+        "qps": 0.18,
+        "chunk": 256,
+        "policy": "static_iso_pingpong",
+        "peak_batch": 10,
+        "goodput_rps": 0.12436,
+        "slo_pct": 69.09,
+        "ttft_p95_ms": 15481.76328,
+        "tpot_p95_ms": 60.4438
+      },
+      {
+        "qps": 0.18,
+        "chunk": 256,
+        "policy": "ace_compiler",
+        "peak_batch": 10,
+        "goodput_rps": 0.12584,
+        "slo_pct": 69.91,
+        "ttft_p95_ms": 14997.89387,
+        "tpot_p95_ms": 60.42504
+      },
+      {
+        "qps": 0.3,
+        "chunk": 128,
+        "policy": "cpu_only",
+        "peak_batch": 33,
+        "goodput_rps": 0.00524,
+        "slo_pct": 1.78,
+        "ttft_p95_ms": 957709.96098,
+        "tpot_p95_ms": 288.53099
+      },
+      {
+        "qps": 0.3,
+        "chunk": 128,
+        "policy": "serial_hetero",
+        "peak_batch": 36,
+        "goodput_rps": 0.06625,
+        "slo_pct": 22.83,
+        "ttft_p95_ms": 1413477.18442,
+        "tpot_p95_ms": 308.08006
+      },
+      {
+        "qps": 0.3,
+        "chunk": 128,
+        "policy": "static_iso_pingpong",
+        "peak_batch": 14,
+        "goodput_rps": 0.06378,
+        "slo_pct": 22.74,
+        "ttft_p95_ms": 2549944.68301,
+        "tpot_p95_ms": 60.37717
+      },
+      {
+        "qps": 0.3,
+        "chunk": 128,
+        "policy": "ace_compiler",
+        "peak_batch": 12,
+        "goodput_rps": 0.06732,
+        "slo_pct": 23.77,
+        "ttft_p95_ms": 2230491.43332,
+        "tpot_p95_ms": 60.3724
+      },
+      {
+        "qps": 0.3,
+        "chunk": 256,
+        "policy": "cpu_only",
+        "peak_batch": 54,
+        "goodput_rps": 0.00526,
+        "slo_pct": 1.76,
+        "ttft_p95_ms": 549597.01155,
+        "tpot_p95_ms": 529.52868
+      },
+      {
+        "qps": 0.3,
+        "chunk": 256,
+        "policy": "serial_hetero",
+        "peak_batch": 54,
+        "goodput_rps": 0.0777,
+        "slo_pct": 26.42,
+        "ttft_p95_ms": 1005590.8619,
+        "tpot_p95_ms": 573.86163
+      },
+      {
+        "qps": 0.3,
+        "chunk": 256,
+        "policy": "static_iso_pingpong",
+        "peak_batch": 15,
+        "goodput_rps": 0.11585,
+        "slo_pct": 38.62,
+        "ttft_p95_ms": 254494.59238,
+        "tpot_p95_ms": 60.6232
+      },
+      {
+        "qps": 0.3,
+        "chunk": 256,
+        "policy": "ace_compiler",
+        "peak_batch": 13,
+        "goodput_rps": 0.11739,
+        "slo_pct": 39.13,
+        "ttft_p95_ms": 228266.18418,
+        "tpot_p95_ms": 60.5891
+      }
+    ]
+  },
+  "preexisting_selected": {
+    "experiments/exp1_pillar1_codegen/results/gem5_runs/kv_ddr5_4ch_V0_base/summary.json": {
+      "roi_us": null,
+      "cycles": 3074029,
+      "guest": {}
+    },
+    "experiments/exp1_pillar1_codegen/results/gem5_runs/kv_ddr5_4ch_V1_tilepack_cache/summary.json": {
+      "roi_us": null,
+      "cycles": 1375244,
+      "guest": {}
+    },
+    "experiments/exp1_pillar1_codegen/results/gem5_runs/kv_ddr5_4ch_V2_swp_interleave/summary.json": {
+      "roi_us": null,
+      "cycles": 1371417,
+      "guest": {}
+    },
+    "experiments/exp1_pillar1_codegen/results/gem5_runs/kv_ddr5_4ch_V3_swp_prefetch/summary.json": {
+      "roi_us": null,
+      "cycles": 1300196,
+      "guest": {}
+    },
+    "experiments/exp1_pillar1_codegen/results/gem5_runs/kv_ddr5_4ch_V3_unfused_repack/summary.json": {
+      "roi_us": null,
+      "cycles": 1509667,
+      "guest": {}
+    },
+    "experiments/exp1_pillar1_codegen/results/gem5_runs/kv_ddr5_4ch_V4_full_fused/summary.json": {
+      "roi_us": null,
+      "cycles": 1297185,
+      "guest": {}
+    },
+    "experiments/exp3_compiler_ablation/results/gem5_runs/r4_bal_b4_16k_C0/summary.json": {
+      "roi_us": 5870.8575,
+      "cycles": 11741715,
+      "guest": {
+        "pim_ch_mask": 15,
+        "epoch_staged_kv": 0,
+        "kv_fused": 0,
+        "plan_verified": 1,
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "est_makespan_us": 5611.99,
+        "makespan_us": 5870.49,
+        "prefill_ttft_us": 5870.49,
+        "decode_complete_us": 2015.37
+      }
+    },
+    "experiments/exp3_compiler_ablation/results/gem5_runs/r4_bal_b4_16k_C1/summary.json": {
+      "roi_us": 5675.332,
+      "cycles": 11350664,
+      "guest": {
+        "pim_ch_mask": 15,
+        "epoch_staged_kv": 0,
+        "kv_fused": 1,
+        "plan_verified": 1,
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "est_makespan_us": 5611.99,
+        "makespan_us": 5674.97,
+        "prefill_ttft_us": 5674.97,
+        "decode_complete_us": 2015.22
+      }
+    },
+    "experiments/exp3_compiler_ablation/results/gem5_runs/r4_bal_b4_16k_C2/summary.json": {
+      "roi_us": 7059.85,
+      "cycles": 14119700,
+      "guest": {
+        "pim_ch_mask": 12,
+        "epoch_staged_kv": 0,
+        "kv_fused": 0,
+        "plan_verified": 1,
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "est_makespan_us": 4490.1,
+        "makespan_us": 7059.49,
+        "prefill_ttft_us": 7059.49,
+        "decode_complete_us": 3993.82
+      }
+    },
+    "experiments/exp3_compiler_ablation/results/gem5_runs/r4_bal_b4_16k_C3/summary.json": {
+      "roi_us": 4117.0685,
+      "cycles": 8234137,
+      "guest": {
+        "pim_ch_mask": 12,
+        "epoch_staged_kv": 1,
+        "kv_fused": 1,
+        "plan_verified": 1,
+        "b_dec": 4,
+        "s_dec": 16384,
+        "layers": 2,
+        "est_makespan_us": 4044.67,
+        "makespan_us": 3986.04,
+        "prefill_ttft_us": 3632.58,
+        "decode_complete_us": 3986.04
+      }
+    },
+    "experiments/exp3_compiler_ablation/results/gem5_runs/r5_heavy_b8_16k_C0/summary.json": {
+      "roi_us": 7933.14,
+      "cycles": 15866280,
+      "guest": {
+        "pim_ch_mask": 15,
+        "epoch_staged_kv": 0,
+        "kv_fused": 0,
+        "plan_verified": 1,
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "est_makespan_us": 7561.68,
+        "makespan_us": 7932.78,
+        "prefill_ttft_us": 7932.78,
+        "decode_complete_us": 3995.41
+      }
+    },
+    "experiments/exp3_compiler_ablation/results/gem5_runs/r5_heavy_b8_16k_C1/summary.json": {
+      "roi_us": 7587.6105,
+      "cycles": 15175221,
+      "guest": {
+        "pim_ch_mask": 15,
+        "epoch_staged_kv": 0,
+        "kv_fused": 1,
+        "plan_verified": 1,
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "est_makespan_us": 7561.68,
+        "makespan_us": 7587.25,
+        "prefill_ttft_us": 7587.25,
+        "decode_complete_us": 3996.23
+      }
+    },
+    "experiments/exp3_compiler_ablation/results/gem5_runs/r5_heavy_b8_16k_C2/summary.json": {
+      "roi_us": 8805.6975,
+      "cycles": 17611395,
+      "guest": {
+        "pim_ch_mask": 14,
+        "epoch_staged_kv": 0,
+        "kv_fused": 0,
+        "plan_verified": 1,
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "est_makespan_us": 5219.47,
+        "makespan_us": 8805.33,
+        "prefill_ttft_us": 8805.33,
+        "decode_complete_us": 5315.11
+      }
+    },
+    "experiments/exp3_compiler_ablation/results/gem5_runs/r5_heavy_b8_16k_C3/summary.json": {
+      "roi_us": 5436.6945,
+      "cycles": 10873389,
+      "guest": {
+        "pim_ch_mask": 14,
+        "epoch_staged_kv": 1,
+        "kv_fused": 1,
+        "plan_verified": 1,
+        "b_dec": 8,
+        "s_dec": 16384,
+        "layers": 2,
+        "est_makespan_us": 5344.47,
+        "makespan_us": 5306.58,
+        "prefill_ttft_us": 4148.18,
+        "decode_complete_us": 5306.58
+      }
+    },
+    "experiments/exp4_full_graph/results/gem5_runs_avx10/qwen7b_avx10_b128_s16k_modeA_pp13/summary.json": {
+      "roi_us": 117915.3825,
+      "cycles": 235830765,
+      "guest": {
+        "mode": "mode_a_pingpong",
+        "layers": 1,
+        "b_dec": 128,
+        "s_dec": 16384,
+        "pim_ch_mask": 14,
+        "makespan_us": 117915.28,
+        "prefill_ttft_us": 113664.34,
+        "decode_complete_us": 117914.65,
+        "kv_publish_us": 0.2
+      }
+    },
+    "experiments/exp4_full_graph/results/gem5_runs_avx10/qwen7b_avx10_b128_s16k_serial/summary.json": {
+      "roi_us": 183345.1895,
+      "cycles": 366690379,
+      "guest": {
+        "mode": "serial",
+        "layers": 1,
+        "b_dec": 128,
+        "s_dec": 16384,
+        "pim_ch_mask": 15,
+        "makespan_us": 183345.07,
+        "prefill_ttft_us": 94806.39,
+        "decode_complete_us": 183345.02,
+        "kv_publish_us": 0.15
+      }
+    },
+    "experiments/exp4_full_graph/results/gem5_runs_avx10/qwen7b_avx10_b64_s16k_modeA_pp22/summary.json": {
+      "roi_us": 98497.327,
+      "cycles": 196994654,
+      "guest": {
+        "mode": "mode_a_pingpong",
+        "layers": 1,
+        "b_dec": 64,
+        "s_dec": 16384,
+        "pim_ch_mask": 12,
+        "makespan_us": 98497.21,
+        "prefill_ttft_us": 98496.52,
+        "decode_complete_us": 88348.8,
+        "kv_publish_us": 0.2
+      }
+    },
+    "experiments/exp4_full_graph/results/gem5_runs_avx10/qwen7b_avx10_b64_s16k_modeA_staged/summary.json": {
+      "roi_us": 98624.6595,
+      "cycles": 197249319,
+      "guest": {
+        "mode": "mode_a_staged",
+        "layers": 1,
+        "b_dec": 64,
+        "s_dec": 16384,
+        "pim_ch_mask": 12,
+        "makespan_us": 98624.54,
+        "prefill_ttft_us": 98494.2,
+        "decode_complete_us": 88348.79,
+        "kv_publish_us": 129.77
+      }
+    },
+    "experiments/exp4_full_graph/results/gem5_runs_avx10/qwen7b_avx10_b64_s16k_serial/summary.json": {
+      "roi_us": 139141.853,
+      "cycles": 278283706,
+      "guest": {
+        "mode": "serial",
+        "layers": 1,
+        "b_dec": 64,
+        "s_dec": 16384,
+        "pim_ch_mask": 15,
+        "makespan_us": 139141.73,
+        "prefill_ttft_us": 94856.94,
+        "decode_complete_us": 139141.68,
+        "kv_publish_us": 0.15
+      }
+    },
+    "experiments/exp4_full_graph/results/gem5_runs_exp4/mixtral_ddr5_b64_s16k_modeA_pp13/summary.json": {
+      "roi_us": 181773.3785,
+      "cycles": 363546757,
+      "guest": {
+        "mode": "mode_a_pingpong",
+        "layers": 1,
+        "b_dec": 64,
+        "s_dec": 16384,
+        "pim_ch_mask": 14,
+        "makespan_us": 181773.22,
+        "prefill_ttft_us": 181770.88,
+        "decode_complete_us": 88439.47,
+        "kv_publish_us": 0.26
+      }
+    },
+    "experiments/exp4_full_graph/results/gem5_runs_exp4/mixtral_ddr5_b64_s16k_modeA_pp22/summary.json": {
+      "roi_us": 157970.7795,
+      "cycles": 315941559,
+      "guest": {
+        "mode": "mode_a_pingpong",
+        "layers": 1,
+        "b_dec": 64,
+        "s_dec": 16384,
+        "pim_ch_mask": 12,
+        "makespan_us": 157970.61,
+        "prefill_ttft_us": 157968.61,
+        "decode_complete_us": 132604.56,
+        "kv_publish_us": 0.26
+      }
+    },
+    "experiments/exp4_full_graph/results/gem5_runs_exp4/mixtral_ddr5_b64_s16k_serial/summary.json": {
+      "roi_us": 217887.909,
+      "cycles": 435775818,
+      "guest": {
+        "mode": "serial",
+        "layers": 1,
+        "b_dec": 64,
+        "s_dec": 16384,
+        "pim_ch_mask": 15,
+        "makespan_us": 217887.74,
+        "prefill_ttft_us": 151527.63,
+        "decode_complete_us": 217887.36,
+        "kv_publish_us": 0.15
+      }
+    },
+    "experiments/exp5_npu_pim/results/gem5_runs_exp5/lpddr5_qwen_b32_iso17_pingpong/summary.json": {
+      "roi_us": 45223.6905,
+      "cycles": 90447381,
+      "guest": {
+        "mode": "pingpong",
+        "b_dec": 32,
+        "s_dec": 16384,
+        "pim_ch_mask": 254,
+        "makespan_us": 45221.24,
+        "kv_publish_us": 0.22
+      }
+    },
+    "experiments/exp5_npu_pim/results/gem5_runs_exp5/lpddr5_qwen_b32_iso26_pingpong/summary.json": {
+      "roi_us": 29777.9295,
+      "cycles": 59555859,
+      "guest": {
+        "mode": "pingpong",
+        "b_dec": 32,
+        "s_dec": 16384,
+        "pim_ch_mask": 252,
+        "makespan_us": 29775.75,
+        "kv_publish_us": 0.24
+      }
+    },
+    "experiments/exp5_npu_pim/results/gem5_runs_exp5/lpddr5_qwen_b32_iso44_direct/summary.json": {
+      "roi_us": 44558.698,
+      "cycles": 89117396,
+      "guest": {
+        "mode": "direct",
+        "b_dec": 32,
+        "s_dec": 16384,
+        "pim_ch_mask": 240,
+        "makespan_us": 44556.61,
+        "kv_publish_us": 0.18
+      }
+    },
+    "experiments/exp5_npu_pim/results/gem5_runs_exp5/lpddr5_qwen_b32_iso44_pingpong/summary.json": {
+      "roi_us": 44556.2385,
+      "cycles": 89112477,
+      "guest": {
+        "mode": "pingpong",
+        "b_dec": 32,
+        "s_dec": 16384,
+        "pim_ch_mask": 240,
+        "makespan_us": 44553.82,
+        "kv_publish_us": 0.26
+      }
+    },
+    "experiments/exp5_npu_pim/results/gem5_runs_exp5/lpddr5_qwen_b32_iso44_staged/summary.json": {
+      "roi_us": 44564.312,
+      "cycles": 89128624,
+      "guest": {
+        "mode": "staged",
+        "b_dec": 32,
+        "s_dec": 16384,
+        "pim_ch_mask": 240,
+        "makespan_us": 44561.98,
+        "kv_publish_us": 8.41
+      }
+    },
+    "experiments/exp5_npu_pim/results/gem5_runs_exp5/lpddr5_qwen_b32_serial/summary.json": {
+      "roi_us": 38503.4105,
+      "cycles": 77006821,
+      "guest": {
+        "mode": "serial",
+        "b_dec": 32,
+        "s_dec": 16384,
+        "pim_ch_mask": 255,
+        "makespan_us": 38501.19,
+        "kv_publish_us": 0.26
+      }
+    },
+    "experiments/exp5_npu_pim/results/gem5_runs_exp5/lpddr5_qwen_b32_shared_direct/summary.json": {
+      "roi_us": 36492.9885,
+      "cycles": 72985977,
+      "guest": {
+        "mode": "direct",
+        "b_dec": 32,
+        "s_dec": 16384,
+        "pim_ch_mask": 255,
+        "makespan_us": 36490.93,
+        "kv_publish_us": 0.18
+      }
+    }
+  }
+}

@@ -1,0 +1,204 @@
+diff --git a/src/mem/ace_pim_doorbell.cc b/src/mem/ace_pim_doorbell.cc
+index 1e622604bd..e986141b8d 100644
+--- a/src/mem/ace_pim_doorbell.cc
++++ b/src/mem/ace_pim_doorbell.cc
+@@ -1,6 +1,9 @@
+ #include "mem/ace_pim_doorbell.hh"
+ 
+ #include <algorithm>
++#include <cstring>
++
++#include "sim/system.hh"
+ 
+ #include "base/intmath.hh"
+ #include "mem/packet_access.hh"
+@@ -14,6 +17,69 @@ AcePimDoorbell::AcePimDoorbell(const Params &p)
+     : BasicPioDevice(p, p.pio_size), drams(p.drams)
+ {}
+ 
++Addr
++AcePimDoorbell::operand(uint64_t offset, uint64_t bytes) const
++{
++    constexpr uint64_t Window = 64ULL << 20;
++    fatal_if((offset & 1) || offset >= Window || bytes > Window - offset ||
++             pioAddr / 2 < Window, "Invalid PIM operand range");
++    return pioAddr / 2 + offset;
++}
++
++// The numerical path uses the same dimensions as the timed rank jobs.
++// Operands must stay immutable until a status read acknowledges completion.
++// Functional proxy accesses add no duplicate traffic to the timed model.
++void
++AcePimDoorbell::finishGemv()
++{
++    const uint64_t n = regMN >> 32;
++    const uint64_t k = uint32_t(regKElem);
++    const uint64_t kind = operation & 0xff;
++    const uint64_t column = operation >> 8;
++    uint64_t stride = 0, elems = n * k;
++    if (kind == 2 || kind == 3) {
++        const auto it = published.find(owner);
++        fatal_if(it == published.end(), "PIM read before KV publication");
++        const auto &p = it->second;
++        const bool qk = kind == 2;
++        const uint64_t width = qk ? k : n;
++        fatal_if((qk ? p.k : p.v) != wOff ||
++                 (qk ? n : k) != p.rows || width > p.width ||
++                 column > p.width - width, "Stale or mismatched PIM KV");
++        stride = p.stride;
++        elems = stride * p.width;
++    }
++    const Addr x = operand(xOff, k * 2);
++    const Addr w = operand(wOff, elems * 2);
++    const Addr y = operand(yOff, n * 4);
++    fatal_if((y < w + elems * 2 && w < y + n * 4) ||
++             (y < x + k * 2 && x < y + n * 4), "Aliased PIM output");
++    std::vector<uint16_t> a(k), b(elems);
++    std::vector<float> out(n, 0.0f);
++    sys->physProxy.readBlob(x, a.data(), k * 2);
++    sys->physProxy.readBlob(w, b.data(), elems * 2);
++    auto fp32 = [](uint16_t v) {
++        uint32_t bits = uint32_t(v) << 16;
++        float r;
++        std::memcpy(&r, &bits, sizeof(r));
++        return r;
++    };
++    auto panel = [stride](uint64_t t, uint64_t c) {
++        return (c / 32) * stride * 32 + (t / 2) * 64 +
++               (c % 32) * 2 + (t & 1);
++    };
++    for (uint64_t i = 0; i < k; ++i) {
++        for (uint64_t j = 0; j < n; ++j) {
++            const auto idx = kind == 2 ? panel(j, column + i) :
++                             kind == 3 ? panel(i, column + j) : i * n + j;
++            out[j] += fp32(a[i]) * fp32(b[idx]);
++        }
++    }
++    sys->physProxy.writeBlob(y, out.data(), n * 4);
++    pending = false;
++    ++functionalDone;
++}
++
+ Tick
+ AcePimDoorbell::read(PacketPtr pkt)
+ {
+@@ -29,6 +95,9 @@ AcePimDoorbell::read(PacketPtr pkt)
+         }
+         break;
+       }
++      case 0x90:
++        val = functionalDone;
++        break;
+       case 0x30: { // CUR_TICK (ps)
+         val = static_cast<uint64_t>(curTick());
+         break;
+@@ -60,6 +129,8 @@ AcePimDoorbell::read(PacketPtr pkt)
+         break;
+     }
+ 
++    if (pending && offset == 0x28 && !(val & uint32_t(regChRank)))
++        finishGemv();
+     if (pkt->getSize() == 8) {
+         pkt->setLE<uint64_t>(val);
+     } else if (pkt->getSize() == 4) {
+@@ -80,7 +151,41 @@ AcePimDoorbell::write(PacketPtr pkt)
+         val = pkt->getLE<uint32_t>();
+     }
+ 
++    fatal_if(pending && offset != 0x40,
++             "PIM register write before completion acknowledgement");
+     switch (offset) {
++      case 0x60: xOff = val; break;
++      case 0x68: wOff = val; break;
++      case 0x70: yOff = val; break;
++      case 0x78: operation = val; break; // 1=linear, 2=QK, 3=PV
++      case 0x80: owner = val; break; // request generation and layer
++      case 0x88: { // K/V offsets, committed rows, stride, columns
++        const uint64_t stride = uint32_t(val);
++        const uint64_t width = val >> 32;
++        const uint64_t rows = yOff;
++        fatal_if(!owner || !stride || stride % 2 || !width ||
++                 width % 32 || width > (32ULL << 20) / stride ||
++                 !rows || rows > stride, "Invalid KV publication");
++        const auto bytes = stride * width * 2;
++        operand(xOff, bytes);
++        operand(wOff, bytes);
++        fatal_if(xOff < wOff + bytes && wOff < xOff + bytes,
++                 "Aliased K and V");
++        const auto it = published.find(owner);
++        if (it != published.end()) {
++            const auto &prev = it->second;
++            fatal_if(rows <= prev.rows || xOff != prev.k ||
++                     wOff != prev.v || width != prev.width ||
++                     stride != prev.stride, "Stale PIM publication");
++        }
++        published[owner] = {xOff, wOff, rows, stride, width};
++        ++kvPublishCount;
++        lastKvPublishTick = curTick();
++        break;
++      }
++      case 0x98:
++        fatal_if(!published.erase(val), "Unknown PIM KV release");
++        break;
+       case 0x00:
+         regMN = val;
+         break;
+@@ -103,6 +208,16 @@ AcePimDoorbell::write(PacketPtr pkt)
+         uint32_t num_chunks = std::max<uint32_t>(1, static_cast<uint32_t>(regChunksGap & 0xffffffffULL));
+         uint64_t gap_ns = (regChunksGap >> 32) & 0xffffffffULL;
+ 
++        if (operation) {
++            fatal_if((operation & 0xff) < 1 || (operation & 0xff) > 3 ||
++                     uint32_t(regMN) != 1 || !uint32_t(regKElem) ||
++                     !(regMN >> 32) || !owner || elem_bytes != 2 ||
++                     n_dim > (32ULL << 20) / k_dim ||
++                     drams.size() != 4 ||
++                     (ch_mask != 0xc && ch_mask != 0xf) ||
++                     rank_mask != 3, "Invalid functional GEMV");
++            pending = true;
++        }
+         if (rank_mask == 0) rank_mask = 0x3;
+         if (ch_mask == 0 && !drams.empty()) {
+             ch_mask = (1u << drams.size()) - 1u;
+@@ -119,7 +234,8 @@ AcePimDoorbell::write(PacketPtr pkt)
+             const uint64_t total_macs = m_eff * n_dim * k_dim;
+             const uint64_t total_mat_bytes = n_dim * k_dim * elem_bytes;
+             const uint64_t in_bytes = m_eff * k_dim * elem_bytes;
+-            const uint64_t out_bytes = m_eff * n_dim * elem_bytes;
++            const uint64_t out_bytes =
++                m_eff * n_dim * (operation ? 4 : elem_bytes);
+             const uint64_t per_ch_macs = divCeil(total_macs, n_tgt);
+             const uint64_t per_ch_bytes = divCeil(total_mat_bytes, n_tgt);
+             const uint64_t per_ch_out = divCeil(out_bytes, n_tgt);
+diff --git a/src/mem/ace_pim_doorbell.hh b/src/mem/ace_pim_doorbell.hh
+index b1fe2dc69c..c7833fbf7d 100644
+--- a/src/mem/ace_pim_doorbell.hh
++++ b/src/mem/ace_pim_doorbell.hh
+@@ -2,6 +2,7 @@
+ #define __MEM_ACE_PIM_DOORBELL_HH__
+ 
+ #include <cstdint>
++#include <map>
+ #include <vector>
+ 
+ #include "dev/io_device.hh"
+@@ -41,6 +42,19 @@ class AcePimDoorbell : public BasicPioDevice
+     uint64_t kvPublishCount = 0;
+     Tick lastKvPublishTick = 0;
+ 
++    // Optional addressed mode. Operands are offsets in the 64 MiB
++    // uncached SE window at physical address pioAddr/2.
++    struct Publication {
++        uint64_t k, v, rows, stride, width;
++    };
++    std::map<uint64_t, Publication> published;
++    uint64_t xOff = 0, wOff = 0, yOff = 0;
++    uint64_t operation = 0, owner = 0;
++    uint64_t functionalDone = 0;
++    bool pending = false;
++    void finishGemv();
++    Addr operand(uint64_t offset, uint64_t bytes) const;
++
+   public:
+     PARAMS(AcePimDoorbell);
+     explicit AcePimDoorbell(const Params &p);

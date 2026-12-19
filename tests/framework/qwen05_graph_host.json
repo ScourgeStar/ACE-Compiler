@@ -1,0 +1,116 @@
+{
+  "abi": 2,
+  "model": "qwen2",
+  "source": "checkpoint",
+  "rope": "fp64-pow-sin-cos-rounded-to-fp32",
+  "bundle_sha256": "ebd028de3057b7e30d141c8c9c189d2fb770b3d41f505834c66e3dee72596382",
+  "requests_sha256": "dde68fb7673c6a22f3f2dcda5a7a26112e351320426e8a248ad9c90e7ef89536",
+  "policy": "cross",
+  "engine": "host",
+  "memory": {
+    "slots": 3,
+    "capacity": 10,
+    "vector_bytes": 29184,
+    "projection_bytes": 715653120,
+    "kv_bytes": 368640,
+    "arena_bytes": 716050944,
+    "window_bytes": 716054528,
+    "abi": 2,
+    "decode_batch": 2,
+    "memory_gib": 4,
+    "host_estimate_bytes": 1075899572
+  },
+  "verified": true,
+  "reference": {
+    "atol": 0.01,
+    "max_abs_logits": 0.0,
+    "max_abs_kv": 0.0,
+    "greedy_match": true
+  },
+  "requests": [
+    {
+      "id": 201,
+      "token_ids": [
+        220,
+        19,
+        11
+      ],
+      "valid_kv": 10,
+      "finish_reason": "length",
+      "text": " 4,"
+    },
+    {
+      "id": 202,
+      "token_ids": [
+        12095,
+        13
+      ],
+      "valid_kv": 6,
+      "finish_reason": "length",
+      "text": " Paris."
+    },
+    {
+      "id": 203,
+      "token_ids": [
+        2130
+      ],
+      "valid_kv": 3,
+      "finish_reason": "length",
+      "text": "____"
+    }
+  ],
+  "execution": {
+    "epochs": 3,
+    "chunks": 3,
+    "decode_steps": 3,
+    "paired_steps": 2,
+    "peak_decode_batch": 2,
+    "paired_decode_steps": 3,
+    "paired_in_flight_ticks": 0,
+    "graph_events": 5283,
+    "arena_bytes": 716050944,
+    "commands": 2520,
+    "plan_callbacks": 0,
+    "publications": 72,
+    "slots": [
+      0,
+      1,
+      2
+    ],
+    "events": [
+      [
+        0,
+        201,
+        0,
+        8
+      ],
+      [
+        1,
+        202,
+        201,
+        5
+      ],
+      [
+        2,
+        203,
+        202,
+        3
+      ]
+    ],
+    "decode_batches": [
+      [],
+      [
+        201
+      ],
+      [
+        202,
+        201
+      ]
+    ]
+  },
+  "output_sha256": "e018e39970ef7dc653c30a399cd3bce9a567780d4ee97aa0c2ab8a7a7129064e",
+  "checks": [
+    "host-cross",
+    "host-serial"
+  ]
+}

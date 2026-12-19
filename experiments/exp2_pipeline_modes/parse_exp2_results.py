@@ -36,21 +36,21 @@ def main():
     runs_dir = Path(sys.argv[1])
     out_md = Path(sys.argv[2])
 
-    hdr = "| Policy / Placement | Makespan (us) | Prefill TTFT (us) | Decode End (us) | ACE Busy (us) | Barrier Wait (us) | RowConf / HostBlk | vs Serial |\n"
+    hdr = "| Policy / Placement | Makespan (us) | Prefill end (us) | Decode End (us) | ACE Busy (us) | Barrier Wait (us) | RowConf / HostBlk | vs Serial |\n"
     sep = "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
 
     lines = ["# Exp 2 Report: Empirical Comparison of Heterogeneous Pipeline Modes (Mode A / B / C)\n"]
-    lines.append("\nAll workloads run real MLIR-compiled `V4_full_fused` x86 ACEv1 Prefill kernels (Qwen2.5-7B `kv_proj` + `dense_proj`, 2 layers) on gem5 O3 with native `AcePimDoorbell` MMIO async dispatch and single-simulation physical DDR channel isolation.\n")
+    lines.append("\nThe workload uses two projection slices per layer on gem5 O3. Mode A overlaps work across requests. Mode C is a separate layout control. PIM commands model timing.\n")
 
     # Part 1: DDR5-4ch Multi-Request Sweep
-    lines.append("\n## 1. DDR5-4ch Multi-Request Regimes (Mode A vs Mode B vs Serial vs Shared DDR vs Adaptive Split)\n")
+    lines.append("\n## 1. DDR5-4ch Multi-Request Regimes (Mode A vs Mode B vs Serial vs Shared DDR vs Fixed Splits)\n")
     for cfg, title in [
         ("1:1024", "Regime 1: Low-Batch Short-Context (`B=1, S=1024` — Fallback Boundary Test)"),
         ("2:4096", "Regime 2: Mid-Batch Mid-Context (`B=2, S=4096`)"),
         ("4:4096", "Regime 3: High-Batch Mid-Context (`B=4, S=4096`)"),
         ("2:16384", "Regime 4: Mid-Batch Long-Context (`B=2, S=16384` — Cross-Pool KV Stall & Balance Point)"),
         ("4:16384", "Regime 5: High-Batch Long-Context (`B=4, S=16384` — 1:1 ACE/PIM Crossover)"),
-        ("8:16384", "Regime 6: Extreme PIM-Heavy (`B=8, S=16384` — Adaptive Asymmetric `1ch+3ch` Proof)"),
+        ("8:16384", "Regime 6: Extreme PIM-Heavy (`B=8, S=16384` — Asymmetric `1ch+3ch`)"),
     ]:
         B, S = cfg.split(":")
         lines.append(f"\n### {title}\n")
@@ -75,7 +75,7 @@ def main():
             lines.append(row("`Mode A (iso 1ch+3ch, direct KV)` (`0x1`/`0xE`)", iso13, base_ms) + "\n")
         st13 = load(runs_dir, f"ddr5_b{B}_s{S}_modeA_staged_iso13")
         if st13:
-            lines.append(row("**`Mode A (adaptive 1ch+3ch, Epoch-Staged KV)`** (`0x1`/`0xE`)", st13, base_ms) + "\n")
+            lines.append(row("**`Mode A (fixed 1ch+3ch, Epoch-Staged KV)`** (`0x1`/`0xE`)", st13, base_ms) + "\n")
         mb = load(runs_dir, f"ddr5_b{B}_s{S}_modeB_iso22")
         if mb:
             lines.append(row("`Mode B (isolated 2ch+2ch)` (Sub-Batch `2L` barriers)", mb, base_ms) + "\n")
@@ -83,33 +83,34 @@ def main():
         if drb:
             lines.append(row("`Mode A (dual_row_buffer)` (HW upper bound)", drb, base_ms) + "\n")
 
-    # Part 2: Mode C Single-User Long-Context Ablation
-    lines.append("\n## 2. Single-User Long-Context Mode C Ablation (DDR5-4ch, `B=1`, Chunked Prefill + Zero-Repack KV Handoff + 1st Decode Token)\n")
-    lines.append("| Context `S_prefix` | Policy | Total Latency (us) | Prefill TTFT (us) | Barrier Wait (us) | RowConf / HostBlk | vs Unfused / Shared |\n")
-    lines.append("| ---: | :--- | ---: | ---: | ---: | ---: | ---: |\n")
+    # Mode C compares only the same single-request control and placement.
+    lines.append("\n## 2. Mode C single-request KV layout control (DDR5-4ch)\n")
+    lines.append("Two 32-token chunks per layer. Prefix attention and Decode are timing commands. "
+                 "Each ratio uses the unfused run at the same placement and context. "
+                 "Legacy runs without matching layout metadata are excluded.\n\n")
+    lines.append("| Prefix | Placement | KV path | ROI (us) | Prefill end (us) | Barrier wait (us) | vs unfused |\n")
+    lines.append("| ---: | :--- | :--- | ---: | ---: | ---: | ---: |\n")
     for S in [4096, 16384]:
-        unf = load(runs_dir, f"ddr5_s{S}_modeC_unfused_iso22")
-        fus = load(runs_dir, f"ddr5_s{S}_modeC_fused_iso22")
-        ushr = load(runs_dir, f"ddr5_s{S}_modeC_unfused_shared")
-        shr = load(runs_dir, f"ddr5_s{S}_modeC_fused_shared")
-        u_ms = unf.get("roi_us", unf.get("guest_metrics", {}).get("makespan_us", 0.0))
-        for lbl, d in [
-            ("`Mode C (unfused KV repack, static iso 2+2)`", unf),
-            ("`Mode C (fused TCVT, static iso 2+2)`", fus),
-            ("`Mode C (unfused KV repack, dynamic 4ch)`", ushr),
-            ("**`Mode C (fused TCVT, dynamic 4ch)`**", shr),
-        ]:
-            if not d:
-                continue
-            g = d.get("guest_metrics", {})
-            r = d.get("roi_metrics", {})
-            ms = d.get("roi_us", g.get("makespan_us", 0.0))
-            ttft = g.get("prefill_ttft_us", 0.0)
-            wt = g.get("barrier_wait_us", 0.0)
-            rc = r.get("pim_row_conflicts_caused", 0.0)
-            hb = r.get("host_pkts_blocked_by_pim", 0.0)
-            sp = f"{u_ms / ms:.2f}x" if (u_ms and ms > 0) else "1.00x"
-            lines.append(f"| {S} | {lbl} | {ms:.1f} | {ttft:.1f} | {wt:.1f} | {rc:.0f} / {hb:.0f} | **{sp}** |\n")
+        for place in ("iso22", "shared"):
+            baseline_us = None
+            for variant in ("unfused", "fused"):
+                d = load(runs_dir, f"ddr5_s{S}_modeC_{variant}_{place}")
+                g = d.get("guest_metrics", {})
+                fused = variant == "fused"
+                if (g.get("kv_panel_cols") != 64 or g.get("kv_fused") != int(fused)
+                        or g.get("mode") != ("mode_c" if fused else "mode_c_unfused")
+                        or g.get("kv0") != 0x3ff3 or g.get("kv_publishes") != 4
+                        or g.get("s_dec") != S or g.get("layers") != 2 or g.get("b_dec") != 1
+                        or d.get("placement") != ("isolated_ch" if place == "iso22" else "shared_ddr")
+                        or d.get("roi_us", 0) <= 0):
+                    lines.append(f"| {S} | {place} | {variant} | {'EXCLUDED' if d else 'MISSING'} | - | - | - |\n")
+                    continue
+                us = d["roi_us"]
+                if not fused:
+                    baseline_us = us
+                ratio = f"{baseline_us / us:.3f}x" if baseline_us else "-"
+                lines.append(f"| {S} | {place} | {variant} | {us:.1f} | {g['prefill_ttft_us']:.1f} | "
+                             f"{g['barrier_wait_us']:.1f} | {ratio} |\n")
 
     # Part 3: DDR4-2ch Cross-Generation Validation
     lines.append("\n## 3. DDR4-2ch Cross-Generation Validation (`1ch` Prefill `0x1` + `1ch` PIM `0x2`)\n")
@@ -128,7 +129,7 @@ def main():
         lines.append(row("`Mode B (isolated 1ch+1ch)` (Sub-Batch `2L` barriers)", load(runs_dir, f"ddr4_b{B}_s{S}_modeB_iso11"), base_ms) + "\n")
 
     # Part 4: Verify physical channel isolation & Cross-Pool KV Writeback Backpressure elimination
-    lines.append("\n## 4. Hardware Verification of Channel Isolation & Cross-Pool KV Writeback Backpressure Fix\n")
+    lines.append("\n## 4. Channel traffic and host stalls\n")
     lines.append("| Case | Per-Channel DRAM Read (KiB) | Per-Channel DRAM Write (KiB) | Row Conflicts | Host Pkts Blocked |\n")
     lines.append("| :--- | :--- | :--- | ---: | ---: |\n")
     for tag in [

@@ -39,8 +39,14 @@ void ace_runtime_kv_publish(void *kv_ptr, int32_t layer_id, int32_t head_begin,
                             int32_t tok_count, int32_t layout_kind) {
     (void)kv_ptr; (void)head_begin; (void)head_count; (void)layout_kind;
     g_sched_ctx.kv_publish_callbacks++;
+#ifdef ACE_ADDRESSED_PIM
+    /* Only the V projection is complete. K, prefix and request generation
+     * become visible together via ace_addressed_publish after the copy. */
+    (void)layer_id; (void)tok_begin; (void)tok_count;
+#else
     ace_kv_publish_fence(((uint64_t)(uint32_t)layer_id << 32) |
                          (uint64_t)(uint32_t)(tok_begin + tok_count));
+#endif
 }
 
 void ace_runtime_submit_ddr_pim_gemv(void *x, void *w, void *y,

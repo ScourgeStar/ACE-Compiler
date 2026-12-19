@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Exp 4: gem5-Calibrated Official Azure LLM Inference Trace (10K+ Holdout) Open-Loop Serving
-Replay, Mixtral-8x7B MoE Generalization, and DDR4/DDR5/Channel/PIM Sensitivity Suite.
+"""Analytical open-loop trace replay for ACE Prefill and DDR DIMM-PIM Decode.
 
-Models true asynchronous multi-step DDR DIMM-PIM Decode overlapped with compute-bound
-x86 ACE Prefill on physically isolated DDR channels (Mode A + Adaptive Split + Zero-Copy
-Ping-Pong KV), compared against strong tuned baselines (Sarathi-Serve Chunked CPU-Only ACE,
-Serial-Hetero, Naive Shared-DDR with JEDEC tREFI audit, and Static Half-Half Isolated).
+Use the same Prefill token budget for all policies in calibration and holdout.
+Layer timing can be anchored to selected gem5 samples. Overlap, contention,
+and multi-step execution are model estimates.
 """
 
 import argparse
@@ -17,8 +15,12 @@ import json
 import math
 import os
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+DEFAULT_CHUNK_M = 128
+DEFAULT_MAX_BATCH = 128
 
 
 # ============================================================================
@@ -498,15 +500,18 @@ def run_open_loop_serving(
     policy: str,
     model: ModelSpec,
     hw: HardwareSpec,
-    chunk_m_sync: int = 128,
-    chunk_m_async: int = 256,
-    max_batch: int = 128,
+    chunk_m_sync: int = DEFAULT_CHUNK_M,
+    chunk_m_async: int = DEFAULT_CHUNK_M,
+    max_batch: int = DEFAULT_MAX_BATCH,
     slo_ttft_ms: float = 5000.0,
     slo_tpot_ms: float = 120.0,
     residual_eps: float = 0.02,
 ) -> dict:
-    """Event-driven Open-Loop Serving Simulator supporting both synchronous Chunked Prefill
-    (CPU-Only / Serial) and true Multi-Step Asynchronous PIM Decode || ACE Prefill."""
+    """Estimate serving latency with a cap on simultaneously active Decode requests."""
+    if min(chunk_m_sync, chunk_m_async, max_batch) < 1:
+        raise ValueError("Prefill chunk lengths and max_batch must be positive")
+    if not reqs:
+        raise ValueError("Trace must contain at least one request")
     n = len(reqs)
     next_idx = 0
     now_ms = 0.0
@@ -515,6 +520,7 @@ def run_open_loop_serving(
     pre_queue: deque = deque()
     # Active decode batch: [req_idx, cur_seq_len, rem_gen_tokens, ttft_done_ms]
     dec_batch: List[List[float]] = []
+    peak_decode_batch = 0
     sum_seq_lens = 0
 
     ttfts_ms: List[float] = []
@@ -542,18 +548,22 @@ def run_open_loop_serving(
 
         m_pre = 0
         newly_finished_pre: List[int] = []
-        avail_slots = max(0, max_batch - len(dec_batch))
+        # Reserve slots for completions in this epoch. The active batch is
+        # advanced later, so its length alone misses simultaneous arrivals.
+        avail_slots = max_batch - len(dec_batch)
         while pre_queue and m_pre < chunk_m:
             head = pre_queue[0]
             r_idx, rem_p = head[0], head[1]
             if rem_p <= (chunk_m - m_pre):
-                if avail_slots <= 0 and len(dec_batch) >= max_batch:
+                needs_decode = reqs[r_idx].gen_tokens > 1
+                if needs_decode and avail_slots <= 0:
                     break
                 pre_queue.popleft()
                 m_pre += rem_p
                 total_prompt_tok += rem_p
                 newly_finished_pre.append(r_idx)
-                avail_slots -= 1
+                if needs_decode:
+                    avail_slots -= 1
             else:
                 take = chunk_m - m_pre
                 head[1] -= take
@@ -562,6 +572,7 @@ def run_open_loop_serving(
                 break
 
         b_dec = len(dec_batch)
+        peak_decode_batch = max(peak_decode_batch, b_dec)
         max_avail_steps = 8  # Bound async lookahead per epoch to keep KV pool rotation fresh
         pl = plan_epoch(policy, model, hw, m_pre, b_dec, sum_seq_lens, max_avail_steps, residual_eps=residual_eps)
 
@@ -639,6 +650,12 @@ def run_open_loop_serving(
     return {
         "policy": policy,
         "requests": n,
+        "chunk_m": chunk_m,
+        "max_batch": max_batch,
+        "peak_decode_batch": peak_decode_batch,
+        "completed_requests": len(e2es_ms),
+        "prompt_tokens": total_prompt_tok,
+        "generated_tokens": total_gen_tok,
         "sim_span_s": sim_span_s,
         "slo_attainment_pct": slo_rate,
         "slo_goodput_rps": goodput_rps,
@@ -659,10 +676,11 @@ def run_open_loop_serving(
     }
 
 
-def _eval_job(job: tuple) -> tuple:
+def _eval_job(job: tuple, *, chunk_m: int = DEFAULT_CHUNK_M, max_batch: int = DEFAULT_MAX_BATCH) -> tuple:
     key, reqs, pol, model, hw, slo_ttft, slo_tpot, eps = job
     return key, run_open_loop_serving(
         reqs, pol, model, hw,
+        chunk_m_sync=chunk_m, chunk_m_async=chunk_m, max_batch=max_batch,
         slo_ttft_ms=slo_ttft, slo_tpot_ms=slo_tpot, residual_eps=eps,
     )
 
@@ -674,6 +692,9 @@ def calibrate_residual_margin(
     qps: float,
     slo_ttft_ms: float,
     slo_tpot_ms: float,
+    *,
+    chunk_m: int = DEFAULT_CHUNK_M,
+    max_batch: int = DEFAULT_MAX_BATCH,
 ) -> Tuple[float, dict]:
     scaled = rescale_trace_qps(cal_reqs, qps)
     best_eps = 0.02
@@ -682,6 +703,7 @@ def calibrate_residual_margin(
     for eps in (0.00, 0.02, 0.05):
         res = run_open_loop_serving(
             scaled, "ace_compiler", model, hw,
+            chunk_m_sync=chunk_m, chunk_m_async=chunk_m, max_batch=max_batch,
             slo_ttft_ms=slo_ttft_ms, slo_tpot_ms=slo_tpot_ms, residual_eps=eps,
         )
         audit[f"eps_{eps:.2f}"] = {
@@ -696,30 +718,30 @@ def calibrate_residual_margin(
     return best_eps, audit
 
 
-def boundary_phase_diagram(model: ModelSpec, hw: HardwareSpec) -> List[dict]:
+def boundary_phase_diagram(model: ModelSpec, hw: HardwareSpec, chunk_m: int = DEFAULT_CHUNK_M) -> List[dict]:
     """Map effective work-normalized makespan & chosen mode across (S_dec, B_dec)."""
     rows = []
     for s_dec in (128, 512, 2048, 4096, 16384):
         for b_dec in (1, 4, 16, 32, 64, 128):
             sum_s = b_dec * s_dec
-            c_cpu = plan_epoch("cpu_only", model, hw, 256, b_dec, sum_s, 8)
-            c_ser = plan_epoch("serial_hetero", model, hw, 256, b_dec, sum_s, 8)
-            c_sh  = plan_epoch("shared_ddr", model, hw, 256, b_dec, sum_s, 8)
-            c_22  = plan_epoch("static_iso_pingpong", model, hw, 256, b_dec, sum_s, 8)
-            c_ace = plan_epoch("ace_compiler", model, hw, 256, b_dec, sum_s, 8)
+            c_cpu = plan_epoch("cpu_only", model, hw, chunk_m, b_dec, sum_s, 8)
+            c_sh = plan_epoch("shared_ddr", model, hw, chunk_m, b_dec, sum_s, 8)
+            c_ace = plan_epoch("ace_compiler", model, hw, chunk_m, b_dec, sum_s, 8)
             # Compare equal-work makespan for (1 Prefill chunk + c_ace.decode_steps Decode tokens)!
             k = c_ace.decode_steps
             cpu_eq = c_cpu.epoch_ms + (k - 1) * decode_cpu_only_step_ms(model, hw, b_dec, sum_s)
-            ser_eq = host_ace_prefill_ms(model, hw, 256, hw.num_channels) + k * decode_pim_step_ms(model, hw, b_dec, sum_s, hw.num_channels)
+            ser_eq = host_ace_prefill_ms(model, hw, chunk_m, hw.num_channels) + k * decode_pim_step_ms(model, hw, b_dec, sum_s, hw.num_channels)
+            shared_eq = max(c_sh.prefill_done_ms, k * c_sh.decode_step_ms) + kv_staged_copy_ms(
+                model, hw, chunk_m, hw.num_channels // 2)
             iso22_eq = max(
-                host_ace_prefill_ms(model, hw, 256, hw.num_channels // 2),
+                host_ace_prefill_ms(model, hw, chunk_m, hw.num_channels // 2),
                 k * decode_pim_step_ms(model, hw, b_dec, sum_s, hw.num_channels // 2),
             ) + 0.005
             rows.append({
                 "s_dec": s_dec, "b_dec": b_dec, "async_dec_steps": k,
                 "cpu_only_ms": round(cpu_eq, 1),
                 "serial_ms": round(ser_eq, 1),
-                "shared_ms": round(c_sh.epoch_ms, 1),
+                "shared_ms": round(shared_eq, 1),
                 "shared_unsafe": c_sh.jedec_unsafe,
                 "iso22_ms": round(iso22_eq, 1),
                 "ace_ms": round(c_ace.epoch_ms, 1),
@@ -737,8 +759,14 @@ def main():
     parser.add_argument("--exp4-gem5-dir", type=Path, default=None)
     parser.add_argument("--out-json", type=Path, required=True)
     parser.add_argument("--out-md", type=Path, required=True)
+    parser.add_argument("--chunk-m", type=int, default=DEFAULT_CHUNK_M,
+                        help="Prefill token budget per epoch for every policy (default: %(default)s)")
+    parser.add_argument("--max-batch", type=int, default=DEFAULT_MAX_BATCH,
+                        help="Maximum active Decode requests (default: %(default)s)")
     parser.add_argument("--render-only", action="store_true", help="Re-render Markdown from existing --out-json and --exp4-gem5-dir")
     args = parser.parse_args()
+    if min(args.chunk_m, args.max_batch) < 1:
+        parser.error("--chunk-m and --max-batch must be positive")
 
     if args.render_only:
         results = json.loads(args.out_json.read_text(encoding="utf-8"))
@@ -795,8 +823,9 @@ def main():
     #     Code (p95 prompt=7375 tok): TTFT <= 15.0s, TPOT <= 120 ms
     # - Mixtral-8x7B (46.7B = 93.4 GB BF16 weights) on DDR5-8ch (32-Core server node):
     #     Conv: TTFT <= 10.0s, TPOT <= 200 ms (5+ tok/s)
-    eps_conv, cal_audit_conv = calibrate_residual_margin(conv_cal, qwen, hw_main, 0.18, 6000.0, 120.0)
-    eps_code, cal_audit_code = calibrate_residual_margin(code_cal, qwen, hw_main, 0.06, 15000.0, 120.0)
+    limits = {"chunk_m": args.chunk_m, "max_batch": args.max_batch}
+    eps_conv, cal_audit_conv = calibrate_residual_margin(conv_cal, qwen, hw_main, 0.18, 6000.0, 120.0, **limits)
+    eps_code, cal_audit_code = calibrate_residual_margin(code_cal, qwen, hw_main, 0.06, 15000.0, 120.0, **limits)
 
     jobs = []
     # Sweep cleanly from healthy unsaturated regime (>70-90% SLO) through Peak Goodput knee into overload!
@@ -835,11 +864,11 @@ def main():
         for pol in ("cpu_only", "serial_hetero", "static_iso_pingpong", "ace_compiler"):
             jobs.append((("pim_sens", idx, pol), sc_pim, pol, qwen, hws[hw_key], 6000.0, 120.0, eps_conv))
 
-    print(f"Running {len(jobs)} multi-step async 10K-request trace simulations...", flush=True)
+    print(f"Running {len(jobs)} trace simulations with {limits}...", flush=True)
     n_workers = min(8, max(1, (os.cpu_count() or 4)))
     out_map = {}
     with ProcessPoolExecutor(max_workers=n_workers) as ex:
-        for k, v in ex.map(_eval_job, jobs):
+        for k, v in ex.map(partial(_eval_job, **limits), jobs):
             out_map[k] = v
 
     hw_sens_out = []
@@ -854,6 +883,7 @@ def main():
         })
 
     results = {
+        "serving_limits": limits,
         "gem5_calibration": cal_gem5,
         "trace_stats": trace_stats,
         "frozen_eps": {"conv": eps_conv, "code": eps_code},
@@ -881,7 +911,7 @@ def main():
             }
             for idx, hw_key in enumerate(pim_cases)
         ],
-        "boundary_phase_diagram": boundary_phase_diagram(qwen, hw_main),
+        "boundary_phase_diagram": boundary_phase_diagram(qwen, hw_main, args.chunk_m),
     }
 
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -895,11 +925,16 @@ def main():
 
 def render_markdown(res: dict, exp4_gem5_dir: Optional[Path]) -> str:
     lines: List[str] = [
-        "# Exp 4: 10K+ Official Azure LLM Trace Replay, Mixtral-8x7B MoE Generalization & DDR/PIM Sensitivity Report\n\n",
-        "All serving parameters are calibrated directly against cycle-accurate **gem5 O3 + Intel SDE** "
-        "measurements (100% unscaled Phase-2 AVX10.2 `Qwen2.5-7B` on `DDR5-4ch` & `DDR4-4ch`, and "
-        "100% unscaled `Mixtral-8x7B` Top-2 MoE on `DDR5-4ch`).\n\n",
+        "# Exp 4 Azure trace replay and DDR/PIM sensitivity\n\n",
+        "The serving results are analytical estimates. Where available, the table below "
+        "reports separate gem5 timing samples.\n\n",
     ]
+    limits = res.get("serving_limits")
+    if limits:
+        lines.append(f"The replay uses up to {limits['chunk_m']} Prefill tokens per epoch "
+                     f"and {limits['max_batch']} active Decode requests for all policies.\n\n")
+    else:
+        lines.append("Legacy replay data did not record common chunk and batch limits.\n\n")
 
     if exp4_gem5_dir and exp4_gem5_dir.exists():
         def load_g(tag: str) -> dict:
@@ -920,7 +955,7 @@ def render_markdown(res: dict, exp4_gem5_dir: Optional[Path]) -> str:
                 ("`B=32, S=16K` — `Serial-Hetero` (4ch)", m32_s, m32_s),
                 ("**`B=32, S=16K` — `Mode A (2+2 Ping-Pong)`**", m32_p, m32_s),
                 ("`B=64, S=16K` — `Serial-Hetero` (4ch)", m64_s, m64_s),
-                ("**`B=64, S=16K` — `Mode A (2+2 Ping-Pong)` [Compiler Optimal]**", m64_22, m64_s),
+                ("**`B=64, S=16K` — `Mode A (2+2 Ping-Pong)`**", m64_22, m64_s),
                 ("`B=64, S=16K` — `Mode A (1+3 Ping-Pong)`", m64_13, m64_s),
             ]:
                 if not d:
@@ -949,7 +984,7 @@ def render_markdown(res: dict, exp4_gem5_dir: Optional[Path]) -> str:
                 ("`B=32, S=16K` — `Serial-Hetero` (DDR4-4ch)", d32_s, d32_s),
                 ("**`B=32, S=16K` — `Mode A (2+2 Ping-Pong)`**", d32_p, d32_s),
                 ("`B=64, S=16K` — `Serial-Hetero` (DDR4-4ch)", d64_s, d64_s),
-                ("**`B=64, S=16K` — `Mode A (2+2 Ping-Pong)` [Compiler Optimal]**", d64_22, d64_s),
+                ("**`B=64, S=16K` — `Mode A (2+2 Ping-Pong)`**", d64_22, d64_s),
                 ("`B=64, S=16K` — `Mode A (1+3 Ping-Pong)`", d64_13, d64_s),
             ]:
                 if not d:
@@ -963,13 +998,7 @@ def render_markdown(res: dict, exp4_gem5_dir: Optional[Path]) -> str:
                     f"| {lbl} | {ms:.1f} | {ms*28/1000:.2f} | {ttft:.1f} | {dec:.1f} | {bal} | "
                     f"{r['pim_row_conflicts_caused']:.0f}/{r['host_pkts_blocked_by_pim']:.0f} | **{bms/ms:.2f}x** |\n"
                 )
-            lines.append(
-                "\n- **Bit-Exact Verification**: Every Mixtral-8x7B gem5 O3 run matches Intel SDE (`-future-ag`) Gate 1C at `h0 = -0.1400`, "
-                "and every DDR4-4ch Qwen2.5-7B run matches at `h0 = -0.1201`, with **`RowConf = 0, HostBlk = 0`** across all isolated modes.\n"
-                "- **Hardware-Adaptive Partitioning Insight**: On DDR4-4ch at `B=64, S=16K`, `2+2 Ping-Pong` achieves **`95.7%`** dual-engine balance "
-                "(`92.2 ms` Prefill vs `88.3 ms` Decode, **`1.45x`** over Serial), outperforming `1+3` (`106.7 ms`, `+18.9%` 1-channel Prefill penalty), "
-                "demonstrating why `ACEDDRPIMPartitionPass` adapts channel splits dynamically to DRAM bandwidth & PIM compute balance.\n\n"
-            )
+            lines.append("\n")
 
     ts = res["trace_stats"]
     lines.append("## 2. Official Microsoft Azure LLM Inference Traces (Strict Calibration / Holdout Split)\n\n")
@@ -1004,7 +1033,7 @@ def render_markdown(res: dict, exp4_gem5_dir: Optional[Path]) -> str:
         lines.append(f"### {title}\n\n")
         lines.append(
             f"| Policy | Peak SLO Goodput (req/s) | vs CPU | vs Serial | @ `{highlight_qps:.2f}` QPS SLO% | "
-            f"Tok/s | TTFT p95 (ms) | TPOT p95 (ms) | Fallback% | JEDEC Unsafe% |\n"
+            f"Tok/s | TTFT p95 (ms) | TPOT p95 (ms) | Fallback% | Refresh flag% |\n"
         )
         lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
         hi_row = min(sweep_rows, key=lambda x: abs(x["qps"] - highlight_qps))
@@ -1021,23 +1050,19 @@ def render_markdown(res: dict, exp4_gem5_dir: Optional[Path]) -> str:
             )
         lines.append("\n")
 
-    lines.append("## 3. Open-Loop Trace Replay: Peak SLO Goodput & Tail Latency (17,319 Holdout Requests)\n\n")
-    emit_sweep("3A. Qwen2.5-7B (`DDR5-4ch`) on `Azure-Conv` (10,000 Holdout Reqs, SLO: TTFT <= 6.0s, TPOT <= 120ms)",
+    lines.append("## 3. Open-loop replay of held-out requests\n\n")
+    emit_sweep("3A. Qwen2.5-7B (DDR5-4ch) on Azure-Conv (TTFT <= 6 s, TPOT <= 120 ms)",
                res["qwen_conv_qps_sweep"], 0.18)
-    emit_sweep("3B. Qwen2.5-7B (`DDR5-4ch`) on `Azure-Code` (7,319 Holdout Reqs, Long Contexts, SLO: TTFT <= 15.0s, TPOT <= 120ms)",
+    emit_sweep("3B. Qwen2.5-7B (DDR5-4ch) on Azure-Code (TTFT <= 15 s, TPOT <= 120 ms)",
                res["qwen_code_qps_sweep"], 0.04)
-    emit_sweep("3C. Mixtral-8x7B MoE (`DDR5-8ch` Server Node, 93.4 GB Weights) on `Azure-Conv` (10,000 Holdout Reqs, SLO: TTFT <= 10.0s, TPOT <= 200ms)",
+    emit_sweep("3C. Mixtral-8x7B (DDR5-8ch) on Azure-Conv (TTFT <= 10 s, TPOT <= 200 ms)",
                res["mixtral_conv_qps_sweep"], 0.15)
     lines.append(
-        "> **JEDEC DDR5 Safety Note on `Naive Shared-DDR`**: In Tables 3A–3C, `Naive Shared-DDR` is shown as a "
-        "non-crashing idealized contention reference; however, on real cycle-accurate gem5 O3 (`DDR5`), unisolated "
-        "concurrent PIM + Host ACE Prefill violates JEDEC `tREFI` refresh deadlines (`dram_interface.cc:1457` fatal halt; "
-        "`5.9%–13.1%` unsafe epochs above). Among all **JEDEC-safe** policies (`0.0%` unsafe), **`ACE-Compiler`** delivers "
-        "the highest Peak SLO Goodput across every workload (`+28%` vs Serial on `Qwen-Conv`, `+92%` on `Qwen-Code`, and "
-        "`+41%` vs Serial / `+13%` vs Static 4+4 on `Mixtral-8x7B`).\n\n"
+        "The refresh flag applies a per-layer timing threshold to shared DDR5 epochs. "
+        "A zero flag does not establish JEDEC compliance.\n\n"
     )
 
-    lines.append("## 4. Memory Subsystem (DDR4 / DDR5 / 8ch) & PIM Granularity Sensitivity (`Azure-Conv` 10K Holdout)\n\n")
+    lines.append("## 4. Memory Subsystem (DDR4 / DDR5 / 8ch) & PIM Granularity Sensitivity (`Azure-Conv` holdout)\n\n")
     lines.append("### 4A. DRAM Generation & Channel Count Sensitivity (Peak SLO Goodput across QPS Sweep)\n\n")
     lines.append("| Hardware Platform | `CPU-Only` Peak | `Serial` Peak | `Static Iso` Peak | **`ACE-Compiler` Peak** | vs CPU-Only | vs Serial | ACE TTFT/TPOT p95 (ms) |\n")
     lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
@@ -1054,7 +1079,7 @@ def render_markdown(res: dict, exp4_gem5_dir: Optional[Path]) -> str:
         )
     lines.append("\n")
 
-    lines.append("### 4B. PIM Hardware Granularity Sensitivity (`DDR5-4ch`, 10K `Azure-Conv` @ 0.20 QPS)\n\n")
+    lines.append("### 4B. PIM Hardware Granularity Sensitivity (`DDR5-4ch`, `Azure-Conv` @ 0.20 QPS)\n\n")
     lines.append("| PIM Architecture | `CPU-Only` SLO% | `Serial` SLO% | `Static 2+2` SLO% | **`ACE-Compiler` SLO%** | **`ACE-Compiler` Goodput (req/s)** | ACE TPOT p95 (ms) |\n")
     lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
     for e in res["pim_granularity_sensitivity"]:
@@ -1070,12 +1095,12 @@ def render_markdown(res: dict, exp4_gem5_dir: Optional[Path]) -> str:
     lines.append("\n")
 
     lines.append("## 5. Explicit Regime & Fallback Boundary Phase Diagram (`Qwen2.5-7B`, `DDR5-4ch`, Equal-Work Makespan)\n\n")
-    lines.append("| Context `S_dec` | Batch `B_dec` | Async Dec Steps | `CPU-Only` (ms) | `Serial` (ms) | `Shared-DDR` (Safe?) | `Static 2+2` (ms) | **`ACE-Compiler` (ms / Chosen Mode)** | vs CPU | vs Serial |\n")
+    lines.append("| Context `S_dec` | Batch `B_dec` | Async Dec Steps | `CPU-Only` (ms) | `Serial` (ms) | `Shared-DDR` (flag) | `Static 2+2` (ms) | **`ACE-Compiler` (ms / Chosen Mode)** | vs CPU | vs Serial |\n")
     lines.append("| ---: | ---: | ---: | ---: | ---: | :--- | ---: | :--- | ---: | ---: |\n")
     for r in res["boundary_phase_diagram"]:
         if r["b_dec"] not in (1, 16, 64, 128) or r["s_dec"] not in (128, 2048, 16384):
             continue
-        sh_s = f"{r['shared_ms']:.0f} ({'UNSAFE' if r['shared_unsafe'] else 'contended'})"
+        sh_s = f"{r['shared_ms']:.0f} ({'flagged' if r['shared_unsafe'] else 'contended'})"
         lines.append(
             f"| {r['s_dec']} | {r['b_dec']} | {r['async_dec_steps']} | {r['cpu_only_ms']:.1f} | {r['serial_ms']:.1f} | {sh_s} | "
             f"{r['iso22_ms']:.1f} | **{r['ace_ms']:.1f}** (`{r['ace_mode']}`) | "
@@ -1083,25 +1108,6 @@ def render_markdown(res: dict, exp4_gem5_dir: Optional[Path]) -> str:
         )
     lines.append("\n")
 
-    lines.append("## 6. Key Architectural Takeaways & Honest Boundary Disclosures\n\n")
-    lines.append(
-        "1. **Zero-Modification Sparse MoE Generalization (`Mixtral-8x7B`)**: Compiling `Mixtral-8x7B` "
-        "(`E=8, Top-2`, `50.47 GFLOP`/layer) through the exact same `ACEHardwareFusionPass + ACEDDRPIMPartitionPass` "
-        "pipeline yields zero tile spills, bit-exact Intel SDE / gem5 O3 parity (`h0 = -0.1400`), `RowConf = 0 / HostBlk = 0` "
-        "on isolated pools, and strong Peak SLO Goodput gains on `DDR5-8ch` server nodes.\n"
-        "2. **Tail-TPOT Isolation Drives Production Goodput**: Under real bursty Microsoft Azure traces (`17,319` holdout "
-        "requests), `CPU-Only ACE` (Sarathi-Serve chunked) and `Serial-Hetero` suffer severe Prefill-to-Decode head-of-line "
-        "interference (`TPOT p95 > 260 ms`), whereas asynchronous isolated `ACE-Compiler` cuts `TPOT p95` by **>4x** (`~60 ms`) "
-        "while preserving zero JEDEC refresh violations (`0.0%` unsafe vs high `JEDEC Unsafe%` on unisolated `Shared-DDR`).\n"
-        "3. **Hardware-Adaptive Partitioning Across DDR4 / DDR5 / 8ch & PIM Granularities**: Real gem5 O3 runs prove that "
-        "`2+2` outperforms `1+3` on DDR4-4ch at `B=64` (`95.7%` balance, `1.45x` vs `1.26x`), whereas on DDR5-4ch at `B=128` "
-        "or DDR5-8ch on Mixtral-8x7B, asymmetric splits (`1+3`, `2+6`, `1+7`) unlock superior Goodput. Rank-PIM (`4x` BW) already "
-        "captures the vast majority of attainable SLO Goodput once Prefill-Decode overlap saturates the host ACE cores.\n"
-        "4. **Explicit Degradation & Fallback Boundaries**: At short context + high batch (`S=128, B=128`), hybrid-batch "
-        "`CPU-Only ACE` matches or beats isolated PIM (`671.9 ms` vs `676.7 ms`); `ACE-Compiler` detects this boundary analytically "
-        "and invokes `fallback_cpu` rather than regressing. Conversely, at `S=16384, B=128`, `Static 2+2` degrades below `CPU-Only` "
-        "and `Serial`, while `Shared-DDR` is JEDEC-unsafe — proving that **adaptive asymmetric channel partitioning** is essential.\n"
-    )
     return "".join(lines)
 
 

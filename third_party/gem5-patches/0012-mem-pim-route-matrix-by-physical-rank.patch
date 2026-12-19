@@ -1,0 +1,158 @@
+diff --git a/src/mem/ace_pim_doorbell.cc b/src/mem/ace_pim_doorbell.cc
+index e986141b8d..425419aa02 100644
+--- a/src/mem/ace_pim_doorbell.cc
++++ b/src/mem/ace_pim_doorbell.cc
+@@ -1,6 +1,7 @@
+ #include "mem/ace_pim_doorbell.hh"
+ 
+ #include <algorithm>
++#include <array>
+ #include <cstring>
+ 
+ #include "sim/system.hh"
+@@ -30,7 +31,7 @@ AcePimDoorbell::operand(uint64_t offset, uint64_t bytes) const
+ // Operands must stay immutable until a status read acknowledges completion.
+ // Functional proxy accesses add no duplicate traffic to the timed model.
+ void
+-AcePimDoorbell::finishGemv()
++AcePimDoorbell::processGemv(bool launch)
+ {
+     const uint64_t n = regMN >> 32;
+     const uint64_t k = uint32_t(regKElem);
+@@ -54,6 +55,49 @@ AcePimDoorbell::finishGemv()
+     const Addr y = operand(yOff, n * 4);
+     fatal_if((y < w + elems * 2 && w < y + n * 4) ||
+              (y < x + k * 2 && x < y + n * 4), "Aliased PIM output");
++    // K/V uses the same physical panel index for timing and numerics.
++    auto index = [=](uint64_t i, uint64_t j) {
++        if (kind == 1)
++            return i * n + j;
++        const uint64_t t = kind == 2 ? j : i;
++        const uint64_t c = column + (kind == 2 ? i : j);
++        return (c / 32) * stride * 32 + (t / 2) * 64 +
++               (c % 32) * 2 + (t & 1);
++    };
++    if (launch) {
++        // A physical rank receives one BF16 input broadcast and returns
++        // one FP32 partial for each output it contributes to. Arithmetic
++        // below uses the full reduction order for functional consistency.
++        std::array<uint64_t, 8> macs{}, outputs{};
++        std::vector<AddrRange> ranges;
++        for (auto *dram : drams)
++            ranges.push_back(dram->getAddrRange());
++        for (uint64_t j = 0; j < n; ++j) {
++            uint32_t seen = 0;
++            for (uint64_t i = 0; i < k; ++i) {
++                const Addr pa = w + 2 * index(i, j);
++                size_t ch = 0;
++                while (ch < ranges.size() && !ranges[ch].contains(pa))
++                    ++ch;
++                fatal_if(ch == ranges.size() || !(regChRank & (1ULL << ch)),
++                         "GEMV matrix lies outside the selected channels");
++                const auto slot = 2 * ch + drams[ch]->pimRank(pa);
++                ++macs[slot];
++                if (!(seen & (1U << slot))) {
++                    ++outputs[slot];
++                    seen |= 1U << slot;
++                }
++            }
++        }
++        for (size_t slot = 0; slot < macs.size(); ++slot) {
++            if (!macs[slot])
++                continue;
++            drams[slot / 2]->submitPimGemv(
++                1U << (slot % 2), macs[slot], 2 * macs[slot], 2 * k,
++                4 * outputs[slot], 1, 0, 0);
++        }
++        return;
++    }
+     std::vector<uint16_t> a(k), b(elems);
+     std::vector<float> out(n, 0.0f);
+     sys->physProxy.readBlob(x, a.data(), k * 2);
+@@ -64,17 +108,9 @@ AcePimDoorbell::finishGemv()
+         std::memcpy(&r, &bits, sizeof(r));
+         return r;
+     };
+-    auto panel = [stride](uint64_t t, uint64_t c) {
+-        return (c / 32) * stride * 32 + (t / 2) * 64 +
+-               (c % 32) * 2 + (t & 1);
+-    };
+-    for (uint64_t i = 0; i < k; ++i) {
+-        for (uint64_t j = 0; j < n; ++j) {
+-            const auto idx = kind == 2 ? panel(j, column + i) :
+-                             kind == 3 ? panel(i, column + j) : i * n + j;
+-            out[j] += fp32(a[i]) * fp32(b[idx]);
+-        }
+-    }
++    for (uint64_t i = 0; i < k; ++i)
++        for (uint64_t j = 0; j < n; ++j)
++            out[j] += fp32(a[i]) * fp32(b[index(i, j)]);
+     sys->physProxy.writeBlob(y, out.data(), n * 4);
+     pending = false;
+     ++functionalDone;
+@@ -130,7 +166,7 @@ AcePimDoorbell::read(PacketPtr pkt)
+     }
+ 
+     if (pending && offset == 0x28 && !(val & uint32_t(regChRank)))
+-        finishGemv();
++        processGemv(false);
+     if (pkt->getSize() == 8) {
+         pkt->setLE<uint64_t>(val);
+     } else if (pkt->getSize() == 4) {
+@@ -215,8 +251,12 @@ AcePimDoorbell::write(PacketPtr pkt)
+                      n_dim > (32ULL << 20) / k_dim ||
+                      drams.size() != 4 ||
+                      (ch_mask != 0xc && ch_mask != 0xf) ||
+-                     rank_mask != 3, "Invalid functional GEMV");
++                     rank_mask != 3 || num_chunks != 1 || gap_ns,
++                     "Invalid addressed GEMV");
++            processGemv(true);
++            ++submitCount;
+             pending = true;
++            break;
+         }
+         if (rank_mask == 0) rank_mask = 0x3;
+         if (ch_mask == 0 && !drams.empty()) {
+@@ -234,8 +274,7 @@ AcePimDoorbell::write(PacketPtr pkt)
+             const uint64_t total_macs = m_eff * n_dim * k_dim;
+             const uint64_t total_mat_bytes = n_dim * k_dim * elem_bytes;
+             const uint64_t in_bytes = m_eff * k_dim * elem_bytes;
+-            const uint64_t out_bytes =
+-                m_eff * n_dim * (operation ? 4 : elem_bytes);
++            const uint64_t out_bytes = m_eff * n_dim * elem_bytes;
+             const uint64_t per_ch_macs = divCeil(total_macs, n_tgt);
+             const uint64_t per_ch_bytes = divCeil(total_mat_bytes, n_tgt);
+             const uint64_t per_ch_out = divCeil(out_bytes, n_tgt);
+diff --git a/src/mem/ace_pim_doorbell.hh b/src/mem/ace_pim_doorbell.hh
+index c7833fbf7d..b99cd37df9 100644
+--- a/src/mem/ace_pim_doorbell.hh
++++ b/src/mem/ace_pim_doorbell.hh
+@@ -52,7 +52,7 @@ class AcePimDoorbell : public BasicPioDevice
+     uint64_t operation = 0, owner = 0;
+     uint64_t functionalDone = 0;
+     bool pending = false;
+-    void finishGemv();
++    void processGemv(bool launch);
+     Addr operand(uint64_t offset, uint64_t bytes) const;
+ 
+   public:
+diff --git a/src/mem/dram_interface.hh b/src/mem/dram_interface.hh
+index cb9788613e..353bbe46b9 100644
+--- a/src/mem/dram_interface.hh
++++ b/src/mem/dram_interface.hh
+@@ -830,6 +830,15 @@ class DRAMInterface : public MemInterface
+         return true;
+     }
+ 
++    /** Match decodePacket's channel-stripped address for rank-level PIM. */
++    uint32_t
++    pimRank(Addr pa)
++    {
++        fatal_if(addrMapping != enums::RoRaBaCoCh || ranksPerChannel != 2,
++                 "Addressed PIM requires dual-rank RoRaBaCoCh");
++        return (getCtrlAddr(pa) / rowBufferSize / banksPerRank) % ranksPerChannel;
++    }
++
+     /** Submit a DDR DIMM-PIM Decode GEMV operator on the specified rank mask. */
+     void submitPimGemv(uint32_t rank_mask, uint64_t total_macs,
+                        uint64_t total_matrix_bytes, uint64_t input_bytes,

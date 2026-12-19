@@ -1,0 +1,209 @@
+#include "ace/Runtime/ace_inference.h"
+#include "model_kernels.h"
+#include "metadata.h"
+#include "plan.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The x86 guest and the host adapter use the same little-endian wire format.
+ * Read fixed-size word arrays, never native structs with implicit padding. */
+_Static_assert(sizeof(float) == 4 && sizeof(size_t) >= 8, "requires FP32 and 64-bit host");
+_Static_assert(sizeof(ace_program_commands) / sizeof(ace_program_commands[0]) ==
+               ACE_PLAN_DECODE_COMMANDS_PER_LAYER, "invalid generated Decode plan");
+
+static int read_batch(FILE *in, const ace_program_t *program, ace_batch_t *batch) {
+    uint32_t header[7];
+    if (fread(header, sizeof(uint32_t), 7, in) != 7 ||
+        header[0] != 0x41434531 || (header[1] != 1 && header[1] != 2))
+        return -1;
+    const uint32_t slots = header[2], count = header[3], capacity = header[4];
+    if (!count || count > 65536 || !slots || slots > count ||
+        !capacity || capacity % 2 || capacity > INT32_MAX ||
+        capacity - 1 > program->max_positions || header[5] > 1 || header[6] > 1)
+        return -1;
+
+    /* Zero selects the legacy 64 MiB mapping. Version 2 carries an explicit
+     * page-aligned window as two little-endian words and a Decode limit. */
+    uint32_t decode_batch = 1;
+    size_t window_bytes = 0;
+    if (header[1] == 2) {
+        uint32_t extension[3];
+        if (fread(extension, sizeof(uint32_t), 3, in) != 3) return -1;
+        decode_batch = extension[0];
+        window_bytes = extension[1] | ((uint64_t)extension[2] << 32);
+        if (!decode_batch || decode_batch > slots || !window_bytes ||
+            window_bytes % 4096 || window_bytes > (32ULL << 30))
+            return -1;
+    }
+    ace_queue_request_t *requests = calloc(count, sizeof(*requests));
+    const uint32_t **prompts = calloc(count, sizeof(*prompts));
+    *batch = (ace_batch_t){.requests=requests, .prompts=prompts, .count=count,
+        .slots=slots, .capacity=capacity, .capture=(int)header[5], .serial=(int)header[6],
+        .decode_batch=decode_batch, .window_bytes=window_bytes};
+    if (!requests || !prompts) return -1;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t row[5];
+        if (fread(row, sizeof(uint32_t), 5, in) != 5) return -1;
+        ace_queue_request_t *r = requests + i;
+        *r = (ace_queue_request_t){.id=row[0], .arrival_epoch=row[1],
+            .prompt_len=row[2], .max_new_tokens=row[3], .eos_token=row[4]};
+        if (!r->id || !r->prompt_len || !r->max_new_tokens ||
+            (i && r->arrival_epoch < requests[i-1].arrival_epoch) ||
+            (r->eos_token != ACE_QUEUE_NONE && r->eos_token >= program->vocab_size))
+            return -1;
+        /* The first sample uses the final prompt row. Only subsequent
+         * samples require additional positions in the KV cache. */
+        uint64_t rows = (uint64_t)r->prompt_len + r->max_new_tokens - 1;
+        if (rows > capacity || rows > program->max_positions) return -1;
+        uint32_t *ids = malloc((size_t)r->prompt_len * sizeof(*ids));
+        prompts[i] = ids;
+        if (!ids || fread(ids, sizeof(*ids), r->prompt_len, in) != r->prompt_len)
+            return -1;
+        for (uint32_t j = 0; j < r->prompt_len; ++j)
+            if (ids[j] >= program->vocab_size) return -1;
+    }
+    return fgetc(in) == EOF && !ferror(in) ? 0 : -1;
+}
+
+static int write_outputs(FILE *out, const ace_program_t *program,
+                         const ace_batch_t *batch, const ace_result_t *result) {
+    const ace_model_config_t *cfg = &program->cfg;
+    const size_t width = (size_t)cfg->num_kv_heads * cfg->head_dim;
+    for (uint32_t i = 0; i < batch->count; ++i) {
+        const ace_queue_request_t *r = batch->requests + i;
+        const ace_output_t *o = result->outputs + i;
+        if (!o->tokens || o->slot >= batch->slots || !o->produced ||
+            o->produced > r->max_new_tokens || o->rows != r->prompt_len + o->produced - 1)
+            return -1;
+        const uint32_t header[] = {r->id, r->prompt_len, o->produced, o->rows};
+        if (fwrite(header, sizeof(uint32_t), 4, out) != 4 ||
+            fwrite(batch->prompts[i], sizeof(uint32_t), r->prompt_len, out) != r->prompt_len ||
+            fwrite(o->tokens, sizeof(uint32_t), o->produced, out) != o->produced)
+            return -1;
+        if (batch->capture) {
+            const size_t logits = (size_t)o->produced * program->vocab_size;
+            const size_t planes = (size_t)cfg->num_layers * 2 * o->rows;
+            if (!o->logits || !o->kv || !planes || logits > SIZE_MAX / sizeof(float) ||
+                width > SIZE_MAX / sizeof(uint16_t) / planes)
+                return -1;
+            const size_t kv = planes * width;
+            if (fwrite(o->logits, sizeof(float), logits, out) != logits ||
+                fwrite(o->kv, sizeof(uint16_t), kv, out) != kv)
+                return -1;
+        }
+    }
+    return 0;
+}
+
+static int report(const ace_batch_t *batch, const ace_result_t *r) {
+    uint32_t peak_decode_batch = 0;
+    size_t paired_decode_steps = 0;
+    for (size_t i = 0; i < r->epochs; ++i) {
+        const ace_queue_plan_t *e = r->events + i;
+        if ((e->prefill != ACE_QUEUE_NONE && e->prefill >= batch->count) ||
+            e->decode_count > batch->decode_batch || (e->decode_count && !e->decodes))
+            return -1;
+        for (uint32_t j = 0; j < e->decode_count; ++j)
+            if (e->decodes[j] >= batch->count) return -1;
+        if (e->decode_count > peak_decode_batch) peak_decode_batch = e->decode_count;
+        /* Serial execution keeps the same plans but has no overlap. */
+        if (!batch->serial && e->prefill != ACE_QUEUE_NONE)
+            paired_decode_steps += e->decode_count;
+    }
+    printf("ACE_RUN_JSON {\"epochs\":%zu,\"chunks\":%zu,\"decode_steps\":%zu,"
+           "\"paired_steps\":%zu,\"peak_decode_batch\":%" PRIu32
+           ",\"paired_decode_steps\":%zu,\"paired_in_flight_ticks\":%" PRIu64
+           ",\"graph_events\":%" PRIu64 ",\"arena_bytes\":%zu,\"commands\":%" PRIu64
+           ",\"plan_callbacks\":%" PRIu64 ",\"publications\":%" PRIu64 ",\"slots\":[",
+           r->epochs, r->chunks, r->decode_steps, r->paired_steps, peak_decode_batch,
+           paired_decode_steps, r->paired_in_flight_ticks, r->graph_events, r->arena_bytes,
+           r->commands, r->plan_callbacks, r->publications);
+    for (uint32_t i = 0; i < r->count; ++i)
+        printf("%s%" PRIu32, i ? "," : "", r->outputs[i].slot);
+    printf("],\"events\":[");
+    for (size_t i = 0; i < r->epochs; ++i) {
+        const ace_queue_plan_t *e = r->events + i;
+        uint32_t a = e->prefill == ACE_QUEUE_NONE ? 0 : batch->requests[e->prefill].id;
+        uint32_t b = e->decode_count ? batch->requests[e->decodes[0]].id : 0;
+        printf("%s[%" PRIu64 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 "]",
+               i ? "," : "", e->epoch, a, b, e->chunk);
+    }
+    printf("],\"decode_batches\":[");
+    for (size_t i = 0; i < r->epochs; ++i) {
+        const ace_queue_plan_t *e = r->events + i;
+        printf("%s[", i ? "," : "");
+        for (uint32_t j = 0; j < e->decode_count; ++j)
+            printf("%s%" PRIu32, j ? "," : "", batch->requests[e->decodes[j]].id);
+        putchar(']');
+    }
+    puts("]}");
+    return fflush(stdout) || ferror(stdout) ? -1 : 0;
+}
+
+int ace_replay(const ace_program_t *, const char *, const char *, const char *);
+int ace_live(const ace_program_t *, const char *);
+
+int main(int argc, char **argv) {
+    const uint32_t one = 1;
+    int replay = argc == 5 && !strcmp(argv[1],"--replay");
+    int live = argc == 3 && !strcmp(argv[1],"--live");
+    if (!live && !replay && (argc != 4 || !strcmp(argv[1], argv[3]) || !strcmp(argv[2], argv[3]))) {
+        fprintf(stderr, "Usage: ace-run WEIGHTS REQUESTS OUTPUT\n");
+        return EXIT_FAILURE;
+    }
+    if (*(const unsigned char *)&one != 1) {
+        fprintf(stderr, "ace-run requires a little-endian host\n");
+        return EXIT_FAILURE;
+    }
+    const ace_program_t program = {
+        .cfg=model_get_model_config(), .kernels=model_get_kernel_table(),
+        .vocab_size=ACE_VOCAB_SIZE, .max_positions=ACE_MAX_POSITIONS, .tied=ACE_TIED,
+        .prefill_mask=ACE_PLAN_PREFILL_CHANNEL_MASK, .pim_mask=ACE_PLAN_PIM_CHANNEL_MASK,
+        .pipeline_mode=ACE_PLAN_PIPELINE_MODE, .staged=ACE_PLAN_EPOCH_STAGED_KV,
+        .commands=ace_program_commands, .command_count=ACE_PLAN_DECODE_COMMANDS_PER_LAYER,
+        .graph=&ace_program_graph
+    };
+    if (live) return ace_live(&program,argv[2]);
+    if (replay) {
+        if (!strcmp(argv[2],argv[4]) || !strcmp(argv[3],argv[4])) return EXIT_FAILURE;
+        return ace_replay(&program,argv[2],argv[3],argv[4]);
+    }
+    ace_batch_t batch = {0};
+    ace_result_t result = {0};
+    int status = EXIT_FAILURE;
+    FILE *in = fopen(argv[2], "rb");
+    if (!in) {
+        perror(argv[2]);
+        goto done;
+    }
+    int failed = read_batch(in, &program, &batch);
+    if (fclose(in) || failed) {
+        fprintf(stderr, "ace-run: invalid request file %s\n", argv[2]);
+        goto done;
+    }
+    if (ace_execute(&program, argv[1], &batch, &result) || result.count != batch.count) {
+        fprintf(stderr, "ace-run: inference failed\n");
+        goto done;
+    }
+    FILE *out = fopen(argv[3], "wb");
+    if (!out) {
+        perror(argv[3]);
+        goto done;
+    }
+    failed = write_outputs(out, &program, &batch, &result);
+    if (fclose(out) || failed || report(&batch, &result)) {
+        fprintf(stderr, "ace-run: output failed\n");
+        goto done;
+    }
+    status = EXIT_SUCCESS;
+done:
+    ace_result_destroy(&result);
+    for (uint32_t i = 0; batch.prompts && i < batch.count; ++i)
+        free((void *)batch.prompts[i]);
+    free((void *)batch.prompts);
+    free((void *)batch.requests);
+    return status;
+}

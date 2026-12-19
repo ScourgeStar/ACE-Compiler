@@ -1,0 +1,664 @@
+#include "ace/Runtime/ace_inference.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NONE ACE_QUEUE_NONE
+#define REQUIRE(expr) do { if (!(expr)) { \
+    fprintf(stderr, "ACE inference: %s (line %d)\n", #expr, __LINE__); \
+    return -1; } } while (0)
+
+/* All mutable state belongs to one execution. There is one workspace for
+ * each live stage and a separate pair of K/V histories per slot and layer. */
+typedef struct {
+    const ace_program_t *program;
+    const ace_batch_t *batch;
+    ace_result_t *result;
+    ace_queue_t queue;
+    ace_graph_t graph;
+    ace_pim_device_t device;
+    ace_layer_weights_t *layers;
+    ace_layer_workspace_t pre_ws, *dec_ws;
+    ace_decode_progress_t *steps;
+    uint32_t *next_tokens;
+    ace_kv_pool_t scratch;
+    ace_prefill_prefix_t *prefix;
+    ace_pim_cache_t *cache;
+    uint16_t *embedding, *lm_head;
+    float *gamma, *pre[2], *dec[2], *scores;
+    uint16_t *prob, *normalized;
+    uint32_t d, kv, f, l, m, stride;
+    size_t arena_size;
+} session_t;
+
+static void *allocate(size_t elements, size_t bytes) {
+    return ace_aligned64_alloc(elements * bytes, 0);
+}
+
+static uint64_t owner(const session_t *s, unsigned index, unsigned layer) {
+    return ((uint64_t)s->batch->requests[index].id << 32) | layer;
+}
+
+static size_t cache_index(const session_t *s, unsigned i, unsigned l) {
+    return (size_t)s->queue.items[i].slot * s->l + l;
+}
+
+static ace_graph_slot_t *tracker(session_t *s, unsigned i) {
+    return &s->graph.slots[s->queue.items[i].slot];
+}
+
+static size_t align64(size_t bytes) {
+    return (bytes + 63) & ~(size_t)63;
+}
+
+static unsigned vector_capacity(const session_t *s) {
+    unsigned n = s->f > s->d ? s->f : s->d;
+    return s->stride > n ? s->stride : n;
+}
+
+static int validate_shape(session_t *s) {
+    const ace_program_t *p = s->program;
+    const ace_model_config_t *c = &p->cfg;
+    const ace_batch_t *b = s->batch;
+    REQUIRE(b->slots && b->slots <= 65536 && b->decode_batch <= b->slots);
+    REQUIRE(b->capacity && !(b->capacity % 2) && b->capacity <= INT32_MAX &&
+            b->capacity - 1 <= p->max_positions && p->vocab_size);
+    REQUIRE(p->pipeline_mode == ACE_PIPE_CROSS_REQUEST && p->staged &&
+            p->prefill_mask == 3 && p->pim_mask == 12);
+    REQUIRE(c->num_layers > 0 && c->chunk_m == 64 && c->num_q_heads > 0 &&
+            c->num_kv_heads > 0 && c->num_q_heads % c->num_kv_heads == 0 &&
+            c->head_dim > 0 && c->head_dim % 2 == 0 &&
+            c->hidden_size > 0 && c->hidden_size == (int64_t)c->num_q_heads*c->head_dim &&
+            c->intermediate_size > 0 && p->commands &&
+            p->command_count == 7 + 2u*c->num_q_heads);
+    s->d = c->hidden_size;
+    s->kv = c->num_kv_heads*c->head_dim;
+    s->f = c->intermediate_size;
+    s->l = c->num_layers;
+    s->m = c->chunk_m;
+    s->stride = b->capacity;
+    REQUIRE(!(s->d % 32 || s->kv % 32 || s->f % 32));
+    /* Bound the products before multiplying by layer or slot counts. */
+    const size_t window = b->window_bytes ? b->window_bytes : (64u << 20);
+    const size_t v = vector_capacity(s);
+    REQUIRE(window <= (32ULL << 30) && window % 4096 == 0);
+    size_t widths = 2ULL*s->d + 2ULL*s->kv + 3ULL*s->f;
+    REQUIRE(widths <= window / 2 / s->d);
+    size_t matrices = 2ULL*s->d*widths;
+    size_t history = 4ULL*s->stride*s->kv;
+    REQUIRE(matrices <= window / s->l && history <= window / s->l / b->slots);
+    s->arena_size = align64(v*2) + align64(v*4) + s->l*(matrices + b->slots*history);
+    REQUIRE(s->arena_size <= window);
+    return ace_graph_init(&s->graph,p->graph,b->slots,s->l,c->num_q_heads,s->m);
+}
+
+static int validate(session_t *s) {
+    const ace_program_t *p = s->program;
+    const ace_batch_t *b = s->batch;
+    REQUIRE(b->count && b->requests && b->prompts && b->slots <= b->count);
+    REQUIRE(validate_shape(s) == 0);
+    REQUIRE(ace_queue_init_batch(&s->queue, b->requests, b->count, b->slots, s->m,
+                                 b->decode_batch ? b->decode_batch : 1) == 0);
+    size_t max_epochs = 0, max_decodes = 0;
+    for (unsigned i = 0; i < b->count; ++i) {
+        const ace_queue_request_t *r = b->requests+i;
+        uint64_t rows = (uint64_t)r->prompt_len + r->max_new_tokens - 1;
+        REQUIRE(rows <= s->stride && rows <= p->max_positions && b->prompts[i] &&
+                (r->eos_token == NONE || r->eos_token < p->vocab_size));
+        for (unsigned j = 0; j < r->prompt_len; ++j)
+            REQUIRE(b->prompts[i][j] < p->vocab_size);
+        max_epochs += (r->prompt_len+s->m-1)/s->m + r->max_new_tokens-1;
+        max_decodes += r->max_new_tokens - 1;
+    }
+    ace_result_t *res = s->result;
+    res->outputs = calloc(b->count, sizeof(*res->outputs));
+    res->events = calloc(max_epochs, sizeof(*res->events));
+    REQUIRE(res->outputs && res->events);
+    if (max_decodes) {
+        res->decode_indices = calloc(max_decodes, sizeof(*res->decode_indices));
+        REQUIRE(res->decode_indices);
+    }
+    res->count = b->count;
+    for (unsigned i = 0; i < b->count; ++i) {
+        const unsigned g = b->requests[i].max_new_tokens;
+        ace_output_t *o = res->outputs+i;
+        o->tokens = calloc(g, sizeof(*o->tokens));
+        REQUIRE(o->tokens);
+        if (b->capture) {
+            o->logits = calloc((size_t)g*p->vocab_size, sizeof(*o->logits));
+            o->kv = calloc((size_t)s->l*2*s->stride*s->kv, sizeof(*o->kv));
+            REQUIRE(o->logits && o->kv);
+        }
+    }
+    return 0;
+}
+
+static float *vector(FILE *file, unsigned n) {
+    float *v = allocate(n, sizeof(float));
+    uint16_t *buf = allocate(n, 2);
+    int ok = fread(buf, 2, n, file) == n;
+    if (ok)
+        for (unsigned j = 0; j < n; ++j) v[j] = ace_bf16_to_fp32(buf[j]);
+    free(buf);
+    if (ok) return v;
+    free(v);
+    return NULL;
+}
+
+static int matrix(session_t *s, FILE *file, uint16_t **rm, uint16_t **packed,
+                  unsigned k, unsigned n) {
+    size_t bytes = (size_t)k*n*2;
+#ifdef ACE_HOST_REFERENCE
+    *packed = *rm = ace_addressed_alloc(&s->device, bytes);
+    REQUIRE(fread(*rm, 1, bytes, file) == bytes);
+#else
+    uint16_t *host = allocate(bytes, 1);
+    if (fread(host, 1, bytes, file) != bytes) {
+        free(host);
+        return -1;
+    }
+    *packed = allocate(bytes, 1);
+    ace_pack_weight_rm_to_vnni2(host, *packed, k, n, 2);
+    *rm = ace_addressed_alloc(&s->device, bytes);
+    memcpy(*rm, host, bytes);
+    free(host);
+#endif
+    return 0;
+}
+
+static int load_weights(session_t *s, FILE *file) {
+    const unsigned d = s->d, h = s->kv, f = s->f;
+    const size_t elements = (size_t)s->program->vocab_size*d;
+    s->embedding = allocate(elements, 2);
+    REQUIRE(fread(s->embedding, 2, elements, file) == elements);
+    s->gamma = vector(file, d);
+    REQUIRE(s->gamma);
+    s->lm_head = s->embedding;
+    if (!s->program->tied) {
+        s->lm_head = allocate(elements, 2);
+        REQUIRE(fread(s->lm_head, 2, elements, file) == elements);
+    }
+    s->layers = calloc(s->l, sizeof(*s->layers));
+    REQUIRE(s->layers);
+    for (unsigned i = 0; i < s->l; ++i) {
+        ace_layer_weights_t *w = s->layers+i;
+        w->rms_attn_w = vector(file, d);
+        w->rms_ffn_w = vector(file, d);
+        REQUIRE(w->rms_attn_w && w->rms_ffn_w);
+        if (s->program->cfg.has_qkv_bias) {
+            w->b_q = vector(file, d);
+            w->b_k = vector(file, h);
+            w->b_v = vector(file, h);
+            REQUIRE(w->b_q && w->b_k && w->b_v);
+        }
+#define MATRIX(name, k, n) REQUIRE(matrix(s, file, &w->w_##name##_rm, &w->w_##name##_vnni, k, n) == 0)
+        MATRIX(q, d, d);
+        MATRIX(k, d, h);
+        MATRIX(v, d, h);
+        MATRIX(o, d, d);
+        MATRIX(gate, d, f);
+        MATRIX(up, d, f);
+        MATRIX(down, f, d);
+#undef MATRIX
+    }
+    REQUIRE(fgetc(file) == EOF && !ferror(file));
+    return 0;
+}
+
+static int setup(session_t *s) {
+    const ace_model_config_t *c = &s->program->cfg;
+    ace_workspace_init(&s->pre_ws, c);
+    ace_model_config_t single = *c;
+    single.chunk_m = 1;
+    unsigned lanes = s->queue.decode_capacity;
+    s->dec_ws = calloc(lanes, sizeof(*s->dec_ws));
+    s->steps = calloc(lanes, sizeof(*s->steps));
+    s->next_tokens = calloc(lanes, sizeof(*s->next_tokens));
+    REQUIRE(s->dec_ws && s->steps && s->next_tokens);
+    for (unsigned j = 0; j < lanes; ++j) ace_workspace_init(s->dec_ws+j, &single);
+    ace_kv_pool_init(&s->scratch, ACE_KV_POOL_SHARED, s->l, s->m, s->kv, 0);
+    for (unsigned i = 0; i < 2; ++i) {
+        s->pre[i] = allocate(s->m*s->d, 4);
+        s->dec[i] = allocate((size_t)lanes*s->d, 4);
+    }
+    s->scores = allocate(s->stride, 4);
+    s->prob = allocate(s->stride, 2);
+    s->normalized = allocate(s->d, 2);
+    size_t pairs = (size_t)s->batch->slots*s->l, bytes = (size_t)s->stride*s->kv*2;
+    s->prefix = calloc(pairs, sizeof(*s->prefix));
+    s->cache = calloc(pairs, sizeof(*s->cache));
+    REQUIRE(s->prefix && s->cache);
+    for (size_t i = 0; i < pairs; ++i) {
+        s->prefix[i] = (ace_prefill_prefix_t){.capacity=s->stride,
+            .k=allocate(bytes, 1), .v=allocate(bytes, 1)};
+        s->cache[i] = (ace_pim_cache_t){.stride=s->stride, .width=s->kv,
+            .k=ace_addressed_alloc(&s->device, bytes),
+            .v=ace_addressed_alloc(&s->device, bytes)};
+    }
+    REQUIRE(s->device.used == s->arena_size);
+    s->result->arena_bytes = s->arena_size;
+    return 0;
+}
+
+static void embed(const session_t *s, float *x, unsigned token) {
+    const uint16_t *e = s->embedding+(size_t)token*s->d;
+    for (unsigned j = 0; j < s->d; ++j) x[j] = ace_bf16_to_fp32(e[j]);
+}
+
+static uint32_t sample(session_t *s, unsigned i, const float *x) {
+    const unsigned v = s->program->vocab_size, step = s->queue.items[i].produced;
+    ace_output_t *o = s->result->outputs+i;
+    ace_rmsnorm_fp32_to_bf16(x, s->gamma, s->normalized, 1, s->d, s->program->cfg.rms_norm_eps);
+    ace_graph_slot_t *g = tracker(s,i);
+    if (ace_graph_node(g,ACE_G_FINAL_NORM)) return NONE;
+    unsigned best = 0;
+    float peak = -INFINITY;
+    for (unsigned t = 0; t < v; ++t) {
+        const uint16_t *w = s->lm_head+(size_t)t*s->d;
+        float acc = 0;
+        for (unsigned j = 0; j < s->d; ++j)
+            acc += ace_bf16_to_fp32(s->normalized[j])*ace_bf16_to_fp32(w[j]);
+        if (!isfinite(acc)) return NONE;
+        if (o->logits) o->logits[(size_t)step*v+t] = acc;
+        if (acc > peak) { best = t; peak = acc; }
+    }
+    if (ace_graph_node(g,ACE_G_LM_HEAD) || ace_graph_sample(g,step)) return NONE;
+    if (o->tokens) o->tokens[step] = best;
+    return best;
+}
+
+static int publish(session_t *s, unsigned i) {
+    unsigned rows = s->batch->requests[i].prompt_len;
+    for (unsigned l = 0; l < s->l; ++l) {
+        size_t slot = cache_index(s,i,l);
+        ace_prefill_prefix_t *a = s->prefix+slot;
+        ace_pim_cache_t *p = s->cache+slot;
+        REQUIRE(!p->owner && !p->rows && (unsigned)a->rows == rows);
+        if (rows % 2) {
+            for (unsigned j = 0; j < s->kv; ++j) {
+                size_t ix = ace_panel32_index(s->stride, rows, j);
+                a->k[ix] = a->v[ix] = 0;
+            }
+        }
+        for (unsigned j = 0; j < s->kv; j += 32) {
+            size_t ix = ace_panel32_index(s->stride, 0, j);
+            size_t bytes = (size_t)(rows + rows % 2)*32*2;
+            memcpy(p->k+ix, a->k+ix, bytes);
+            memcpy(p->v+ix, a->v+ix, bytes);
+        }
+        ace_addressed_publish(&s->device, p, owner(s,i,l), rows);
+        REQUIRE(!ace_graph_publish(tracker(s,i),owner(s,i,l),rows));
+        ++s->result->publications;
+    }
+    return 0;
+}
+
+static int retire_if_done(session_t *s, unsigned i) {
+    if (i == NONE || s->queue.items[i].state != ACE_QUEUE_DONE) return 0;
+    ace_output_t *o = s->result->outputs+i;
+    o->slot = s->queue.items[i].slot;
+    o->produced = s->queue.items[i].produced;
+    o->rows = s->batch->requests[i].prompt_len + o->produced - 1;
+    for (unsigned l = 0; l < s->l; ++l) {
+        size_t slot = cache_index(s,i,l);
+        ace_pim_cache_t *p = s->cache+slot;
+        REQUIRE(p->owner == owner(s,i,l) && p->rows == o->rows);
+        if (o->kv) {
+            size_t plane = (size_t)o->rows*s->kv;
+            uint16_t *out = o->kv+2*l*plane;
+            for (unsigned t = 0; t < p->rows; ++t)
+                for (unsigned j = 0; j < s->kv; ++j) {
+                    size_t ix = ace_panel32_index(s->stride,t,j);
+                    out[(size_t)t*s->kv+j] = p->k[ix];
+                    out[plane+(size_t)t*s->kv+j] = p->v[ix];
+                }
+        }
+        ace_addressed_release(&s->device,p);
+        s->prefix[slot].rows = 0;
+    }
+    REQUIRE(!ace_graph_release(tracker(s,i),s->batch->requests[i].id,0));
+    return 0;
+}
+
+/* Process either stage alone, or advance Decode at each Prefill projection.
+ * Only a complete prompt may begin autoregression. */
+static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
+                          unsigned count, unsigned rows, uint32_t *first) {
+    const ace_program_t *program = s->program;
+    ace_queue_item_t *items = s->queue.items;
+    if (a != NONE) {
+        const uint32_t *tokens = s->batch->prompts[a]+items[a].prefilled;
+        memset(s->pre[0], 0, (size_t)s->m*s->d*4);
+        for (unsigned j = 0; j < rows; ++j)
+            embed(s, s->pre[0]+j*s->d, tokens[j]);
+        s->pre_ws.graph = tracker(s,a);
+        REQUIRE(!ace_graph_begin(s->pre_ws.graph,s->batch->requests[a].id,
+                s->batch->requests[a].prompt_len,items[a].prefilled,rows,0));
+#ifdef ACE_HOST_REFERENCE
+        extern unsigned ace_host_rows;
+        ace_host_rows = rows;
+#endif
+        ++s->result->chunks;
+    }
+    ace_decode_batch_t batch = {.steps=s->steps, .count=count};
+    for (unsigned j = 0; j < count; ++j) {
+        unsigned b = decoders[j];
+        REQUIRE(items[b].state == ACE_QUEUE_DECODE && items[b].produced &&
+                items[b].prefilled == s->batch->requests[b].prompt_len);
+        REQUIRE(a == NONE || (a != b && items[a].slot != items[b].slot));
+        embed(s, s->dec[0]+(size_t)j*s->d, items[b].last_token);
+        s->dec_ws[j].graph = tracker(s,b);
+        REQUIRE(!ace_graph_begin(s->dec_ws[j].graph,s->batch->requests[b].id,
+                items[b].prefilled,items[b].prefilled+items[b].produced-1,1,items[b].produced));
+    }
+    s->result->decode_steps += count;
+    if (a != NONE && count) ++s->result->paired_steps;
+    for (unsigned l = 0; l < s->l; ++l) {
+        if (a != NONE) REQUIRE(!ace_graph_layer(tracker(s,a),owner(s,a,l)));
+        for (unsigned j = 0; j < count; ++j) {
+            unsigned b = decoders[j];
+            REQUIRE(!ace_graph_layer(tracker(s,b),owner(s,b,l)));
+            size_t offset = (size_t)j*s->d;
+            /* Attention consumes the scratch scores and probabilities
+             * synchronously. Projection outputs survive until the next callback. */
+            s->steps[j] = (ace_decode_progress_t){
+                .cfg=&program->cfg, .weights=s->layers+l, .ws=s->dec_ws+j,
+                .dev=&s->device, .kv=s->cache+cache_index(s,b,l), .owner=owner(s,b,l),
+                .pos=items[b].prefilled+items[b].produced-1,
+                .input=s->dec[l%2]+offset, .output=s->dec[1-l%2]+offset,
+                .scores=s->scores, .prob=s->prob,
+                .program=program->commands, .program_size=program->command_count};
+        }
+        if (a != NONE) {
+            ace_prefill_prefix_t *p = s->prefix+cache_index(s,a,l);
+            p->state = &batch;
+            p->advance = count ? ace_advance_decode_batch : NULL;
+            ace_run_transformer_layer_chunk(&program->cfg, &program->kernels,
+                s->layers+l, &s->pre_ws, &s->scratch, l, items[a].prefilled,
+                s->pre[l%2], s->pre[1-l%2], NULL, p, rows);
+            p->advance = NULL;
+            p->state = NULL;
+        } else {
+            for (int op = ACE_Q; op <= ACE_FINISH; ++op) ace_advance_decode_batch(&batch, op);
+        }
+        REQUIRE(!s->device.pending);
+        if (a != NONE) REQUIRE(!ace_graph_end_layer(tracker(s,a),owner(s,a,l)));
+        for (unsigned j = 0; j < count; ++j)
+            REQUIRE(!ace_graph_end_layer(tracker(s,decoders[j]),owner(s,decoders[j],l)));
+        /* Earlier lanes are waited on inside the callback. Only the final
+         * lane can be outstanding while the independent Prefill proceeds. */
+        if (a != NONE && count)
+            s->result->paired_in_flight_ticks += s->steps[count-1].in_flight_ticks;
+        for (unsigned j = 0; j < count; ++j)
+            REQUIRE(s->steps[j].pc == program->command_count &&
+                    s->steps[j].next == ACE_FINISH + 1);
+    }
+    for (unsigned j = 0; j < count; ++j)
+        s->next_tokens[j] = sample(s,decoders[j],s->dec[s->l%2]+(size_t)j*s->d);
+    if (a != NONE && items[a].prefilled+rows == s->batch->requests[a].prompt_len) {
+        REQUIRE(publish(s,a) == 0);
+        *first = sample(s,a,s->pre[s->l%2]+(rows-1)*s->d);
+    }
+    return 0;
+}
+
+static int advance(session_t *s, const ace_queue_plan_t *plan) {
+    uint32_t first = NONE, a = plan->prefill, n = plan->decode_count;
+    if (s->batch->serial && a != NONE && n) {
+        REQUIRE(execute_stages(s,NONE,plan->decodes,n,0,&first) == 0);
+        REQUIRE(execute_stages(s,a,NULL,0,plan->chunk,&first) == 0);
+    } else {
+        REQUIRE(execute_stages(s,a,plan->decodes,n,plan->chunk,&first) == 0);
+    }
+    REQUIRE(!s->device.pending &&
+            ace_queue_commit_batch(&s->queue,first,s->next_tokens,n) == 0);
+    REQUIRE(retire_if_done(s,a) == 0);
+    for (unsigned j = 0; j < n; ++j) REQUIRE(retire_if_done(s,plan->decodes[j]) == 0);
+    return 0;
+}
+
+static int finish(session_t *s) {
+    ace_result_t *r = s->result;
+    REQUIRE(!s->device.pending && !ace_graph_finish(&s->graph));
+    r->graph_events = s->graph.events;
+    r->commands = s->device.completed;
+    REQUIRE(r->commands == r->decode_steps*s->l*s->program->command_count);
+#ifndef ACE_HOST_REFERENCE
+    const ace_scheduler_ctx_t *ctx = ace_scheduler_global();
+    r->plan_callbacks = ctx->plan_callbacks;
+    REQUIRE(ctx->profile_callbacks == r->plan_callbacks &&
+            r->plan_callbacks == r->chunks*s->l*7);
+    if (r->chunks)
+        REQUIRE(ctx->has_plan && ctx->active_plan.pipeline_mode == s->program->pipeline_mode &&
+                ctx->active_plan.pim_ch_mask == s->program->pim_mask &&
+                ctx->active_plan.prefill_ch_mask == s->program->prefill_mask &&
+                ctx->active_plan.epoch_staged_kv == s->program->staged);
+#endif
+    return 0;
+}
+
+static int run(session_t *s) {
+    ace_queue_plan_t plan;
+    ace_result_t *r = s->result;
+    int ready;
+    while ((ready = ace_queue_next(&s->queue,&plan)) == 1) {
+        uint32_t n = plan.decode_count;
+        if (n) {
+            uint32_t *saved = r->decode_indices + r->decode_steps;
+            memcpy(saved, plan.decodes, n*sizeof(*saved));
+            plan.decodes = saved;
+        }
+        REQUIRE(advance(s,&plan) == 0);
+        r->events[r->epochs++] = plan;
+    }
+    REQUIRE(ready == 0 && s->queue.done == r->count);
+    REQUIRE(r->publications == (size_t)r->count*s->l);
+    return finish(s);
+}
+
+static void close_session(session_t *s) {
+    for (unsigned l = 0; s->layers && l < s->l; ++l) {
+        ace_layer_weights_t *w = s->layers+l;
+        free(w->rms_attn_w); free(w->rms_ffn_w);
+        free(w->b_q); free(w->b_k); free(w->b_v);
+#ifndef ACE_HOST_REFERENCE
+        free(w->w_q_vnni); free(w->w_k_vnni); free(w->w_v_vnni); free(w->w_o_vnni);
+        free(w->w_gate_vnni); free(w->w_up_vnni); free(w->w_down_vnni);
+#endif
+    }
+    if (s->lm_head != s->embedding) free(s->lm_head);
+    free(s->embedding); free(s->gamma); free(s->layers);
+    for (size_t j = 0; s->prefix && j < (size_t)s->batch->slots*s->l; ++j) {
+        free(s->prefix[j].k);
+        free(s->prefix[j].v);
+    }
+    free(s->prefix); free(s->cache);
+    for (int j = 0; j < 2; ++j) { free(s->pre[j]); free(s->dec[j]); }
+    free(s->scores); free(s->prob); free(s->normalized);
+    ace_workspace_destroy(&s->pre_ws);
+    for (unsigned j = 0; s->dec_ws && j < s->queue.decode_capacity; ++j)
+        ace_workspace_destroy(s->dec_ws+j);
+    free(s->dec_ws); free(s->steps); free(s->next_tokens);
+    ace_kv_pool_destroy(&s->scratch);
+    ace_addressed_destroy(&s->device);
+    ace_queue_destroy(&s->queue);
+    ace_graph_destroy(&s->graph);
+}
+
+void ace_result_destroy(ace_result_t *r) {
+    if (!r) return;
+    for (unsigned j = 0; j < r->count; ++j) {
+        free(r->outputs[j].tokens);
+        free(r->outputs[j].logits);
+        free(r->outputs[j].kv);
+    }
+    free(r->outputs);
+    free(r->events);
+    free(r->decode_indices);
+    *r = (ace_result_t){0};
+}
+
+static int load_session(session_t *s, const char *weights) {
+    FILE *file = fopen(weights,"rb");
+    REQUIRE(file);
+    ace_addressed_init_window(&s->device,s->program->pim_mask,vector_capacity(s),
+                               s->batch->window_bytes);
+    int failed = load_weights(s,file);
+    REQUIRE(!fclose(file) && !failed && !setup(s));
+    ace_scheduler_reset();
+    return 0;
+}
+
+int ace_execute(const ace_program_t *program, const char *weights,
+                const ace_batch_t *batch, ace_result_t *result) {
+    REQUIRE(program && weights && batch && result && !result->outputs &&
+            !result->events && !result->decode_indices && !result->count);
+    *result = (ace_result_t){0};
+    session_t s = {.program=program, .batch=batch, .result=result};
+    int status = -1;
+    if (validate(&s)) goto done;
+    if (load_session(&s,weights)) goto done;
+    ace_m5_work_begin();
+    status = run(&s);
+    ace_m5_work_end();
+done:
+    close_session(&s);
+    if (status) ace_result_destroy(result);
+    return status;
+}
+
+struct ace_stream {
+    session_t s;
+    ace_batch_t batch;
+    ace_result_t result;
+    const uint32_t **prompts;
+    ace_sample_t *samples;
+    uint32_t *decoded_ids;
+};
+
+ace_stream_t *ace_stream_open(const ace_program_t *p, const char *weights,
+                              const ace_batch_t *options) {
+    if (!p || !weights || !options || !options->slots || options->capture) return NULL;
+    ace_stream_t *st = calloc(1,sizeof(*st));
+    if (!st) return NULL;
+    unsigned n = options->slots;
+    st->batch = *options;
+    st->batch.count = n;
+    session_t *s = &st->s;
+    *s = (session_t){.program=p,.batch=&st->batch,.result=&st->result};
+    if (validate_shape(s) || ace_queue_open(&s->queue,n,s->m,
+            options->decode_batch ? options->decode_batch : 1)) goto fail;
+    st->batch.requests = s->queue.live;
+    st->prompts = calloc(n,sizeof(*st->prompts));
+    st->batch.prompts = st->prompts;
+    st->samples = calloc(s->queue.decode_capacity+1,sizeof(*st->samples));
+    st->decoded_ids = calloc(s->queue.decode_capacity,sizeof(*st->decoded_ids));
+    st->result.outputs = calloc(n,sizeof(*st->result.outputs));
+    if (!st->prompts || !st->samples || !st->decoded_ids || !st->result.outputs ||
+        load_session(s,weights)) goto fail;
+    return st;
+fail:
+    ace_stream_destroy(st);
+    return NULL;
+}
+
+int ace_stream_ready(const ace_stream_t *st) {
+    return st && !st->s.queue.in_flight && st->s.queue.prefill_index == NONE && st->s.queue.done;
+}
+
+int ace_stream_offer(ace_stream_t *st, const ace_queue_request_t *r,
+                     const uint32_t *prompt, uint32_t *slot) {
+    REQUIRE(st && r && r->id && !r->arrival_epoch && r->prompt_len && r->max_new_tokens &&
+            prompt && slot);
+    uint64_t rows = (uint64_t)r->prompt_len + r->max_new_tokens - 1;
+    const ace_program_t *p = st->s.program;
+    REQUIRE(rows <= st->s.stride && rows <= p->max_positions &&
+            (r->eos_token == NONE || r->eos_token < p->vocab_size));
+    for (unsigned j = 0; j < r->prompt_len; ++j) REQUIRE(prompt[j] < p->vocab_size);
+    size_t bytes = (size_t)r->prompt_len * sizeof(*prompt);
+    uint32_t *copy = malloc(bytes);
+    REQUIRE(copy);
+    uint32_t admitted;
+    int rc = ace_queue_offer(&st->s.queue,r,&admitted);
+    if (rc != 1) { free(copy); return rc; }
+    memcpy(copy,prompt,bytes);
+    st->prompts[admitted] = copy;
+    st->result.outputs[admitted] = (ace_output_t){0};
+    *slot = admitted;
+    return 1;
+}
+
+int ace_stream_cancel(ace_stream_t *st, uint32_t id) {
+    REQUIRE(st && !st->s.device.pending);
+    session_t *s = &st->s;
+    uint32_t slot;
+    int rc = ace_queue_cancel(&s->queue,id,&slot);
+    if (rc != 1) return rc;
+    /* A partial prompt has host prefix rows but no published device KV.
+     * A decoder owns a publication on every layer. Drain both before reuse. */
+    ace_queue_item_t *item = s->queue.items+slot;
+    for (unsigned l = 0; l < s->l; ++l) {
+        size_t k = cache_index(s,slot,l);
+        ace_pim_cache_t *p = s->cache+k;
+        if (item->produced) {
+            REQUIRE(p->owner == owner(s,slot,l) && p->rows == item->prefilled+item->produced-1);
+            ace_addressed_release(&s->device,p);
+        } else REQUIRE(!p->owner && !p->rows);
+        s->prefix[k].rows = 0;
+    }
+    if (item->prefilled) REQUIRE(!ace_graph_release(tracker(s,slot),id,1));
+    free((void *)st->prompts[slot]);
+    st->prompts[slot] = NULL;
+    return 1;
+}
+
+int ace_stream_step(ace_stream_t *st, ace_step_t *step) {
+    REQUIRE(st && step);
+    *step = (ace_step_t){0};
+    session_t *s = &st->s;
+    ace_queue_plan_t plan;
+    int rc = ace_queue_next(&s->queue,&plan);
+    if (rc != 1) return rc;
+    REQUIRE(advance(s,&plan) == 0);
+    *step = (ace_step_t){.epoch=plan.epoch,.chunk=plan.chunk,.ndecode=plan.decode_count,
+                         .decodes=st->decoded_ids,.samples=st->samples};
+    for (unsigned j = 0; j <= plan.decode_count; ++j) {
+        unsigned i = j ? plan.decodes[j-1] : plan.prefill;
+        if (i == NONE) continue;
+        uint32_t id = st->batch.requests[i].id;
+        if (j) st->decoded_ids[j-1] = id;
+        else step->prefill = id;
+        ace_queue_item_t *item = s->queue.items+i;
+        if (!item->produced) continue;
+        int done = item->state == ACE_QUEUE_DONE;
+        st->samples[step->nsamples++] = (ace_sample_t){id,item->last_token,done};
+        /* Only Prefill reads the copied prompt. Once the first sample is
+         * committed, Decode consumes the last token and the published KV. */
+        if (i == plan.prefill) {
+            free((void *)st->prompts[i]);
+            st->prompts[i] = NULL;
+        }
+    }
+    ++st->result.epochs;
+    return 1;
+}
+
+int ace_stream_finish(ace_stream_t *st, ace_result_t *stats) {
+    REQUIRE(st && stats && st->s.queue.done == st->batch.slots && !finish(&st->s));
+    *stats = st->result;
+    stats->outputs = NULL;
+    return 0;
+}
+
+void ace_stream_destroy(ace_stream_t *st) {
+    if (!st) return;
+    for (uint32_t i = 0; st->prompts && i < st->batch.slots; ++i) free((void *)st->prompts[i]);
+    free(st->prompts);
+    free(st->samples);
+    free(st->decoded_ids);
+    free(st->result.outputs);
+    close_session(&st->s);
+    free(st);
+}

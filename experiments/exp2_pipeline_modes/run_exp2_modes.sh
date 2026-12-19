@@ -5,47 +5,67 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 EXP_DIR="${REPO_ROOT}/experiments/exp2_pipeline_modes"
-BUILD_DIR="${REPO_ROOT}/build/exp2_modes"
-OUT_DIR="${EXP_DIR}/results"
-mkdir -p "$BUILD_DIR" "$OUT_DIR"
+BUILD_DIR="${EXP2_BUILD_DIR:-${REPO_ROOT}/build/exp2_modes}"
+# Keep the original (incorrectly linked) Mode C results out of this dataset.
+OUT_DIR="${EXP2_OUT_DIR:-${EXP_DIR}/results/kv_control_v2}"
+case "${1:-}" in
+  ""|--smoke-only|--clean|--sde-only) ;;
+  *) echo "Usage: $0 [--sde-only|--smoke-only|--clean]" >&2; exit 2 ;;
+esac
+mkdir -p "$BUILD_DIR"
 
 source "${REPO_ROOT}/scripts/env_13950hx.sh"
 ACE_OPT="${REPO_ROOT}/build/ace-compiler/tools/ace-opt/ace-opt"
 GEM5_BIN="${ACE_GEM5_ROOT}/build/X86/gem5.fast"
 TASKSET_PREFIX="${ACE_TASKSET:-taskset -c 16-31}"
 
-echo "=== [1/4] Compiling Exp 2 Qwen2.5-7B ACEv1 Kernels via Full 5-Pass MLIR Stack (V4_full_fused) ==="
-"$ACE_OPT" "${EXP_DIR}/exp2_qwen_kernels.mlir" \
-  --ace-prefill-tile-blocking="k-block=512 on-demand-pack=true tile-transpose-pack=true anti-alias-pad=true snake-order=true" \
-  --ace-kv-layout-fusion="num-channels=4 num-banks=16 use-tcvtrow=true fuse-linear-epilogue=true" \
-  --ace-schedule-prefetch="sw-pipeline=true interleave=true k-unroll=2 prefetch-dist=8" \
-  -o "${BUILD_DIR}/exp2_opt.mlir"
+echo "=== [1/4] Compiling separate fused and unfused KV kernels ==="
+build_variant() {
+  local fused="$1" prefix="$2"
+  "$ACE_OPT" "${EXP_DIR}/exp2_qwen_kernels.mlir" \
+    --ace-prefill-tile-blocking="k-block=512 on-demand-pack=true tile-transpose-pack=true anti-alias-pad=true snake-order=true" \
+    --ace-kv-layout-fusion="num-channels=4 num-banks=16 use-tcvtrow=true fuse-linear-epilogue=true fuse-kv-epilogue=${fused}" \
+    --ace-schedule-prefetch="sw-pipeline=true interleave=true k-unroll=2 prefetch-dist=8" \
+    -o "${prefix}_opt.mlir"
 
-"$ACE_OPT" "${BUILD_DIR}/exp2_opt.mlir" --convert-ace-to-llvm -o "${BUILD_DIR}/exp2_llvm.mlir"
-"$ACE_MLIR_TRANSLATE" --mlir-to-llvmir "${BUILD_DIR}/exp2_llvm.mlir" -o "${BUILD_DIR}/exp2_kernels.ll"
+  "$ACE_OPT" "${prefix}_opt.mlir" --convert-ace-to-llvm -o "${prefix}_llvm.mlir"
+  "$ACE_MLIR_TRANSLATE" --mlir-to-llvmir "${prefix}_llvm.mlir" -o "${prefix}_kernels.ll"
+  local flags=(-O=3 -mtriple=x86_64-unknown-linux-gnu -mattr=+acev1,+avx10.2 -verify-machineinstrs)
+  "$ACE_LLC" "${flags[@]}" -filetype=asm "${prefix}_kernels.ll" -o "${prefix}_kernels.s"
+  "$ACE_LLC" "${flags[@]}" -filetype=obj "${prefix}_kernels.ll" -o "${prefix}_kernels.o"
 
-"$ACE_LLC" -O=3 -mtriple=x86_64-unknown-linux-gnu -mattr=+acev1,+avx10.2 \
-  -verify-machineinstrs -filetype=asm "${BUILD_DIR}/exp2_kernels.ll" -o "${BUILD_DIR}/exp2_kernels.s"
-"$ACE_LLC" -O=3 -mtriple=x86_64-unknown-linux-gnu -mattr=+acev1,+avx10.2 \
-  -verify-machineinstrs -filetype=obj "${BUILD_DIR}/exp2_kernels.ll" -o "${BUILD_DIR}/exp2_kernels.o"
+  local asm="${prefix}_kernels.s"
+  echo "  KV fusion=$fused top2bf16ps=$(grep -ic top2bf16ps "$asm") tilemovcol=$(grep -ic tilemovcol "$asm") tcvtrow=$(grep -ic tcvtrowps2bf16 "$asm") prefetcht0=$(grep -ic prefetcht0 "$asm")"
+  grep -qi top2bf16ps "$asm"
+  if grep -iE 'tilestored|tileloadd' "$asm"; then
+    echo "Unexpected tile memory instruction" >&2
+    exit 1
+  fi
 
-TOP_CNT=$(grep -ic "top2bf16ps" "${BUILD_DIR}/exp2_kernels.s" || true)
-COL_CNT=$(grep -ic "tilemovcol" "${BUILD_DIR}/exp2_kernels.s" || true)
-TCVT_CNT=$(grep -ic "tcvtrowps2bf16" "${BUILD_DIR}/exp2_kernels.s" || true)
-PF_CNT=$(grep -ic "prefetcht0" "${BUILD_DIR}/exp2_kernels.s" || true)
-SPILLS=$(grep -icE "tilestored|tileloadd" "${BUILD_DIR}/exp2_kernels.s" || true)
-echo "  Emitted Exp2 ACEv1 ASM: top2bf16ps=${TOP_CNT} tilemovcol=${COL_CNT} tcvtrow=${TCVT_CNT} prefetcht0=${PF_CNT} tile_spills=${SPILLS}"
-test "$SPILLS" -eq 0
+  gcc -O2 -std=c11 "${EXP_DIR}/exp2_pipeline_driver.c" "${prefix}_kernels.o" -lm \
+    -o "${prefix}_sde_elf"
+  gcc -O2 -static -std=c11 -DACE_GEM5_DOORBELL "${EXP_DIR}/exp2_pipeline_driver.c" "${prefix}_kernels.o" -lm \
+    -o "${prefix}_gem5_elf"
+}
 
-gcc -O2 -std=c11 "${EXP_DIR}/exp2_pipeline_driver.c" "${BUILD_DIR}/exp2_kernels.o" -lm \
-  -o "${BUILD_DIR}/exp2_sde_elf"
-gcc -O2 -static -std=c11 -DACE_GEM5_DOORBELL "${EXP_DIR}/exp2_pipeline_driver.c" "${BUILD_DIR}/exp2_kernels.o" -lm \
-  -o "${BUILD_DIR}/exp2_gem5_elf"
+build_variant true  "${BUILD_DIR}/exp2"
+build_variant false "${BUILD_DIR}/exp2_unfused"
 
-echo "=== [2/4] Gate 1: Intel SDE (-future-ag) Functional Verification Across ALL Pipeline Modes ==="
-for m in serial cpu_only mode_a mode_a_staged mode_b mode_c mode_c_unfused; do
-  "$ACE_SDE" -future-ag -- "${BUILD_DIR}/exp2_sde_elf" "$m" 2 1024 0xC 0 1
+guest_elf() {
+  local prefix="${BUILD_DIR}/exp2"
+  if [ "$1" = mode_c_unfused ]; then prefix="${prefix}_unfused"; fi
+  printf '%s_%s_elf' "$prefix" "$2"
+}
+
+echo "=== [2/4] Gate 1: Intel SDE smoke tests and elementwise Mode C controls ==="
+for m in serial cpu_only mode_a mode_a_staged mode_b; do
+  "$ACE_SDE" -future-ag -- "$(guest_elf "$m" sde)" "$m" 2 1024 0xC 0 1
 done
+for m in mode_c mode_c_unfused; do
+  "$ACE_SDE" -future-ag -- "$(guest_elf "$m" sde)" "$m" 1 16384 0xC 0 2
+  "$ACE_SDE" -future-ag -- "$(guest_elf "$m" sde)" "$m" 1 16384 0xC 0 2 --nonuniform
+done
+if [ "${1:-}" = "--sde-only" ]; then exit 0; fi
 
 if [ "${1:-}" = "--smoke-only" ]; then
   echo "=== Running 1-case gem5 O3 AcePimDoorbell + Isolated-Channel Smoke Test ==="
@@ -61,22 +81,21 @@ if [ "${1:-}" = "--smoke-only" ]; then
 fi
 
 echo "=== [3/4] Gate 2: Controlled Exp 2 gem5 O3 Matrix (DDR5-4ch & DDR4-2ch, Modes A/B/C vs Serial vs CPU-Only) ==="
-if [ "${1:-}" = "--clean" ]; then
-  rm -rf "${OUT_DIR}/gem5_runs"
-fi
+rerun=0
+if [ "${1:-}" = "--clean" ]; then rerun=1; fi
 mkdir -p "${OUT_DIR}/gem5_runs"
 
 run_case() {
   local tag="$1" dram="$2" place="$3" pre_ch="$4"; shift 4
   local d="${OUT_DIR}/gem5_runs/${tag}"
-  if [ -f "${d}/summary.json" ]; then
+  if [ "$rerun" -eq 0 ] && [ -f "${d}/summary.json" ]; then
     return 0
   fi
   mkdir -p "$d"
   # shellcheck disable=SC2086
   $TASKSET_PREFIX "$GEM5_BIN" -d "$d" "${EXP_DIR}/se_exp2_pipeline_o3.py" \
     --dram "$dram" --placement "$place" --prefill-channels "$pre_ch" \
-    "${BUILD_DIR}/exp2_gem5_elf" "$@" >"${d}/run.log" 2>&1
+    "$(guest_elf "$1" gem5)" "$@" >"${d}/run.log" 2>&1
 }
 
 PIDS=()
@@ -137,8 +156,8 @@ for S in 4096 16384; do
   launch run_case "ddr5_s${S}_modeC_fused_iso22"   ddr5_4ch isolated_ch     2 mode_c         1 "$S" 0xC 1 2
   launch run_case "ddr5_s${S}_modeC_unfused_iso22" ddr5_4ch isolated_ch     2 mode_c_unfused 1 "$S" 0xC 1 2
   launch run_case "ddr5_s${S}_modeC_fused_shared"  ddr5_4ch shared_ddr      0 mode_c         1 "$S" 0xF 0 2
+  launch run_case "ddr5_s${S}_modeC_unfused_shared" ddr5_4ch shared_ddr      0 mode_c_unfused 1 "$S" 0xF 0 2
 done
-launch run_case "ddr5_s16384_modeC_unfused_shared" ddr5_4ch shared_ddr      0 mode_c_unfused 1 16384 0xF 0 2
 
 # ==============================================================================
 # Part 3: DDR4-2ch Cross-Generation Validation (1ch Prefill 0x1 + 1ch PIM 0x2)

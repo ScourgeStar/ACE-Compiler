@@ -1,0 +1,14 @@
+[
+  {
+    "id": 101,
+    "text": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\n2+2=? Answer with one digit.<|im_end|>\n<|im_start|>assistant\n",
+    "max_new_tokens": 3,
+    "eos_token": 151645
+  },
+  {
+    "id": 102,
+    "text": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\n中国的首都是哪里？只回答城市名。<|im_end|>\n<|im_start|>assistant\n",
+    "max_new_tokens": 3,
+    "eos_token": 151645
+  }
+]
