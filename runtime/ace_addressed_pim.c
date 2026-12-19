@@ -5,7 +5,15 @@
 #include <string.h>
 
 #define LEGACY_WINDOW_SIZE (64u << 20)
-#define MAX_WINDOW_SIZE (32ULL << 30)
+#define MAX_WINDOW_SIZE ACE_MAX_OPERAND_BYTES
+
+/* CPU-only guests still use gem5's ROI and wall clock. Keep their tensor
+ * arena in the cacheable heap, with no device MMIO or PIM timing. */
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+#define ACE_DEVICE_MMIO 1
+#else
+#define ACE_DEVICE_MMIO 0
+#endif
 
 _Static_assert(sizeof(size_t) >= 8, "addressed PIM requires 64-bit offsets");
 
@@ -16,7 +24,7 @@ static void require(int ok, const char *msg) {
     }
 }
 
-#ifdef ACE_GEM5_DOORBELL
+#if ACE_DEVICE_MMIO
 static void reg_write(unsigned off, uint64_t val) {
     __asm__ __volatile__("sfence" ::: "memory");
     *(volatile uint64_t *)(uintptr_t)(ACE_DOORBELL_VA + off) = val;
@@ -58,7 +66,7 @@ void ace_addressed_init_window(ace_pim_device_t *d, uint32_t mask,
             "unsupported mask or vector size");
     *d = (ace_pim_device_t){.mask = mask, .vector_capacity = capacity,
                             .window_bytes = size};
-#ifdef ACE_GEM5_DOORBELL
+#if ACE_DEVICE_MMIO
     d->base = (unsigned char *)(uintptr_t)(window_bytes ? 0x1000000000ULL : 0x50000000ULL);
     require(completed() == 0, "expected a fresh device");
 #else
@@ -71,7 +79,7 @@ void ace_addressed_init_window(ace_pim_device_t *d, uint32_t mask,
 
 void ace_addressed_destroy(ace_pim_device_t *d) {
     require(!d->pending && d->completed == d->submitted, "unfinished GEMV");
-#ifndef ACE_GEM5_DOORBELL
+#if !ACE_DEVICE_MMIO
     free(d->base);
 #endif
     *d = (ace_pim_device_t){0};
@@ -86,7 +94,7 @@ void ace_addressed_publish(ace_pim_device_t *d, ace_pim_cache_t *p,
     size_t bytes = (size_t)p->stride * p->width * 2;
     size_t k = offset(d, p->k, bytes), v = offset(d, p->v, bytes);
     require(k + bytes <= v || v + bytes <= k, "overlapping KV");
-#ifdef ACE_GEM5_DOORBELL
+#if ACE_DEVICE_MMIO
     reg_write(0x60, k);
     reg_write(0x68, v);
     reg_write(0x70, rows);
@@ -99,12 +107,39 @@ void ace_addressed_publish(ace_pim_device_t *d, ace_pim_cache_t *p,
 
 void ace_addressed_release(ace_pim_device_t *d, ace_pim_cache_t *p) {
     require(!d->pending && p->owner, "release of inactive or busy slot");
-#ifdef ACE_GEM5_DOORBELL
+#if ACE_DEVICE_MMIO
     reg_write(0x98, p->owner);
 #endif
     p->owner = 0;
     p->rows = 0;
 }
+
+#if ACE_CPU_ONLY && !defined(ACE_HOST_REFERENCE)
+/* Each panel holds 32 outputs, with consecutive K rows interleaved in pairs.
+ * Stream each panel once. Keep FP32 additions in increasing K order even
+ * when the compiler vectorizes the independent columns. PV may have an odd
+ * number of visible tokens, so never consume the next (unpublished) row. */
+static void cpu_panel_product(const uint16_t *x, const uint16_t *weights,
+                              unsigned stride, unsigned k, unsigned n, float *y) {
+    for (unsigned j = 0; j < n; j += 32) {
+        const uint16_t *pair = weights + (size_t)j * stride;
+        float acc[32] = {0};
+        for (unsigned i = 0; i + 1 < k; i += 2, pair += 64) {
+            const float a = ace_bf16_to_fp32(x[i]), b = ace_bf16_to_fp32(x[i+1]);
+            for (unsigned c = 0; c < 32; ++c) {
+                acc[c] += a * ace_bf16_to_fp32(pair[2*c]);
+                acc[c] += b * ace_bf16_to_fp32(pair[2*c+1]);
+            }
+        }
+        if (k % 2) {
+            const float a = ace_bf16_to_fp32(x[k-1]);
+            for (unsigned c = 0; c < 32; ++c)
+                acc[c] += a * ace_bf16_to_fp32(pair[2*c]);
+        }
+        memcpy(y+j, acc, sizeof(acc));
+    }
+}
+#endif
 
 void ace_addressed_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op op,
                           const uint16_t *x, const uint16_t *matrix,
@@ -120,14 +155,20 @@ void ace_addressed_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op o
                 matrix == (op == ACE_QK ? p->k : p->v), "stale KV dependency");
         elems = (size_t)p->stride * p->width;
     } else {
-        require(op == ACE_GEMV && !p && !col, "invalid GEMV layout");
+        require((op == ACE_GEMV || (op == ACE_PANEL_GEMV && !(k%2) && !(n%32)))
+                && !p && !col, "invalid GEMV layout");
     }
     require(elems <= d->window_bytes / 2, "matrix exceeds PIM window");
     size_t weight = offset(d, matrix, elems * 2);
+    /* A CPU call consumes x synchronously. The split submit/wait API still
+     * retains the result until its consumer and counts logical operations. */
+#if !ACE_CPU_ONLY || defined(ACE_HOST_REFERENCE)
     memcpy(d->x, x, (size_t)k * sizeof(*x));
+    x = d->x;
+#endif
     d->pending = n;
     ++d->submitted;
-#ifdef ACE_GEM5_DOORBELL
+#if ACE_DEVICE_MMIO
     reg_write(0x60, offset(d, d->x, (size_t)k * sizeof(*d->x)));
     reg_write(0x68, weight);
     reg_write(0x70, offset(d, d->y, (size_t)n * sizeof(*d->y)));
@@ -136,6 +177,13 @@ void ace_addressed_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op o
     ace_pim_submit_async(1, n, k, d->mask, 3, 1, 0);
 #else
     (void)weight;
+#if ACE_CPU_ONLY && !defined(ACE_HOST_REFERENCE)
+    if (op == ACE_PANEL_GEMV || (op == ACE_PV && !(col%32) && !(n%32))) {
+        const unsigned stride = op == ACE_PANEL_GEMV ? k : p->stride;
+        cpu_panel_product(x, matrix+(size_t)col*stride, stride, k, n, d->y);
+        return;
+    }
+#endif
     /* Ordered FP32 reduction with sequential matrix reads for the
      * single-copy functional backend. SDE retains the column-wise path. */
 #ifdef ACE_HOST_REFERENCE
@@ -154,8 +202,9 @@ void ace_addressed_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op o
         for (unsigned i = 0; i < k; ++i) {
             size_t idx = op == ACE_QK ? ace_panel32_index(p->stride, j, col + i) :
                          op == ACE_PV ? ace_panel32_index(p->stride, i, col + j) :
+                         op == ACE_PANEL_GEMV ? ace_panel32_index(k, i, j) :
                          (size_t)i * n + j;
-            acc += ace_bf16_to_fp32(d->x[i]) * ace_bf16_to_fp32(matrix[idx]);
+            acc += ace_bf16_to_fp32(x[i]) * ace_bf16_to_fp32(matrix[idx]);
         }
         d->y[j] = acc;
     }
@@ -164,7 +213,7 @@ void ace_addressed_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op o
 
 void ace_addressed_wait(ace_pim_device_t *d, float *out, unsigned n) {
     require(n && n == d->pending && out, "unexpected completion");
-#ifdef ACE_GEM5_DOORBELL
+#if ACE_DEVICE_MMIO
     ace_pim_wait_channels(d->mask);
     require(completed() == d->submitted, "doorbell did not acknowledge GEMV");
 #endif

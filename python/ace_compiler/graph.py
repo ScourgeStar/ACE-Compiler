@@ -116,7 +116,10 @@ def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, pr
                         raise ValueError(f"incorrect source for {rule}")
                     deps.add(pred)
             last[op] = len(nodes)
-            nodes.append(dict(id=len(nodes), op=op, engine=n["engine"], request=request_id,
+            engine = n["engine"]
+            if engine == "PIM" and plan.get("placement", {}).get("policy") == "cpu":
+                engine = "HOST"
+            nodes.append(dict(id=len(nodes), op=op, engine=engine, request=request_id,
                               layer=layer, chunk=block, step=step, head=head, deps=sorted(deps)))
 
     prefix, outputs, visible = {}, {}, {}
@@ -192,7 +195,23 @@ def expand_execution(plan, requests, report):
             pre[rid].append(epoch)
         for decoder in batch:
             dec[decoder].append(epoch)
-        epochs.append(dict(epoch=epoch, prefill=rid, rows=size, decodes=batch))
+        record = dict(epoch=epoch, prefill=rid, rows=size, decodes=batch)
+        if "placement" in plan:
+            # Derived execution order, not a hardware time interval.
+            layers = range(plan["layers"])
+            if serial or not batch or not rid:
+                order = ([(None, l) for l in layers] if batch else [])
+                if rid:
+                    order += [(l, None) for l in layers]
+            elif plan["layer_skew"]:
+                order = list(zip([None, *layers], [*layers, None]))
+            else:
+                order = [(l, l) for l in layers]
+            record["layer_order"] = [
+                dict(prefill=p, decode=d, replica_mask=plan["placement"]["masks"][p] if p is not None else 0,
+                     pim_mask=plan["layer_channels"][d] if d is not None and layout["pim_channels"] else 0)
+                for p, d in order]
+        epochs.append(record)
     for r, o, slot in zip(requests, outputs, stats["slots"], strict=True):
         rid = r["id"]
         cancelled = o["finish_reason"] == "cancelled"

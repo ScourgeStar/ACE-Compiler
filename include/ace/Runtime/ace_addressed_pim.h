@@ -5,7 +5,12 @@
 
 /* One outstanding BF16 GEMV, FP32 output. The host owns the uncached
  * window. Do not modify operands or recycle a KV slot before wait. */
-enum ace_pim_op { ACE_GEMV = 1, ACE_QK = 2, ACE_PV = 3 };
+enum ace_pim_op { ACE_GEMV = 1, ACE_QK = 2, ACE_PV = 3, ACE_PANEL_GEMV = 4 };
+#if ACE_PANEL_WEIGHTS
+#define ACE_MAX_OPERAND_BYTES (64ULL << 30)
+#else
+#define ACE_MAX_OPERAND_BYTES (32ULL << 30)
+#endif
 
 typedef struct {
     uint64_t owner; /* request generation in high word, layer in low word */

@@ -6,8 +6,9 @@ import subprocess
 import sys
 import tempfile
 
-from .framework import GEM5, GUEST_GIB, MAX_TICKS, OPT, build, open_bundle, prepare_batch, read, run
+from .framework import GEM5, GUEST_GIB, MAX_TICKS, OPT, build, fit_replicas, open_bundle, prepare_batch, read, run
 from .requests import read_requests
+from .placement import plan_placement
 from .weights import normalize_config
 
 
@@ -38,6 +39,11 @@ def main():
     plan = actions.add_parser("memory-plan", help="check CPU and PIM capacity without compiling weights")
     plan.add_argument("--config", type=Path, required=True)
     plan.add_argument("--verify", action="store_true", help="budget for logit and KV capture")
+    for command in (compile_model, plan):
+        command.add_argument("--placement", choices=("cpu", "full", "shared", "grouped", "staggered", "selective"),
+                             help="use one CPU prefix and compile an explicit weight placement")
+        command.add_argument("--replica-budget-bytes", type=int, help="persistent CPU projection budget")
+        command.add_argument("--benefits", type=Path, help="JSON nonnegative scores, seven per layer")
     for command in (execute, timed, plan):
         command.add_argument("--requests", required=True, type=Path)
     for command in (execute, timed, live):
@@ -49,7 +55,7 @@ def main():
     for command in (execute, timed, plan, live):
         command.add_argument("--slots", type=int, default=2)
         command.add_argument("--decode-batch", type=int, default=1, help="maximum ready decoders per epoch")
-        command.add_argument("--memory-gib", type=int, choices=GUEST_GIB, help="total guest memory, split equally")
+        command.add_argument("--memory-gib", type=int, choices=GUEST_GIB, help="total guest memory")
         command.add_argument("--tokenizer", type=Path, help="optional local tokenizer.json")
     for command in (execute, timed):
         command.add_argument("--simulator", type=Path, default=GEM5)
@@ -59,14 +65,24 @@ def main():
                          help="compare logits, token IDs and all valid KV against NumPy and the other policy")
     a = parser.parse_args()
     try:
+        if a.action in ("build", "memory-plan"):
+            if a.placement != "selective" and (a.replica_budget_bytes is not None or a.benefits):
+                parser.error("replica budget and benefits require --placement selective")
+            benefits = read(a.benefits) if a.benefits else None
         if a.action == "build":
             if not a.config and not a.model:
                 parser.error("build requires --model or --config (synthetic weights)")
-            response = build(a.config, a.model, a.out, a.ace_opt)
+            response = build(a.config, a.model, a.out, a.ace_opt, placement=a.placement,
+                             replica_budget_bytes=a.replica_budget_bytes, benefits=benefits)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             requests = read_requests(a.requests, cfg, a.tokenizer)
-            response = prepare_batch(cfg, requests, a.slots, a.verify, a.decode_batch, a.memory_gib)
+            args = (cfg, requests, a.slots, a.verify, a.decode_batch, a.memory_gib)
+            if a.placement == "selective" and a.replica_budget_bytes is None:
+                response = fit_replicas(*args, benefits=benefits)
+            else:
+                p = plan_placement(cfg, a.placement, a.replica_budget_bytes, benefits) if a.placement else None
+                response = prepare_batch(*args, placement=p)
         elif a.action == "graph":
             from .graph import expand_graph, execution_from_result
             from .pipeline import compile_kernels

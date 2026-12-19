@@ -31,6 +31,10 @@ typedef struct {
     uint16_t *prob, *normalized;
     uint32_t d, kv, f, l, m, stride;
     size_t arena_size;
+#if ACE_COLORED_LAYERS
+    size_t cursor[2], end[2];
+#endif
+    size_t replica_bytes;
 } session_t;
 
 static void *allocate(size_t elements, size_t bytes) {
@@ -43,6 +47,25 @@ static uint64_t owner(const session_t *s, unsigned index, unsigned layer) {
 
 static size_t cache_index(const session_t *s, unsigned i, unsigned l) {
     return (size_t)s->queue.items[i].slot * s->l + l;
+}
+
+/* The FIFO admits at most one unfinished prompt. After publication only
+ * the per-slot PIM cache is live, even if decoding spans many epochs. */
+static size_t prefix_count(const session_t *s) {
+#if ACE_COMPACT_PREFIX
+    return s->l;
+#else
+    return (size_t)s->batch->slots*s->l;
+#endif
+}
+
+static ace_prefill_prefix_t *prefix_for(session_t *s, unsigned i, unsigned l) {
+#if ACE_COMPACT_PREFIX
+    (void)i;
+    return s->prefix+l;
+#else
+    return s->prefix+cache_index(s,i,l);
+#endif
 }
 
 static ace_graph_slot_t *tracker(session_t *s, unsigned i) {
@@ -65,8 +88,15 @@ static int validate_shape(session_t *s) {
     REQUIRE(b->slots && b->slots <= 65536 && b->decode_batch <= b->slots);
     REQUIRE(b->capacity && !(b->capacity % 2) && b->capacity <= INT32_MAX &&
             b->capacity - 1 <= p->max_positions && p->vocab_size);
-    REQUIRE(p->pipeline_mode == ACE_PIPE_CROSS_REQUEST && p->staged &&
-            p->prefill_mask == 3 && p->pim_mask == 12);
+    REQUIRE(p->pipeline_mode == ACE_PIPE_CROSS_REQUEST && p->staged);
+#if ACE_PANEL_WEIGHTS
+    REQUIRE(p->prefill_mask == 15 && p->pim_mask == 15);
+#else
+    REQUIRE(p->prefill_mask == 3 && p->pim_mask == 12);
+#endif
+#ifdef ACE_PLACEMENT_LAYERS
+    REQUIRE(c->num_layers == ACE_PLACEMENT_LAYERS);
+#endif
     REQUIRE(c->num_layers > 0 && c->chunk_m == 64 && c->num_q_heads > 0 &&
             c->num_kv_heads > 0 && c->num_q_heads % c->num_kv_heads == 0 &&
             c->head_dim > 0 && c->head_dim % 2 == 0 &&
@@ -83,13 +113,20 @@ static int validate_shape(session_t *s) {
     /* Bound the products before multiplying by layer or slot counts. */
     const size_t window = b->window_bytes ? b->window_bytes : (64u << 20);
     const size_t v = vector_capacity(s);
-    REQUIRE(window <= (32ULL << 30) && window % 4096 == 0);
+    REQUIRE(window <= ACE_MAX_OPERAND_BYTES && window % 4096 == 0);
     size_t widths = 2ULL*s->d + 2ULL*s->kv + 3ULL*s->f;
     REQUIRE(widths <= window / 2 / s->d);
     size_t matrices = 2ULL*s->d*widths;
     size_t history = 4ULL*s->stride*s->kv;
     REQUIRE(matrices <= window / s->l && history <= window / s->l / b->slots);
     s->arena_size = align64(v*2) + align64(v*4) + s->l*(matrices + b->slots*history);
+#if ACE_COLORED_LAYERS
+    s->cursor[0] = align64(v*2) + align64(v*4);
+    s->end[0] = s->cursor[0] + ((s->l+1)/2)*(matrices + b->slots*history);
+    s->cursor[1] = (s->end[0]+4095) & ~(size_t)4095;
+    s->arena_size += s->cursor[1] - s->end[0];
+    s->end[1] = s->arena_size;
+#endif
     REQUIRE(s->arena_size <= window);
     return ace_graph_init(&s->graph,p->graph,b->slots,s->l,c->num_q_heads,s->m);
 }
@@ -147,11 +184,30 @@ static float *vector(FILE *file, unsigned n) {
     return NULL;
 }
 
+/* One contiguous PIM window. In the parity mapping each cursor only
+ * allocates tensors in its own physical channel pair, including KV. */
+static void *layer_alloc(session_t *s, unsigned layer, size_t bytes) {
+#if ACE_COLORED_LAYERS
+    unsigned g = layer & 1;
+    size_t off = s->cursor[g];
+    if (off > s->end[g] || bytes > s->end[g]-off || (bytes|off)%64) abort();
+    s->cursor[g] += bytes;
+    return s->device.base + off;
+#else
+    (void)layer;
+    return ace_addressed_alloc(&s->device, bytes);
+#endif
+}
+
 static int matrix(session_t *s, FILE *file, uint16_t **rm, uint16_t **packed,
-                  unsigned k, unsigned n) {
+                  unsigned k, unsigned n, unsigned layer, unsigned op) {
     size_t bytes = (size_t)k*n*2;
+    (void)op;
+    /* The historical _rm field is the device operand. The compiler
+     * selects its row-major or panel32 address generator. */
+    *rm = layer_alloc(s, layer, bytes);
 #ifdef ACE_HOST_REFERENCE
-    *packed = *rm = ace_addressed_alloc(&s->device, bytes);
+    *packed = *rm;
     REQUIRE(fread(*rm, 1, bytes, file) == bytes);
 #else
     uint16_t *host = allocate(bytes, 1);
@@ -159,10 +215,38 @@ static int matrix(session_t *s, FILE *file, uint16_t **rm, uint16_t **packed,
         free(host);
         return -1;
     }
+#if ACE_PANEL_WEIGHTS
+    /* Stream complete aligned panels to the uncached window. A single
+     * 2 KiB block suffices, without materializing a second full tensor. */
+    _Alignas(64) uint16_t tile[32*32];
+    for (unsigned j = 0; j < n; j += 32) {
+        for (unsigned i = 0; i < k; i += 32) {
+            for (unsigned r = 0; r < 32; ++r)
+                for (unsigned c = 0; c < 32; ++c)
+                    tile[ace_panel32_index(32,r,c)] = host[(size_t)(i+r)*n+j+c];
+            memcpy(*rm + ace_panel32_index(k,i,j), tile, sizeof(tile));
+        }
+    }
+    *packed = *rm;
+    if (ace_replica_masks[layer] & (1u << op)) {
+        *packed = allocate(bytes, 1);
+        ace_pack_weight_rm_to_vnni2(host, *packed, k, n, 2);
+        s->replica_bytes += bytes;
+    }
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+    else {
+        /* A read-only-by-contract cacheable alias, mapped to the same
+         * immutable physical pages. Never accessed for mutable KV or I/O. */
+        uintptr_t off = (unsigned char *)*rm - s->device.base;
+        *packed = (uint16_t *)(uintptr_t)(0x3000000000ULL + off);
+    }
+#endif
+#else
     *packed = allocate(bytes, 1);
     ace_pack_weight_rm_to_vnni2(host, *packed, k, n, 2);
-    *rm = ace_addressed_alloc(&s->device, bytes);
     memcpy(*rm, host, bytes);
+    s->replica_bytes += bytes;
+#endif
     free(host);
 #endif
     return 0;
@@ -193,7 +277,8 @@ static int load_weights(session_t *s, FILE *file) {
             w->b_v = vector(file, h);
             REQUIRE(w->b_q && w->b_k && w->b_v);
         }
-#define MATRIX(name, k, n) REQUIRE(matrix(s, file, &w->w_##name##_rm, &w->w_##name##_vnni, k, n) == 0)
+        unsigned op = 0;
+#define MATRIX(name, k, n) REQUIRE(matrix(s, file, &w->w_##name##_rm, &w->w_##name##_vnni, k, n, i, op++) == 0)
         MATRIX(q, d, d);
         MATRIX(k, d, h);
         MATRIX(v, d, h);
@@ -203,6 +288,9 @@ static int load_weights(session_t *s, FILE *file) {
         MATRIX(down, f, d);
 #undef MATRIX
     }
+#if defined(ACE_REPLICA_BYTES) && !defined(ACE_HOST_REFERENCE)
+    REQUIRE(s->replica_bytes == ACE_REPLICA_BYTES);
+#endif
     REQUIRE(fgetc(file) == EOF && !ferror(file));
     return 0;
 }
@@ -227,16 +315,21 @@ static int setup(session_t *s) {
     s->prob = allocate(s->stride, 2);
     s->normalized = allocate(s->d, 2);
     size_t pairs = (size_t)s->batch->slots*s->l, bytes = (size_t)s->stride*s->kv*2;
-    s->prefix = calloc(pairs, sizeof(*s->prefix));
+    s->prefix = calloc(prefix_count(s), sizeof(*s->prefix));
     s->cache = calloc(pairs, sizeof(*s->cache));
     REQUIRE(s->prefix && s->cache);
     for (size_t i = 0; i < pairs; ++i) {
-        s->prefix[i] = (ace_prefill_prefix_t){.capacity=s->stride,
-            .k=allocate(bytes, 1), .v=allocate(bytes, 1)};
-        s->cache[i] = (ace_pim_cache_t){.stride=s->stride, .width=s->kv,
-            .k=ace_addressed_alloc(&s->device, bytes),
-            .v=ace_addressed_alloc(&s->device, bytes)};
+        if (i < prefix_count(s))
+            s->prefix[i] = (ace_prefill_prefix_t){.capacity=s->stride,
+                .k=allocate(bytes, 1), .v=allocate(bytes, 1)};
+        s->cache[i] = (ace_pim_cache_t){.stride=s->stride, .width=s->kv};
+        s->cache[i].k = layer_alloc(s, i%s->l, bytes);
+        s->cache[i].v = layer_alloc(s, i%s->l, bytes);
     }
+#if ACE_COLORED_LAYERS
+    REQUIRE(s->cursor[0] == s->end[0] && s->cursor[1] == s->end[1]);
+    s->device.used = s->arena_size;
+#endif
     REQUIRE(s->device.used == s->arena_size);
     s->result->arena_bytes = s->arena_size;
     return 0;
@@ -273,7 +366,7 @@ static int publish(session_t *s, unsigned i) {
     unsigned rows = s->batch->requests[i].prompt_len;
     for (unsigned l = 0; l < s->l; ++l) {
         size_t slot = cache_index(s,i,l);
-        ace_prefill_prefix_t *a = s->prefix+slot;
+        ace_prefill_prefix_t *a = prefix_for(s,i,l);
         ace_pim_cache_t *p = s->cache+slot;
         REQUIRE(!p->owner && !p->rows && (unsigned)a->rows == rows);
         if (rows % 2) {
@@ -290,6 +383,9 @@ static int publish(session_t *s, unsigned i) {
         }
         ace_addressed_publish(&s->device, p, owner(s,i,l), rows);
         REQUIRE(!ace_graph_publish(tracker(s,i),owner(s,i,l),rows));
+#if ACE_COMPACT_PREFIX
+        a->rows = 0;
+#endif
         ++s->result->publications;
     }
     return 0;
@@ -316,7 +412,9 @@ static int retire_if_done(session_t *s, unsigned i) {
                 }
         }
         ace_addressed_release(&s->device,p);
+#if !ACE_COMPACT_PREFIX
         s->prefix[slot].rows = 0;
+#endif
     }
     REQUIRE(!ace_graph_release(tracker(s,i),s->batch->requests[i].id,0));
     return 0;
@@ -355,9 +453,22 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
     }
     s->result->decode_steps += count;
     if (a != NONE && count) ++s->result->paired_steps;
-    for (unsigned l = 0; l < s->l; ++l) {
-        if (a != NONE) REQUIRE(!ace_graph_layer(tracker(s,a),owner(s,a,l)));
-        for (unsigned j = 0; j < count; ++j) {
+    /* On paired epochs, optional one-layer skew issues D0 alone, then
+     * P[l-1] with D[l], then P[last] alone. Each request retains its own
+     * graph order, layer ownership, and alternating activation buffers. */
+    unsigned skew = 0;
+#if ACE_LAYER_SKEW
+    skew = a != NONE && count && s->l > 1;
+#endif
+    for (unsigned l = 0; l < s->l+skew; ++l) {
+        const int has_prefill = a != NONE && l >= skew;
+        const unsigned pl = has_prefill ? l-skew : 0;
+        batch.count = l < s->l ? count : 0;
+#if ACE_COLORED_LAYERS
+        if (batch.count) s->device.mask = ace_layer_channels[l];
+#endif
+        if (has_prefill) REQUIRE(!ace_graph_layer(tracker(s,a),owner(s,a,pl)));
+        for (unsigned j = 0; j < batch.count; ++j) {
             unsigned b = decoders[j];
             REQUIRE(!ace_graph_layer(tracker(s,b),owner(s,b,l)));
             size_t offset = (size_t)j*s->d;
@@ -371,27 +482,27 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
                 .scores=s->scores, .prob=s->prob,
                 .program=program->commands, .program_size=program->command_count};
         }
-        if (a != NONE) {
-            ace_prefill_prefix_t *p = s->prefix+cache_index(s,a,l);
+        if (has_prefill) {
+            ace_prefill_prefix_t *p = prefix_for(s,a,pl);
             p->state = &batch;
-            p->advance = count ? ace_advance_decode_batch : NULL;
+            p->advance = batch.count ? ace_advance_decode_batch : NULL;
             ace_run_transformer_layer_chunk(&program->cfg, &program->kernels,
-                s->layers+l, &s->pre_ws, &s->scratch, l, items[a].prefilled,
-                s->pre[l%2], s->pre[1-l%2], NULL, p, rows);
+                s->layers+pl, &s->pre_ws, &s->scratch, pl, items[a].prefilled,
+                s->pre[pl%2], s->pre[1-pl%2], NULL, p, rows);
             p->advance = NULL;
             p->state = NULL;
         } else {
             for (int op = ACE_Q; op <= ACE_FINISH; ++op) ace_advance_decode_batch(&batch, op);
         }
         REQUIRE(!s->device.pending);
-        if (a != NONE) REQUIRE(!ace_graph_end_layer(tracker(s,a),owner(s,a,l)));
-        for (unsigned j = 0; j < count; ++j)
+        if (has_prefill) REQUIRE(!ace_graph_end_layer(tracker(s,a),owner(s,a,pl)));
+        for (unsigned j = 0; j < batch.count; ++j)
             REQUIRE(!ace_graph_end_layer(tracker(s,decoders[j]),owner(s,decoders[j],l)));
         /* Earlier lanes are waited on inside the callback. Only the final
          * lane can be outstanding while the independent Prefill proceeds. */
-        if (a != NONE && count)
-            s->result->paired_in_flight_ticks += s->steps[count-1].in_flight_ticks;
-        for (unsigned j = 0; j < count; ++j)
+        if (has_prefill && batch.count)
+            s->result->paired_in_flight_ticks += s->steps[batch.count-1].in_flight_ticks;
+        for (unsigned j = 0; j < batch.count; ++j)
             REQUIRE(s->steps[j].pc == program->command_count &&
                     s->steps[j].next == ACE_FINISH + 1);
     }
@@ -464,13 +575,20 @@ static void close_session(session_t *s) {
         free(w->rms_attn_w); free(w->rms_ffn_w);
         free(w->b_q); free(w->b_k); free(w->b_v);
 #ifndef ACE_HOST_REFERENCE
-        free(w->w_q_vnni); free(w->w_k_vnni); free(w->w_v_vnni); free(w->w_o_vnni);
-        free(w->w_gate_vnni); free(w->w_up_vnni); free(w->w_down_vnni);
+#if ACE_PANEL_WEIGHTS
+        unsigned mask = ace_replica_masks[l];
+#else
+        unsigned mask = 127;
+#endif
+#define RELEASE(name, bit) do { if (mask & (1u << bit)) free(w->w_##name##_vnni); } while (0)
+        RELEASE(q, 0); RELEASE(k, 1); RELEASE(v, 2); RELEASE(o, 3);
+        RELEASE(gate, 4); RELEASE(up, 5); RELEASE(down, 6);
+#undef RELEASE
 #endif
     }
     if (s->lm_head != s->embedding) free(s->lm_head);
     free(s->embedding); free(s->gamma); free(s->layers);
-    for (size_t j = 0; s->prefix && j < (size_t)s->batch->slots*s->l; ++j) {
+    for (size_t j = 0; s->prefix && j < prefix_count(s); ++j) {
         free(s->prefix[j].k);
         free(s->prefix[j].v);
     }
@@ -605,8 +723,15 @@ int ace_stream_cancel(ace_stream_t *st, uint32_t id) {
         if (item->produced) {
             REQUIRE(p->owner == owner(s,slot,l) && p->rows == item->prefilled+item->produced-1);
             ace_addressed_release(&s->device,p);
-        } else REQUIRE(!p->owner && !p->rows);
-        s->prefix[k].rows = 0;
+        } else {
+            REQUIRE(!p->owner && !p->rows);
+            /* A cancelled decoder may coexist with another live prompt.
+             * Only the prompt itself can abandon these staging rows. */
+            prefix_for(s,slot,l)->rows = 0;
+        }
+#if !ACE_COMPACT_PREFIX
+        if (item->produced) s->prefix[k].rows = 0;
+#endif
     }
     if (item->prefilled) REQUIRE(!ace_graph_release(tracker(s,slot),id,1));
     free((void *)st->prompts[slot]);

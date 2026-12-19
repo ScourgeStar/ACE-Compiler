@@ -35,7 +35,7 @@ static int read_batch(FILE *in, const ace_program_t *program, ace_batch_t *batch
         decode_batch = extension[0];
         window_bytes = extension[1] | ((uint64_t)extension[2] << 32);
         if (!decode_batch || decode_batch > slots || !window_bytes ||
-            window_bytes % 4096 || window_bytes > (32ULL << 30))
+            window_bytes % 4096 || window_bytes > ACE_MAX_OPERAND_BYTES)
             return -1;
     }
     ace_queue_request_t *requests = calloc(count, sizeof(*requests));
