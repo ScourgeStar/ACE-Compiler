@@ -242,12 +242,15 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
 def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1,
            policy="cross", tokenizer=None, simulator=GEM5, max_ticks=MAX_TICKS,
            memory_gib=None, pim_detail=False, stable_argv=False,
-           pim_quantum_divisor=2, pim_cacheable_io=False, num_cores=1):
+           pim_quantum_divisor=2, pim_cacheable_io=False, num_cores=1,
+           private_l2=False, prefill_threads=1, decode_thread=False,
+           fast_zero_weights=False):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
     require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial", "adaptive"),
             "invalid execution mode")
     require(not pim_detail or engine == "gem5", "detailed PIM timing requires gem5")
     require(type(max_ticks) is int and 0 < max_ticks < 2**64, "invalid simulation tick limit")
+    require(prefill_threads in (1, 2, 4), "prefill_threads must be 1, 2, or 4")
     bundle, out = Path(bundle).resolve(), Path(out).resolve()
     cfg, plan, manifest = open_bundle(bundle)
     require(manifest.get("stream_version") == 1, "rebuild the bundle for timed replay")
@@ -257,6 +260,12 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
                            plan.get("placement"), fast_runtime=fast_rt)
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
+    if prefill_threads > 1:
+        layout["prefill_threads"] = prefill_threads
+    if decode_thread:
+        layout["decode_thread"] = True
+    if fast_zero_weights:
+        layout["fast_zero_weights"] = True
     if engine == "gem5":
         require(manifest["doorbell_va"] == WIDE_DOORBELL, "rebuild with wide MMIO for replay")
         require(requests[-1]["arrival_ns"]*1000 < max_ticks, "arrival exceeds gem5 ROI tick limit")
@@ -267,6 +276,8 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
             layout["pim_cacheable_io"] = True
         if num_cores != 1:
             layout["num_cores"] = num_cores
+        if private_l2:
+            layout["private_l2"] = True
         if stable_argv:
             layout["stable_argv"] = True
     out.mkdir(parents=True)

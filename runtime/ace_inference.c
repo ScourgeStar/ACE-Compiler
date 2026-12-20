@@ -1,9 +1,15 @@
+#define _POSIX_C_SOURCE 200112L
 #include "ace/Runtime/ace_inference.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+unsigned ace_prefill_threads = 1u;
+int ace_decode_thread = 0;
+int ace_fast_zero_weights = 0;
 
 #define NONE ACE_QUEUE_NONE
 #define REQUIRE(expr) do { if (!(expr)) { \
@@ -45,7 +51,43 @@ typedef struct {
 #endif
 #endif
     size_t replica_bytes;
+    /* P3 multi-core persistent worker pools (only created if threads > 1 or decode_thread). */
+    unsigned prefill_threads;
+    int decode_thread_on;
+    unsigned pre_worker_count;
+    pthread_t pre_threads[3];
+    pthread_mutex_t pre_mu;
+    pthread_cond_t pre_cv, pre_done_cv;
+    uint64_t pre_gen;
+    int pre_phase;
+    unsigned pre_active, pre_done;
+    ace_model_config_t pre_sub_cfg;
+    const ace_layer_kernel_table_t *pre_sub_kt;
+    const ace_layer_weights_t *pre_w;
+    ace_prefill_prefix_t *pre_prefix;
+    int pre_pos_offset, pre_total_valid;
+    const float *pre_h_in;
+    float *pre_h_out;
+    uint16_t *pre_k_local[4], *pre_v_local[4];
+    float *pre_scores_local[4];
+
+    int dec_worker_alive;
+    pthread_t dec_thread;
+    pthread_mutex_t dec_mu;
+    pthread_cond_t dec_cv, dec_done_cv;
+    uint64_t dec_gen;
+    int dec_quit, dec_done, dec_status;
+    const uint32_t *dec_decoders;
+    unsigned dec_count, dec_l_begin, dec_l_end;
+    ace_decode_batch_t dec_batch;
+    uint64_t dec_in_flight;
 } session_t;
+
+typedef struct {
+    session_t *s;
+    unsigned tid;
+} pre_worker_arg_t;
+static pre_worker_arg_t g_pre_args[3];
 
 static void *allocate(size_t elements, size_t bytes) {
     return ace_aligned64_alloc(elements * bytes, 0);
@@ -246,6 +288,14 @@ static void *layer_alloc(session_t *s, unsigned layer, size_t bytes) {
 #endif
 }
 
+static void *alloc_aligned64_lazy(size_t bytes) {
+    size_t sz = (bytes + 63u) & ~(size_t)63u;
+    if (sz == 0) sz = 64u;
+    void *p = NULL;
+    if (posix_memalign(&p, 64, sz) != 0) abort();
+    return p;
+}
+
 static int matrix(session_t *s, FILE *file, uint16_t **rm, uint16_t **packed,
                   unsigned k, unsigned n, unsigned layer, unsigned op) {
     size_t bytes = (size_t)k*n*2;
@@ -253,6 +303,27 @@ static int matrix(session_t *s, FILE *file, uint16_t **rm, uint16_t **packed,
     /* The historical _rm field is the device operand. The compiler
      * selects its row-major or panel32 address generator. */
     *rm = layer_alloc(s, layer, bytes);
+    if (ace_fast_zero_weights) {
+        *packed = *rm;
+#if !defined(ACE_HOST_REFERENCE)
+#if ACE_PANEL_WEIGHTS
+        if (ace_replica_masks[layer] & (1u << op)) {
+            *packed = alloc_aligned64_lazy(bytes);
+            s->replica_bytes += bytes;
+        }
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+        else {
+            uintptr_t off = (unsigned char *)*rm - s->device.base;
+            *packed = (uint16_t *)(uintptr_t)(0x3000000000ULL + off);
+        }
+#endif
+#else
+        *packed = alloc_aligned64_lazy(bytes);
+        s->replica_bytes += bytes;
+#endif
+#endif
+        return 0;
+    }
 #ifdef ACE_HOST_REFERENCE
     *packed = *rm;
     REQUIRE(fread(*rm, 1, bytes, file) == bytes);
@@ -302,6 +373,44 @@ static int matrix(session_t *s, FILE *file, uint16_t **rm, uint16_t **packed,
 static int load_weights(session_t *s, FILE *file) {
     const unsigned d = s->d, h = s->kv, f = s->f;
     const size_t elements = (size_t)s->program->vocab_size*d;
+    if (ace_fast_zero_weights) {
+        s->embedding = alloc_aligned64_lazy(elements * 2);
+        s->gamma = allocate(d, sizeof(float));
+        REQUIRE(s->embedding && s->gamma);
+        for (unsigned j = 0; j < d; ++j) s->gamma[j] = 1.0f;
+        for (unsigned t = 0; t < s->program->vocab_size; ++t)
+            s->embedding[(size_t)t * d + (t % d)] = 0x3b80u; /* ~0.00390625 BF16 */
+        s->lm_head = s->program->tied ? s->embedding : alloc_aligned64_lazy(elements * 2);
+        s->layers = calloc(s->l, sizeof(*s->layers));
+        REQUIRE(s->layers);
+        for (unsigned i = 0; i < s->l; ++i) {
+            ace_layer_weights_t *w = s->layers+i;
+            w->rms_attn_w = allocate(d, sizeof(float));
+            w->rms_ffn_w = allocate(d, sizeof(float));
+            REQUIRE(w->rms_attn_w && w->rms_ffn_w);
+            for (unsigned j = 0; j < d; ++j) w->rms_attn_w[j] = w->rms_ffn_w[j] = 1.0f;
+            if (s->program->cfg.has_qkv_bias) {
+                w->b_q = allocate(d, sizeof(float));
+                w->b_k = allocate(h, sizeof(float));
+                w->b_v = allocate(h, sizeof(float));
+                REQUIRE(w->b_q && w->b_k && w->b_v);
+            }
+            unsigned op = 0;
+#define MATRIX(name, k, n) REQUIRE(matrix(s, NULL, &w->w_##name##_rm, &w->w_##name##_vnni, k, n, i, op++) == 0)
+            MATRIX(q, d, d);
+            MATRIX(k, d, h);
+            MATRIX(v, d, h);
+            MATRIX(o, d, d);
+            MATRIX(gate, d, f);
+            MATRIX(up, d, f);
+            MATRIX(down, f, d);
+#undef MATRIX
+        }
+#if defined(ACE_REPLICA_BYTES) && !defined(ACE_HOST_REFERENCE)
+        REQUIRE(s->replica_bytes == ACE_REPLICA_BYTES);
+#endif
+        return 0;
+    }
     s->embedding = allocate(elements, 2);
     REQUIRE(fread(s->embedding, 2, elements, file) == elements);
     s->gamma = vector(file, d);
@@ -398,7 +507,304 @@ static int setup(session_t *s) {
 #endif
     REQUIRE(s->device.used == s->arena_size);
     s->result->arena_bytes = s->arena_size;
+
+    s->prefill_threads = (ace_prefill_threads == 4u) ? 4u : ((ace_prefill_threads == 2u) ? 2u : 1u);
+    s->decode_thread_on = ace_decode_thread ? 1 : 0;
+    if (s->prefill_threads > 1u) {
+        size_t kv_local_elems = 32u * (size_t)s->kv;
+        for (unsigned t = 0; t < s->prefill_threads; ++t) {
+            s->pre_k_local[t] = allocate(kv_local_elems, sizeof(uint16_t));
+            s->pre_v_local[t] = allocate(kv_local_elems, sizeof(uint16_t));
+            s->pre_scores_local[t] = allocate(s->stride, sizeof(float));
+            REQUIRE(s->pre_k_local[t] && s->pre_v_local[t] && s->pre_scores_local[t]);
+        }
+    }
     return 0;
+}
+
+static int run_decode_layer_range(session_t *s, const uint32_t *decoders, unsigned count,
+                                  ace_decode_batch_t *batch, unsigned l_begin, unsigned l_end,
+                                  uint64_t *in_flight_out) {
+    const ace_program_t *program = s->program;
+    ace_queue_item_t *items = s->queue.items;
+    uint64_t in_flight = 0;
+    batch->count = count;
+    for (unsigned l = l_begin; l < l_end; ++l) {
+#if ACE_COLORED_LAYERS
+        s->device.mask = ace_layer_channels[l];
+#endif
+        for (unsigned j = 0; j < count; ++j) {
+            unsigned b = decoders[j];
+            REQUIRE(!ace_graph_layer(tracker(s, b), owner(s, b, l)));
+            size_t offset = (size_t)j * s->d;
+            s->steps[j] = (ace_decode_progress_t){
+                .cfg=&program->cfg, .weights=s->layers+l, .ws=s->dec_ws+j,
+                .dev=&s->device, .kv=s->cache+cache_index(s, b, l), .owner=owner(s, b, l),
+                .pos=items[b].prefilled+items[b].produced-1,
+                .input=s->dec[l%2]+offset, .output=s->dec[1-l%2]+offset,
+                .scores=s->scores, .prob=s->prob,
+                .program=program->commands, .program_size=program->command_count};
+        }
+        for (int op = ACE_Q; op <= ACE_FINISH; ++op)
+            ace_advance_decode_batch(batch, op);
+        REQUIRE(!s->device.pending);
+        for (unsigned j = 0; j < count; ++j) {
+            REQUIRE(!ace_graph_end_layer(tracker(s, decoders[j]), owner(s, decoders[j], l)));
+            REQUIRE(s->steps[j].pc == program->command_count &&
+                    s->steps[j].next == ACE_FINISH + 1);
+        }
+        in_flight += s->steps[count - 1].in_flight_ticks;
+    }
+    if (in_flight_out) *in_flight_out = in_flight;
+    return 0;
+}
+
+static void *pre_worker_main(void *arg) {
+    pre_worker_arg_t *wa = (pre_worker_arg_t *)arg;
+    session_t *s = wa->s;
+    unsigned tid = wa->tid;
+    ace_tls_subworker = 1;
+    uint64_t seen = 0;
+    for (;;) {
+        pthread_mutex_lock(&s->pre_mu);
+        while (s->pre_gen == seen)
+            pthread_cond_wait(&s->pre_cv, &s->pre_mu);
+        seen = s->pre_gen;
+        int phase = s->pre_phase;
+        unsigned active = s->pre_active;
+        pthread_mutex_unlock(&s->pre_mu);
+        if (phase < 0) break;
+        if (tid <= active) {
+            int sub_m = s->pre_sub_cfg.chunk_m;
+            int r0 = (int)tid * sub_m;
+            int rem = s->pre_total_valid - r0;
+            int lv = rem <= 0 ? 0 : (rem > sub_m ? sub_m : rem);
+            if (phase == 1) {
+                ace_prefill_slice_phase_a(&s->pre_sub_cfg, s->pre_sub_kt, s->pre_w,
+                    &s->pre_ws, s->pre_prefix, s->pre_pos_offset, r0, lv,
+                    s->pre_h_in, s->pre_k_local[tid], s->pre_v_local[tid], 0);
+            } else if (phase == 2) {
+                ace_prefill_slice_phase_b(&s->pre_sub_cfg, s->pre_sub_kt, s->pre_w,
+                    &s->pre_ws, s->pre_prefix, s->pre_pos_offset, r0, lv,
+                    s->pre_h_in, s->pre_h_out, s->pre_scores_local[tid], 0);
+            }
+            pthread_mutex_lock(&s->pre_mu);
+            if (++s->pre_done == active)
+                pthread_cond_signal(&s->pre_done_cv);
+            pthread_mutex_unlock(&s->pre_mu);
+        }
+    }
+    return NULL;
+}
+
+static void *dec_worker_main(void *arg) {
+    session_t *s = (session_t *)arg;
+    ace_tls_subworker = 1;
+    uint64_t seen = 0;
+    for (;;) {
+        pthread_mutex_lock(&s->dec_mu);
+        while (s->dec_gen == seen && !s->dec_quit)
+            pthread_cond_wait(&s->dec_cv, &s->dec_mu);
+        int quit = s->dec_quit;
+        seen = s->dec_gen;
+        pthread_mutex_unlock(&s->dec_mu);
+        if (quit) break;
+        uint64_t in_flight = 0;
+        int rc = run_decode_layer_range(s, s->dec_decoders, s->dec_count, &s->dec_batch,
+                                        s->dec_l_begin, s->dec_l_end, &in_flight);
+        pthread_mutex_lock(&s->dec_mu);
+        s->dec_status = rc;
+        s->dec_in_flight = in_flight;
+        s->dec_done = 1;
+        pthread_cond_signal(&s->dec_done_cv);
+        pthread_mutex_unlock(&s->dec_mu);
+    }
+    return NULL;
+}
+
+static int start_workers(session_t *s) {
+    if (s->prefill_threads > 1u) {
+        pthread_mutex_init(&s->pre_mu, NULL);
+        pthread_cond_init(&s->pre_cv, NULL);
+        pthread_cond_init(&s->pre_done_cv, NULL);
+        s->pre_worker_count = s->prefill_threads - 1u;
+        for (unsigned i = 0; i < s->pre_worker_count; ++i) {
+            g_pre_args[i] = (pre_worker_arg_t){.s = s, .tid = i + 1u};
+            if (pthread_create(&s->pre_threads[i], NULL, pre_worker_main, &g_pre_args[i]) != 0)
+                return -1;
+        }
+    }
+    if (s->decode_thread_on) {
+        pthread_mutex_init(&s->dec_mu, NULL);
+        pthread_cond_init(&s->dec_cv, NULL);
+        pthread_cond_init(&s->dec_done_cv, NULL);
+        if (pthread_create(&s->dec_thread, NULL, dec_worker_main, s) != 0)
+            return -1;
+        s->dec_worker_alive = 1;
+    }
+    return 0;
+}
+
+static void stop_workers(session_t *s) {
+    if (s->pre_worker_count) {
+        pthread_mutex_lock(&s->pre_mu);
+        s->pre_phase = -1;
+        ++s->pre_gen;
+        pthread_cond_broadcast(&s->pre_cv);
+        pthread_mutex_unlock(&s->pre_mu);
+        for (unsigned i = 0; i < s->pre_worker_count; ++i)
+            pthread_join(s->pre_threads[i], NULL);
+        pthread_cond_destroy(&s->pre_done_cv);
+        pthread_cond_destroy(&s->pre_cv);
+        pthread_mutex_destroy(&s->pre_mu);
+        s->pre_worker_count = 0;
+    }
+    if (s->dec_worker_alive) {
+        pthread_mutex_lock(&s->dec_mu);
+        s->dec_quit = 1;
+        pthread_cond_signal(&s->dec_cv);
+        pthread_mutex_unlock(&s->dec_mu);
+        pthread_join(s->dec_thread, NULL);
+        pthread_cond_destroy(&s->dec_done_cv);
+        pthread_cond_destroy(&s->dec_cv);
+        pthread_mutex_destroy(&s->dec_mu);
+        s->dec_worker_alive = 0;
+    }
+}
+
+static void dec_worker_start(session_t *s, const uint32_t *decoders, unsigned count,
+                             const ace_decode_batch_t *batch, unsigned l_begin, unsigned l_end) {
+    pthread_mutex_lock(&s->dec_mu);
+    s->dec_decoders = decoders;
+    s->dec_count = count;
+    s->dec_batch = *batch;
+    s->dec_l_begin = l_begin;
+    s->dec_l_end = l_end;
+    s->dec_done = 0;
+    s->dec_status = 0;
+    s->dec_in_flight = 0;
+    ++s->dec_gen;
+    pthread_cond_signal(&s->dec_cv);
+    pthread_mutex_unlock(&s->dec_mu);
+}
+
+static int dec_worker_wait(session_t *s, uint64_t *in_flight_out) {
+    pthread_mutex_lock(&s->dec_mu);
+    while (!s->dec_done)
+        pthread_cond_wait(&s->dec_done_cv, &s->dec_mu);
+    int rc = s->dec_status;
+    if (in_flight_out) *in_flight_out = s->dec_in_flight;
+    pthread_mutex_unlock(&s->dec_mu);
+    return rc;
+}
+
+static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg,
+                                 const ace_layer_kernel_table_t *pre_kt,
+                                 unsigned pl, int pos_offset, unsigned rows,
+                                 ace_prefill_prefix_t *prefix,
+                                 ace_decode_batch_t *coop_batch) {
+    const ace_program_t *program = s->program;
+    unsigned eff_p = 1u;
+    ace_model_config_t sub_cfg = *pre_cfg;
+    const ace_layer_kernel_table_t *sub_kt = pre_kt;
+    if (s->pre_worker_count) {
+        if (s->prefill_threads >= 4u && pre_cfg->chunk_m == 64 && program->kernels_m16.o_proj_res) {
+            eff_p = 4u; sub_cfg.chunk_m = 16; sub_kt = &program->kernels_m16;
+        } else if (s->prefill_threads >= 2u && pre_cfg->chunk_m == 64 && program->kernels_m32.o_proj_res) {
+            eff_p = 2u; sub_cfg.chunk_m = 32; sub_kt = &program->kernels_m32;
+        } else if (s->prefill_threads >= 2u && pre_cfg->chunk_m == 32 && program->kernels_m16.o_proj_res) {
+            eff_p = 2u; sub_cfg.chunk_m = 16; sub_kt = &program->kernels_m16;
+        }
+    }
+    if (eff_p == 1u) {
+        prefix->state = coop_batch;
+        prefix->advance = (coop_batch && coop_batch->count) ? ace_advance_decode_batch : NULL;
+        ace_run_transformer_layer_chunk(pre_cfg, pre_kt, s->layers + pl, &s->pre_ws, &s->scratch,
+                                        (int)pl, pos_offset, s->pre[pl % 2], s->pre[1 - pl % 2],
+                                        NULL, prefix, (int)rows);
+        prefix->advance = NULL;
+        prefix->state = NULL;
+        return;
+    }
+
+    int has_coop = (coop_batch && coop_batch->count);
+    if (has_coop) {
+#if ACE_ASYNC_RING
+        ace_ring_prefill_window(0);
+#endif
+        ace_advance_decode_batch(coop_batch, ACE_Q);
+#if ACE_ASYNC_RING
+        ace_ring_prefill_window(1);
+#endif
+    }
+
+    int sub_m = sub_cfg.chunk_m;
+    int lv0 = (int)rows > sub_m ? sub_m : (int)rows;
+    pthread_mutex_lock(&s->pre_mu);
+    s->pre_sub_cfg = sub_cfg;
+    s->pre_sub_kt = sub_kt;
+    s->pre_w = s->layers + pl;
+    s->pre_prefix = prefix;
+    s->pre_pos_offset = pos_offset;
+    s->pre_total_valid = (int)rows;
+    s->pre_h_in = s->pre[pl % 2];
+    s->pre_h_out = s->pre[1 - pl % 2];
+    s->pre_active = eff_p - 1u;
+    s->pre_done = 0u;
+    s->pre_phase = 1;
+    ++s->pre_gen;
+    pthread_cond_broadcast(&s->pre_cv);
+    pthread_mutex_unlock(&s->pre_mu);
+
+    ace_prefill_slice_phase_a(&sub_cfg, sub_kt, s->layers + pl, &s->pre_ws, prefix,
+                              pos_offset, 0, lv0, s->pre[pl % 2],
+                              s->pre_k_local[0], s->pre_v_local[0], 1);
+
+    pthread_mutex_lock(&s->pre_mu);
+    while (s->pre_done < s->pre_active)
+        pthread_cond_wait(&s->pre_done_cv, &s->pre_mu);
+    pthread_mutex_unlock(&s->pre_mu);
+
+    if (has_coop) {
+#if ACE_ASYNC_RING
+        ace_ring_prefill_window(0);
+#endif
+        ace_advance_decode_batch(coop_batch, ACE_K);
+        ace_advance_decode_batch(coop_batch, ACE_V);
+        ace_advance_decode_batch(coop_batch, ACE_O);
+#if ACE_ASYNC_RING
+        ace_ring_prefill_window(1);
+#endif
+    }
+
+    pthread_mutex_lock(&s->pre_mu);
+    s->pre_done = 0u;
+    s->pre_phase = 2;
+    ++s->pre_gen;
+    pthread_cond_broadcast(&s->pre_cv);
+    pthread_mutex_unlock(&s->pre_mu);
+
+    ace_prefill_slice_phase_b(&sub_cfg, sub_kt, s->layers + pl, &s->pre_ws, prefix,
+                              pos_offset, 0, lv0, s->pre[pl % 2], s->pre[1 - pl % 2],
+                              s->pre_scores_local[0], 1);
+
+    pthread_mutex_lock(&s->pre_mu);
+    while (s->pre_done < s->pre_active)
+        pthread_cond_wait(&s->pre_done_cv, &s->pre_mu);
+    pthread_mutex_unlock(&s->pre_mu);
+
+    prefix->rows += (int)rows;
+
+    if (has_coop) {
+#if ACE_ASYNC_RING
+        ace_ring_prefill_window(0);
+#endif
+        for (int op = ACE_GATE; op <= ACE_FINISH; ++op)
+            ace_advance_decode_batch(coop_batch, op);
+#if ACE_ASYNC_RING
+        ace_ring_prefill_window(1);
+#endif
+    }
 }
 
 static void embed(const session_t *s, float *x, unsigned token) {
@@ -562,57 +968,116 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
     if (a != NONE && count && s->l > (unsigned)ACE_LAYER_SKEW)
         skew = (unsigned)ACE_LAYER_SKEW;
 #endif
-    for (unsigned l = 0; l < s->l+skew; ++l) {
-        const int has_prefill = a != NONE && l >= skew;
-        const unsigned pl = has_prefill ? l-skew : 0;
-        batch.count = l < s->l ? count : 0;
-#if ACE_COLORED_LAYERS
-        if (batch.count) s->device.mask = ace_layer_channels[l];
-#endif
-        if (has_prefill) REQUIRE(!ace_graph_layer(tracker(s,a),owner(s,a,pl)));
-        for (unsigned j = 0; j < batch.count; ++j) {
-            unsigned b = decoders[j];
-            REQUIRE(!ace_graph_layer(tracker(s,b),owner(s,b,l)));
-            size_t offset = (size_t)j*s->d;
-            /* Attention consumes the scratch scores and probabilities
-             * synchronously. Projection outputs survive until the next callback. */
-            s->steps[j] = (ace_decode_progress_t){
-                .cfg=&program->cfg, .weights=s->layers+l, .ws=s->dec_ws+j,
-                .dev=&s->device, .kv=s->cache+cache_index(s,b,l), .owner=owner(s,b,l),
-                .pos=items[b].prefilled+items[b].produced-1,
-                .input=s->dec[l%2]+offset, .output=s->dec[1-l%2]+offset,
-                .scores=s->scores, .prob=s->prob,
-                .program=program->commands, .program_size=program->command_count};
-        }
-        if (has_prefill) {
-            ace_prefill_prefix_t *p = prefix_for(s,a,pl);
-            p->state = &batch;
-            p->advance = batch.count ? ace_advance_decode_batch : NULL;
+    if (s->dec_worker_alive && count) {
+        if (a == NONE) {
+            /* Decode-only epoch: execute on the dedicated Private-L2 Decode core. */
+            dec_worker_start(s, decoders, count, &batch, 0, s->l);
+            REQUIRE(dec_worker_wait(s, NULL) == 0);
+        } else if (skew == 0) {
+            /* Full-depth Private-L2 core specialization: Prefill [0..L) || Decode [0..L). */
+            uint64_t in_flight = 0;
 #if ACE_ASYNC_RING
-            if (batch.count) ace_ring_prefill_window(1);
+            ace_ring_prefill_window(1);
 #endif
-            ace_run_transformer_layer_chunk(&pre_cfg, pre_kt,
-                s->layers+pl, &s->pre_ws, &s->scratch, pl, items[a].prefilled,
-                s->pre[pl%2], s->pre[1-pl%2], NULL, p, rows);
+            dec_worker_start(s, decoders, count, &batch, 0, s->l);
+            for (unsigned pl = 0; pl < s->l; ++pl) {
+                REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
+                run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
+                                     prefix_for(s, a, pl), NULL);
+                REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
+            }
 #if ACE_ASYNC_RING
-            if (batch.count) ace_ring_prefill_window(0);
+            ace_ring_prefill_window(0);
 #endif
-            p->advance = NULL;
-            p->state = NULL;
+            REQUIRE(dec_worker_wait(s, &in_flight) == 0);
+            s->result->paired_in_flight_ticks += in_flight;
         } else {
-            for (int op = ACE_Q; op <= ACE_FINISH; ++op) ace_advance_decode_batch(&batch, op);
+            /* Group-pipelined Private-L2 multi-core execution with channel-disjoint skew. */
+            unsigned step = skew;
+            uint64_t in_flight = 0;
+            dec_worker_start(s, decoders, count, &batch, 0, step);
+            REQUIRE(dec_worker_wait(s, NULL) == 0);
+            unsigned p_done = 0;
+            for (unsigned base = 0; base + step < s->l; base += step) {
+                unsigned d_beg = base + step;
+                unsigned d_end = d_beg + step;
+                if (d_end > s->l) d_end = s->l;
+                unsigned p_beg = base;
+                unsigned p_end = base + step;
+                uint64_t grp_if = 0;
+#if ACE_ASYNC_RING
+                ace_ring_prefill_window(1);
+#endif
+                dec_worker_start(s, decoders, count, &batch, d_beg, d_end);
+                for (unsigned pl = p_beg; pl < p_end; ++pl) {
+                    REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
+                    run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
+                                         prefix_for(s, a, pl), NULL);
+                    REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
+                }
+#if ACE_ASYNC_RING
+                ace_ring_prefill_window(0);
+#endif
+                REQUIRE(dec_worker_wait(s, &grp_if) == 0);
+                in_flight += grp_if;
+                p_done = p_end;
+            }
+            for (unsigned pl = p_done; pl < s->l; ++pl) {
+                REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
+                run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
+                                     prefix_for(s, a, pl), NULL);
+                REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
+            }
+            s->result->paired_in_flight_ticks += in_flight;
         }
-        REQUIRE(!s->device.pending);
-        if (has_prefill) REQUIRE(!ace_graph_end_layer(tracker(s,a),owner(s,a,pl)));
-        for (unsigned j = 0; j < batch.count; ++j)
-            REQUIRE(!ace_graph_end_layer(tracker(s,decoders[j]),owner(s,decoders[j],l)));
-        /* Earlier lanes are waited on inside the callback. Only the final
-         * lane can be outstanding while the independent Prefill proceeds. */
-        if (has_prefill && batch.count)
-            s->result->paired_in_flight_ticks += s->steps[batch.count-1].in_flight_ticks;
-        for (unsigned j = 0; j < batch.count; ++j)
-            REQUIRE(s->steps[j].pc == program->command_count &&
-                    s->steps[j].next == ACE_FINISH + 1);
+    } else {
+        for (unsigned l = 0; l < s->l+skew; ++l) {
+            const int has_prefill = a != NONE && l >= skew;
+            const unsigned pl = has_prefill ? l-skew : 0;
+            batch.count = l < s->l ? count : 0;
+#if ACE_COLORED_LAYERS
+            if (batch.count) s->device.mask = ace_layer_channels[l];
+#endif
+            if (has_prefill) REQUIRE(!ace_graph_layer(tracker(s,a),owner(s,a,pl)));
+            for (unsigned j = 0; j < batch.count; ++j) {
+                unsigned b = decoders[j];
+                REQUIRE(!ace_graph_layer(tracker(s,b),owner(s,b,l)));
+                size_t offset = (size_t)j*s->d;
+                /* Attention consumes the scratch scores and probabilities
+                 * synchronously. Projection outputs survive until the next callback. */
+                s->steps[j] = (ace_decode_progress_t){
+                    .cfg=&program->cfg, .weights=s->layers+l, .ws=s->dec_ws+j,
+                    .dev=&s->device, .kv=s->cache+cache_index(s,b,l), .owner=owner(s,b,l),
+                    .pos=items[b].prefilled+items[b].produced-1,
+                    .input=s->dec[l%2]+offset, .output=s->dec[1-l%2]+offset,
+                    .scores=s->scores, .prob=s->prob,
+                    .program=program->commands, .program_size=program->command_count};
+            }
+            if (has_prefill) {
+                ace_prefill_prefix_t *p = prefix_for(s,a,pl);
+#if ACE_ASYNC_RING
+                if (batch.count) ace_ring_prefill_window(1);
+#endif
+                run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
+                                     p, batch.count ? &batch : NULL);
+#if ACE_ASYNC_RING
+                if (batch.count) ace_ring_prefill_window(0);
+#endif
+            } else {
+                for (int op = ACE_Q; op <= ACE_FINISH; ++op) ace_advance_decode_batch(&batch, op);
+            }
+            REQUIRE(!s->device.pending);
+            if (has_prefill) REQUIRE(!ace_graph_end_layer(tracker(s,a),owner(s,a,pl)));
+            for (unsigned j = 0; j < batch.count; ++j)
+                REQUIRE(!ace_graph_end_layer(tracker(s,decoders[j]),owner(s,decoders[j],l)));
+            /* Earlier lanes are waited on inside the callback. Only the final
+             * lane can be outstanding while the independent Prefill proceeds. */
+            if (has_prefill && batch.count)
+                s->result->paired_in_flight_ticks += s->steps[batch.count-1].in_flight_ticks;
+            for (unsigned j = 0; j < batch.count; ++j)
+                REQUIRE(s->steps[j].pc == program->command_count &&
+                        s->steps[j].next == ACE_FINISH + 1);
+        }
     }
     for (unsigned j = 0; j < count; ++j)
         s->next_tokens[j] = sample(s,decoders[j],s->dec[s->l%2]+(size_t)j*s->d);
@@ -700,6 +1165,12 @@ static int run(session_t *s) {
 }
 
 static void close_session(session_t *s) {
+    stop_workers(s);
+    for (unsigned t = 0; t < 4u; ++t) {
+        free(s->pre_k_local[t]);
+        free(s->pre_v_local[t]);
+        free(s->pre_scores_local[t]);
+    }
     for (unsigned l = 0; s->layers && l < s->l; ++l) {
         ace_layer_weights_t *w = s->layers+l;
         free(w->rms_attn_w); free(w->rms_ffn_w);
@@ -755,15 +1226,15 @@ void ace_result_destroy(ace_result_t *r) {
 }
 
 static int load_session(session_t *s, const char *weights) {
-    FILE *file = fopen(weights,"rb");
-    REQUIRE(file);
+    FILE *file = ace_fast_zero_weights ? NULL : fopen(weights,"rb");
+    REQUIRE(ace_fast_zero_weights || file);
     ace_addressed_init_window(&s->device,s->program->pim_mask,vector_capacity(s),
                                s->batch->window_bytes);
 #if ACE_ASYNC_RING
     ace_ring_init_buffers(&s->device, ring_x_elems(s), ring_y_elems(s));
 #endif
     int failed = load_weights(s,file);
-    REQUIRE(!fclose(file) && !failed && !setup(s));
+    REQUIRE((ace_fast_zero_weights || !fclose(file)) && !failed && !setup(s) && !start_workers(s));
     ace_scheduler_reset();
     return 0;
 }

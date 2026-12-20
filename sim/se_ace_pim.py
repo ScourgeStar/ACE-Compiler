@@ -28,6 +28,12 @@ from typing import List, Tuple
 
 import m5
 from gem5.components.boards.simple_board import SimpleBoard
+from gem5.components.cachehierarchies.classic.caches.l1dcache import L1DCache
+from gem5.components.cachehierarchies.classic.caches.l1icache import L1ICache
+from gem5.components.cachehierarchies.classic.caches.l2cache import L2Cache
+from gem5.components.cachehierarchies.classic.private_l1_private_l2_cache_hierarchy import (
+    PrivateL1PrivateL2CacheHierarchy,
+)
 from gem5.components.cachehierarchies.classic.private_l1_shared_l2_cache_hierarchy import (
     PrivateL1SharedL2CacheHierarchy,
 )
@@ -47,6 +53,7 @@ from m5.objects import (
     AddrRange,
     FUDesc,
     FUPool,
+    L2XBar,
     MemCtrl,
     OpDesc,
 )
@@ -243,6 +250,31 @@ class PartitionedChanneledMemory(AbstractMemorySystem):
         return self._mem_ranges
 
 
+def _attach_doorbell(hierarchy, board):
+    drams = [ctrl.dram for ctrl in board.get_memory().get_memory_controllers()]
+    doorbell_pa = int(board.get_memory().get_size())
+    hierarchy.pim_doorbell = AcePimDoorbell(
+        pio_addr=doorbell_pa,
+        pio_size=DOORBELL_SIZE,
+        pio_latency="20ns",
+        drams=drams,
+    )
+    if hierarchy._pim_window_base is not None:
+        if not hasattr(hierarchy.pim_doorbell, "pim_window_base"):
+            raise RuntimeError("physical operand placement requires gem5 patch 0015")
+        hierarchy.pim_doorbell.pim_window_base = hierarchy._pim_window_base
+    if hierarchy._pim_window_bytes != PIM_KV_SIZE:
+        if not hasattr(hierarchy.pim_doorbell, "pim_window_bytes"):
+            raise RuntimeError("custom PIM windows require gem5 patch 0013")
+        hierarchy.pim_doorbell.pim_window_bytes = hierarchy._pim_window_bytes
+    if hierarchy._detail:
+        if not hasattr(hierarchy.pim_doorbell, "pim_detail"):
+            raise RuntimeError("detailed PIM timing requires gem5 patch 0014")
+        for option, value in hierarchy._detail.items():
+            setattr(hierarchy.pim_doorbell, option, value)
+    hierarchy.pim_doorbell.pio = hierarchy.membus.mem_side_ports
+
+
 class AceDoorbellCacheHierarchy(PrivateL1SharedL2CacheHierarchy):
     """NoPrefetch Private L1 + Shared L2 cache hierarchy with AcePimDoorbell MMIO BAR on membus."""
 
@@ -256,29 +288,68 @@ class AceDoorbellCacheHierarchy(PrivateL1SharedL2CacheHierarchy):
         super().incorporate_cache(board)
         for cache in [*self.l1icaches, *self.l1dcaches, self.l2cache]:
             cache.prefetcher = NULL
+        _attach_doorbell(self, board)
 
-        drams = [ctrl.dram for ctrl in board.get_memory().get_memory_controllers()]
-        doorbell_pa = int(board.get_memory().get_size())
-        self.pim_doorbell = AcePimDoorbell(
-            pio_addr=doorbell_pa,
-            pio_size=DOORBELL_SIZE,
-            pio_latency="20ns",
-            drams=drams,
-        )
-        if self._pim_window_base is not None:
-            if not hasattr(self.pim_doorbell, "pim_window_base"):
-                raise RuntimeError("physical operand placement requires gem5 patch 0015")
-            self.pim_doorbell.pim_window_base = self._pim_window_base
-        if self._pim_window_bytes != PIM_KV_SIZE:
-            if not hasattr(self.pim_doorbell, "pim_window_bytes"):
-                raise RuntimeError("custom PIM windows require gem5 patch 0013")
-            self.pim_doorbell.pim_window_bytes = self._pim_window_bytes
-        if self._detail:
-            if not hasattr(self.pim_doorbell, "pim_detail"):
-                raise RuntimeError("detailed PIM timing requires gem5 patch 0014")
-            for option, value in self._detail.items():
-                setattr(self.pim_doorbell, option, value)
-        self.pim_doorbell.pio = self.membus.mem_side_ports
+
+class AcePrivateL2DoorbellCacheHierarchy(PrivateL1PrivateL2CacheHierarchy):
+    """NoPrefetch Private L1 + Private L2 per core with coherent membus and AcePimDoorbell.
+
+    Eliminates cross-core L2 dirty-line eviction between ACE Prefill core(s) and a
+    dedicated PIM-Decode orchestration core while maintaining identical per-core L1/L2
+    geometry (32 KiB 8-way L1I/L1D, configurable 16-way private L2).
+    """
+
+    def __init__(self, *, l1i_size="32KiB", l1d_size="32KiB", l2_size="512KiB",
+                 l1i_assoc=8, l1d_assoc=8, l2_assoc=16,
+                 pim_window_bytes=PIM_KV_SIZE, pim_window_base=None, detail=None):
+        super().__init__(l1d_size=l1d_size, l1i_size=l1i_size, l2_size=l2_size)
+        self._l1i_assoc = l1i_assoc
+        self._l1d_assoc = l1d_assoc
+        self._l2_assoc = l2_assoc
+        self._pim_window_bytes = pim_window_bytes
+        self._pim_window_base = pim_window_base
+        self._detail = detail or {}
+
+    def incorporate_cache(self, board):
+        board.connect_system_port(self.membus.cpu_side_ports)
+        for _, port in board.get_mem_ports():
+            self.membus.mem_side_ports = port
+
+        num_cores = board.get_processor().get_num_cores()
+        self.l2buses = [L2XBar() for _ in range(num_cores)]
+        self.l1icaches = [
+            L1ICache(size=self._l1i_size, assoc=self._l1i_assoc)
+            for _ in range(num_cores)
+        ]
+        self.l1dcaches = [
+            L1DCache(size=self._l1d_size, assoc=self._l1d_assoc)
+            for _ in range(num_cores)
+        ]
+        self.l2caches = [
+            L2Cache(size=self._l2_size, assoc=self._l2_assoc)
+            for _ in range(num_cores)
+        ]
+        for cache in [*self.l1icaches, *self.l1dcaches, *self.l2caches]:
+            cache.prefetcher = NULL
+        for i, cpu in enumerate(board.get_processor().get_cores()):
+            self.l1icaches[i].mem_side = self.l2buses[i].cpu_side_ports
+            self.l1dcaches[i].mem_side = self.l2buses[i].cpu_side_ports
+            self.l2buses[i].mem_side_ports = self.l2caches[i].cpu_side
+            self.membus.cpu_side_ports = self.l2caches[i].mem_side
+            cpu.connect_icache(self.l1icaches[i].cpu_side)
+            cpu.connect_dcache(self.l1dcaches[i].cpu_side)
+            cpu.connect_walker_ports(
+                self.l2buses[i].cpu_side_ports,
+                self.l2buses[i].cpu_side_ports,
+            )
+            if board.get_processor().get_isa() == ISA.X86:
+                cpu.connect_interrupt(self.membus.mem_side_ports, self.membus.cpu_side_ports)
+            else:
+                cpu.connect_interrupt()
+
+        if board.has_coherent_io():
+            self._setup_io_cache(board)
+        _attach_doorbell(self, board)
 
 
 def build_memory(args):
@@ -379,19 +450,24 @@ def parse_stats_block(stats_path: Path, n_ch: int = 4, block_idx: int = 1) -> di
     def per_ch(stat_suffix: str):
         return [g(rf"^board\.memory\.mem_ctrl{i}\.dram\.{stat_suffix}\s+([0-9eE.+-]+)") for i in range(n_ch)]
 
-    l1h = g(r"^board\.cache_hierarchy\.l1dcaches\.overallHits::total\s+([0-9eE.+-]+)")
-    l1m = g(r"^board\.cache_hierarchy\.l1dcaches\.overallMisses::total\s+([0-9eE.+-]+)")
-    l2h = g(r"^board\.cache_hierarchy\.l2cache\.overallHits::total\s+([0-9eE.+-]+)")
-    l2m = g(r"^board\.cache_hierarchy\.l2cache\.overallMisses::total\s+([0-9eE.+-]+)")
+    l1h = s(r"^board\.cache_hierarchy\.l1dcaches\d*\.overallHits::total\s+([0-9eE.+-]+)")
+    l1m = s(r"^board\.cache_hierarchy\.l1dcaches\d*\.overallMisses::total\s+([0-9eE.+-]+)")
+    l2h = s(r"^board\.cache_hierarchy\.l2caches?\d*\.overallHits::total\s+([0-9eE.+-]+)")
+    l2m = s(r"^board\.cache_hierarchy\.l2caches?\d*\.overallMisses::total\s+([0-9eE.+-]+)")
+    core_cycles = [float(x) for x in re.findall(
+        r"^board\.processor\.cores\d*\.core\.numCycles\s+([0-9eE.+-]+)", blk, re.MULTILINE)]
+    committed = s(r"^board\.processor\.cores\d*\.core\.commitStats0\.numInsts\s+([0-9eE.+-]+)")
+    max_cycles = max(core_cycles) if core_cycles else 0.0
     return {
         "sim_seconds": g(r"^simSeconds\s+([0-9eE.+-]+)"),
-        "num_cycles": g(r"^board\.processor\.cores\.core\.numCycles\s+([0-9eE.+-]+)"),
-        "ipc": g(r"^board\.processor\.cores\.core\.ipc\s+([0-9eE.+-]+)"),
-        "committed_insts": g(r"^board\.processor\.cores\.core\.commitStats0\.numInsts\s+([0-9eE.+-]+)"),
+        "num_cycles": max_cycles,
+        "per_core_cycles": core_cycles,
+        "ipc": (committed / max_cycles) if max_cycles > 0 else 0.0,
+        "committed_insts": committed,
         "l1d_hit_rate": (100.0 * l1h / (l1h + l1m)) if (l1h + l1m) > 0 else 0.0,
         "l2_hit_rate": (100.0 * l2h / (l2h + l2m)) if (l2h + l2m) > 0 else 0.0,
         "l2_misses": l2m,
-        "l2_writebacks": g(r"^board\.cache_hierarchy\.l2cache\.writebacks::total\s+([0-9eE.+-]+)"),
+        "l2_writebacks": s(r"^board\.cache_hierarchy\.l2caches?\d*\.writebacks::total\s+([0-9eE.+-]+)"),
         "dram_read_bytes_total": s(r"^board\.memory\.mem_ctrl\d*\.dram\.bytesRead::total\s+([0-9eE.+-]+)"),
         "dram_write_bytes_total": s(r"^board\.memory\.mem_ctrl\d*\.dram\.bytesWritten::total\s+([0-9eE.+-]+)"),
         "dram_read_bytes_per_ch": per_ch(r"bytesRead::total"),
@@ -442,6 +518,8 @@ def main():
                         help="Per-64B-line coherence latency in cacheable-IO mode (patch 0016)")
     parser.add_argument("--num-cores", type=int, default=1,
                         help="Number of X86 O3 ACE cores (default 1)")
+    parser.add_argument("--private-l2", action="store_true",
+                        help="Give each core a private L2 cache (eliminates cross-core L2 pollution)")
     parser.add_argument("--mem-size", default="2GiB")
     parser.add_argument("--clk-freq", default="2GHz")
     parser.add_argument("--l2-size", default="512KiB")
@@ -467,7 +545,8 @@ def main():
     if args.pim_cacheable_io:
         detail = dict(detail, pim_cacheable_io=True, pim_clwb_lat_per_line=args.pim_clwb_lat)
 
-    cache = AceDoorbellCacheHierarchy(
+    cache_cls = AcePrivateL2DoorbellCacheHierarchy if args.private_l2 else AceDoorbellCacheHierarchy
+    cache = cache_cls(
         l1i_size="32KiB", l1d_size="32KiB", l2_size=args.l2_size,
         l1i_assoc=8, l1d_assoc=8, l2_assoc=16,
         pim_window_bytes=args.pim_window_bytes,
@@ -584,6 +663,7 @@ def main():
         "pim_quantum_divisor": args.pim_quantum_divisor,
         "pim_cacheable_io": args.pim_cacheable_io,
         "num_cores": args.num_cores,
+        "private_l2": bool(args.private_l2),
         "mem_bytes": mem_bytes,
         "pim_window_bytes": args.pim_window_bytes,
         "wide_pim": args.wide_pim,

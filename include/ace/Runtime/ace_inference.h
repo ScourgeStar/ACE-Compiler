@@ -52,6 +52,11 @@ typedef struct {
     uint64_t graph_events;
 } ace_result_t;
 
+/* Optional P3 multi-core & large-model timing controls (default: 1 Prefill core, 0 Decode core, real weights). */
+extern unsigned ace_prefill_threads;
+extern int ace_decode_thread;
+extern int ace_fast_zero_weights;
+
 /* One caller at a time (global MLIR callbacks and one MMIO device).
  * Start with a zeroed result. The caller owns output until destroy. */
 int ace_execute(const ace_program_t *program, const char *weights,

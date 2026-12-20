@@ -52,7 +52,7 @@ static int mark(ace_graph_slot_t *s, enum ace_graph_op op) {
         return -1;
     }
     s->done |= bit;
-    ++s->graph->events;
+    __atomic_fetch_add(&s->graph->events, 1, __ATOMIC_RELAXED);
     return 0;
 }
 

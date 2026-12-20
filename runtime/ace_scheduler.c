@@ -2,6 +2,7 @@
 #include <string.h>
 
 static ace_scheduler_ctx_t g_sched_ctx;
+_Thread_local int ace_tls_subworker = 0;
 
 ace_scheduler_ctx_t *ace_scheduler_global(void) { return &g_sched_ctx; }
 
@@ -12,6 +13,7 @@ void ace_runtime_apply_schedule_plan(int32_t pipeline_mode, int32_t prefill_ch_m
                                      int32_t pim_ch_mask, int32_t epoch_staged_kv,
                                      int32_t kv_epilogue_fused, int64_t est_ace_ns,
                                      int64_t est_pim_ns, int64_t est_makespan_ns) {
+    if (ace_tls_subworker) return;
     g_sched_ctx.plan_callbacks++;
     g_sched_ctx.has_plan = 1;
     g_sched_ctx.active_plan.pipeline_mode = (uint32_t)pipeline_mode;
@@ -31,6 +33,7 @@ void ace_runtime_record_access_profile(int32_t chunk_id, int64_t flops,
                                        int32_t preemptible, int32_t overlap_ok) {
     (void)chunk_id; (void)flops; (void)rd_bytes; (void)wr_bytes;
     (void)kv_bytes; (void)ch_mask; (void)preemptible; (void)overlap_ok;
+    if (ace_tls_subworker) return;
     g_sched_ctx.profile_callbacks++;
 }
 

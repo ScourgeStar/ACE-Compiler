@@ -150,10 +150,32 @@ int ace_live(const ace_program_t *, const char *);
 
 int main(int argc, char **argv) {
     const uint32_t one = 1;
-    int replay = argc == 5 && !strcmp(argv[1],"--replay");
-    int live = argc == 3 && !strcmp(argv[1],"--live");
-    if (!live && !replay && (argc != 4 || !strcmp(argv[1], argv[3]) || !strcmp(argv[2], argv[3]))) {
-        fprintf(stderr, "Usage: ace-run WEIGHTS REQUESTS OUTPUT\n");
+    int argi = 1;
+    while (argi < argc) {
+        if (!strcmp(argv[argi], "--prefill-threads") && argi + 1 < argc) {
+            unsigned pt = (unsigned)strtoul(argv[argi + 1], NULL, 10);
+            if (pt != 1 && pt != 2 && pt != 4) {
+                fprintf(stderr, "ace-run: --prefill-threads must be 1, 2, or 4\n");
+                return EXIT_FAILURE;
+            }
+            ace_prefill_threads = pt;
+            argi += 2;
+        } else if (!strcmp(argv[argi], "--decode-thread")) {
+            ace_decode_thread = 1;
+            argi += 1;
+        } else if (!strcmp(argv[argi], "--fast-zero-weights")) {
+            ace_fast_zero_weights = 1;
+            argi += 1;
+        } else {
+            break;
+        }
+    }
+    int rem = argc - argi;
+    char **rargv = argv + argi;
+    int replay = rem == 4 && !strcmp(rargv[0], "--replay");
+    int live = rem == 2 && !strcmp(rargv[0], "--live");
+    if (!live && !replay && (rem != 3 || !strcmp(rargv[0], rargv[2]) || !strcmp(rargv[1], rargv[2]))) {
+        fprintf(stderr, "Usage: ace-run [--prefill-threads 1|2|4] [--decode-thread] WEIGHTS REQUESTS OUTPUT\n");
         return EXIT_FAILURE;
     }
     if (*(const unsigned char *)&one != 1) {
@@ -180,31 +202,31 @@ int main(int argc, char **argv) {
         .commands=ace_program_commands, .command_count=ACE_PLAN_DECODE_COMMANDS_PER_LAYER,
         .graph=&ace_program_graph
     };
-    if (live) return ace_live(&program,argv[2]);
+    if (live) return ace_live(&program, rargv[1]);
     if (replay) {
-        if (!strcmp(argv[2],argv[4]) || !strcmp(argv[3],argv[4])) return EXIT_FAILURE;
-        return ace_replay(&program,argv[2],argv[3],argv[4]);
+        if (!strcmp(rargv[1], rargv[3]) || !strcmp(rargv[2], rargv[3])) return EXIT_FAILURE;
+        return ace_replay(&program, rargv[1], rargv[2], rargv[3]);
     }
     ace_batch_t batch = {0};
     ace_result_t result = {0};
     int status = EXIT_FAILURE;
-    FILE *in = fopen(argv[2], "rb");
+    FILE *in = fopen(rargv[1], "rb");
     if (!in) {
-        perror(argv[2]);
+        perror(rargv[1]);
         goto done;
     }
     int failed = read_batch(in, &program, &batch);
     if (fclose(in) || failed) {
-        fprintf(stderr, "ace-run: invalid request file %s\n", argv[2]);
+        fprintf(stderr, "ace-run: invalid request file %s\n", rargv[1]);
         goto done;
     }
-    if (ace_execute(&program, argv[1], &batch, &result) || result.count != batch.count) {
+    if (ace_execute(&program, rargv[0], &batch, &result) || result.count != batch.count) {
         fprintf(stderr, "ace-run: inference failed\n");
         goto done;
     }
-    FILE *out = fopen(argv[3], "wb");
+    FILE *out = fopen(rargv[2], "wb");
     if (!out) {
-        perror(argv[3]);
+        perror(rargv[2]);
         goto done;
     }
     failed = write_outputs(out, &program, &batch, &result);

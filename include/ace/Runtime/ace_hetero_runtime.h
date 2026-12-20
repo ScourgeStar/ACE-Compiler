@@ -155,6 +155,8 @@ typedef struct ace_scheduler_ctx {
     uint64_t dma_barrier_callbacks;
 } ace_scheduler_ctx_t;
 
+extern _Thread_local int ace_tls_subworker;
+
 /* ---- Allocation utility ---- */
 void *ace_aligned64_alloc(size_t bytes, uint8_t fill_pat);
 
@@ -277,6 +279,27 @@ void ace_run_transformer_layer_prefill(const ace_model_config_t *cfg,
                                        int layer_id, int pos_offset,
                                        const float *h_in_fp32, float *h_out_fp32,
                                        ace_layer_breakdown_t *bd);
+
+/* Multi-core M-row slice helpers for scaling ACE Prefill across 2 or 4 cores.
+ * Phase A: RMSNorm1 -> Q/K/V -> RoPE -> K-pack -> publish slice rows to prefix.
+ * Phase B (after barrier): Causal Attention -> O+res -> RMSNorm2 -> Gate/Up/SwiGLU/Down+res. */
+void ace_prefill_slice_phase_a(const ace_model_config_t *sub_cfg,
+                               const ace_layer_kernel_table_t *sub_kt,
+                               const ace_layer_weights_t *w,
+                               ace_layer_workspace_t *ws,
+                               ace_prefill_prefix_t *prefix,
+                               int pos_offset, int r0, int local_valid,
+                               const float *h_in_fp32,
+                               uint16_t *k_local, uint16_t *v_local,
+                               int emit_events);
+void ace_prefill_slice_phase_b(const ace_model_config_t *sub_cfg,
+                               const ace_layer_kernel_table_t *sub_kt,
+                               const ace_layer_weights_t *w,
+                               ace_layer_workspace_t *ws,
+                               ace_prefill_prefix_t *prefix,
+                               int pos_offset, int r0, int local_valid,
+                               const float *h_in_fp32, float *h_out_fp32,
+                               float *scores_scratch, int emit_events);
 
 /* ---- Scheduler Context (`runtime/ace_scheduler.c`) ---- */
 ace_scheduler_ctx_t *ace_scheduler_global(void);

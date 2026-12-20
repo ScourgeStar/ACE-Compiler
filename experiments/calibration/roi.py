@@ -18,21 +18,34 @@ def measure(directory, channels):
     cfg.optionxform = str
     cfg.read(directory / "config.ini")
     s = counters(directory / "stats.txt")
-    cpu = "board.processor.cores.core"
+    single_core = "board.processor.cores.core" in cfg
+    cpu = "board.processor.cores.core" if single_core else "board.processor.cores0.core"
     core = cfg[cpu]
     clock = int(cfg[core["clk_domain"]]["clock"])
-    ticks, cycles = s["simTicks"], s[cpu+".numCycles"]
-    if (not ticks or s["simFreq"] != 10**12 or abs(ticks-cycles*clock) >= clock
+    ticks = s["simTicks"]
+    if single_core:
+        cycles = s[cpu+".numCycles"]
+        bad_cycles = abs(ticks - cycles*clock) >= clock
+    else:
+        core_cycles = [v for k, v in s.items() if k.endswith(".core.numCycles")]
+        cycles = max(core_cycles) if core_cycles else 0
+        bad_cycles = not (0 < cycles*clock <= ticks + clock)
+    if (not ticks or s["simFreq"] != 10**12 or bad_cycles
             or core["type"] != "BaseO3CPU"):
         raise ValueError("inconsistent ROI cycles, timebase or processor")
-    fu, = (key for key in cfg if cfg[key].get("opClass") == "MatrixOP")
+    fu = next(key for key in cfg if cfg[key].get("opClass") == "MatrixOP")
     matrix = dict(units=int(cfg[fu.rsplit(".", 1)[0]]["count"]),
                   op_latency=int(cfg[fu]["opLat"]), issue_interval=int(cfg[fu]["issueLat"]),
                   pipelined=cfg[fu].getboolean("pipelined"))
+    def _cache_sz(base):
+        if "board.cache_hierarchy."+base in cfg:
+            return int(cfg["board.cache_hierarchy."+base]["size"])
+        alt = base + ("0" if base.endswith("s") else "s0")
+        return int(cfg["board.cache_hierarchy."+alt]["size"])
     config = dict(ticks_per_s=s["simFreq"], cycle_ticks=clock, cpu=core["type"],
                   ROB=int(core["numROBEntries"]), issue=int(core["issueWidth"]),
                   commit=int(core["commitWidth"]), matrix=matrix, channels=channels,
-                  cache_bytes={k: int(cfg["board.cache_hierarchy."+k]["size"])
+                  cache_bytes={k: _cache_sz(k)
                                for k in ("l1dcaches", "l1icaches", "l2cache")})
     traffic = []
     for i in range(channels):
@@ -52,5 +65,7 @@ def measure(directory, channels):
             raise ValueError("physical transfer disagrees with burst counts")
         traffic.append(dict(system_read_B=s[ctrl+"bytesReadSys"], system_write_B=s[ctrl+"bytesWrittenSys"],
                             dram_read_B=rd, dram_write_B=wr))
+    matrix_ops = sum(v for k, v in s.items()
+                     if k.endswith(".commitStats0.committedInstType::MatrixOP"))
     return dict(config=config, ticks=ticks, cycles=cycles, instructions=s["simInsts"],
-                matrix_ops=s[cpu+".commitStats0.committedInstType::MatrixOP"], traffic=traffic)
+                matrix_ops=matrix_ops, traffic=traffic)

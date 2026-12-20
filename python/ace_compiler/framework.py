@@ -101,7 +101,8 @@ def memory_layout(cfg, slots, capacity, placement=None, *, fast_runtime=False, d
 
 
 def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_bytes=None,
-          benefits=None, fast_runtime=False, tail_tiles=False, group_size=1, layer_skew=None):
+          benefits=None, fast_runtime=False, tail_tiles=False, group_size=1, layer_skew=None,
+          skip_weights=False):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
     require(placement or (replica_budget_bytes is None and benefits is None), "select a placement first")
@@ -115,14 +116,17 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     out.mkdir(parents=True)
     write(out / "config.json", cfg)
     plan = compile_kernels(cfg, out, ace_opt.resolve(), weights)
-    prepare_weights(cfg, model, out / "weights.bin")
+    if skip_weights:
+        (out / "weights.bin").write_bytes(b"ACEZWT00")
+    else:
+        prepare_weights(cfg, model, out / "weights.bin")
     (out / "metadata.h").write_text(
         f"#define ACE_VOCAB_SIZE {cfg['vocab_size']}\n"
         f"#define ACE_MAX_POSITIONS {cfg['max_position_embeddings']}\n"
         f"#define ACE_TIED {int(cfg['tie_word_embeddings'])}\n", encoding="ascii")
     modules = ("queue", "graph", "inference", "addressed_pim", "transformer_layer",
                "scheduler", "decode_progress", "nn_ops", "kv_pool", "doorbell")
-    base = ["gcc", "-O2", "-std=c11", "-ffp-contract=off", "-DACE_ADDRESSED_PIM",
+    base = ["gcc", "-O2", "-std=c11", "-pthread", "-ffp-contract=off", "-DACE_ADDRESSED_PIM",
             "-DACE_INFERENCE_ROPE_RNE", "-DACE_EXECUTION_GRAPH",
             "-I", ROOT / "include", "-I", out, ROOT / "tools/ace-run/main.c",
             ROOT / "tools/ace-run/live.c", ROOT / "tools/ace-run/replay.c",
@@ -285,6 +289,12 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
     args = [bundle / "weights.bin", directory / "batch.bin", directory / "actual.bin"]
     if replay:
         args.insert(0, "--replay")
+    if layout.get("fast_zero_weights"):
+        args.insert(0, "--fast-zero-weights")
+    if layout.get("decode_thread"):
+        args.insert(0, "--decode-thread")
+    if layout.get("prefill_threads", 1) > 1:
+        args[0:0] = ["--prefill-threads", str(layout["prefill_threads"])]
     if engine == "host":
         command = [bundle / "ace-host", *args]
     elif engine == "sde":
@@ -303,6 +313,8 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
             mapping.append("--pim-cacheable-io")
         if layout.get("num_cores", 1) != 1:
             mapping.extend(["--num-cores", str(layout["num_cores"])])
+        if layout.get("private_l2"):
+            mapping.append("--private-l2")
         if layout.get("pim_channels") == 4:
             mapping.extend(["--pim-window-base", str(layout["window_base"])])
         if layout.get("placement") in ("cpu", "cpu_ace"):
@@ -602,11 +614,13 @@ def check_device(directory, cfg, results, requests, execution, layout):
 def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         verify=False, tokenizer=None, simulator=GEM5, decode_batch=1, memory_gib=None,
         max_ticks=MAX_TICKS, pim_detail=False, pim_quantum_divisor=2,
-        pim_cacheable_io=False, num_cores=1):
+        pim_cacheable_io=False, num_cores=1, private_l2=False,
+        prefill_threads=1, decode_thread=False, fast_zero_weights=False):
     """Run new requests without rebuilding the kernels or changing the bundle."""
     require(engine in ("sde", "gem5", "host") and policy in ("cross", "serial", "adaptive"), "invalid execution mode")
     require(0 < max_ticks < 2**64, "invalid simulation tick limit")
     require(not pim_detail or engine == "gem5", "detailed PIM requires gem5")
+    require(prefill_threads in (1, 2, 4), "prefill_threads must be 1, 2, or 4")
     bundle, out = bundle.resolve(), out.resolve()
     cfg, plan, manifest = open_bundle(bundle)
     requests = read_requests(requests_path, cfg, tokenizer)
@@ -615,6 +629,12 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
                            plan.get("placement"), fast_runtime=fast_rt)
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
+    if prefill_threads > 1:
+        layout["prefill_threads"] = prefill_threads
+    if decode_thread:
+        layout["decode_thread"] = True
+    if fast_zero_weights:
+        layout["fast_zero_weights"] = True
     if engine == "gem5":
         layout["doorbell_va"] = manifest.get("doorbell_va", 0x80000000)
         layout["pim_detail"] = pim_detail
@@ -624,6 +644,8 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
             layout["pim_cacheable_io"] = True
         if num_cores != 1:
             layout["num_cores"] = num_cores
+        if private_l2:
+            layout["private_l2"] = True
         require(layout["doorbell_va"] == WIDE_DOORBELL or
                 (layout["doorbell_va"] == 0x80000000 and layout["host_estimate_bytes"] < 2**31),
                 "guest heap may overlap the old MMIO region, rebuild the model bundle")
