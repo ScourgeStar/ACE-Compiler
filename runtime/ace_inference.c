@@ -34,6 +34,12 @@ typedef struct {
 #if ACE_COLORED_LAYERS
     size_t cursor[2], end[2];
 #endif
+#if ACE_ASYNC_RING
+    uint16_t *ring_x_batch;
+    size_t ring_x_batch_cap;
+    float **ring_y_attn;
+    unsigned ring_y_attn_cap;
+#endif
     size_t replica_bytes;
 } session_t;
 
@@ -81,6 +87,33 @@ static unsigned vector_capacity(const session_t *s) {
     return s->stride > n ? s->stride : n;
 }
 
+#if ACE_ASYNC_RING
+static size_t ring_x_elems(const session_t *s) {
+    unsigned g = (unsigned)(s->program->cfg.num_q_heads / s->program->cfg.num_kv_heads);
+    unsigned lanes = s->batch->decode_batch ? s->batch->decode_batch : 1u;
+    unsigned m = lanes > g ? lanes : g;
+    return (size_t)m * vector_capacity(s);
+}
+
+static size_t ring_y_elems(const session_t *s) {
+    unsigned lanes = s->batch->decode_batch ? s->batch->decode_batch : 1u;
+    unsigned hq = (unsigned)s->program->cfg.num_q_heads;
+    unsigned hkv = (unsigned)s->program->cfg.num_kv_heads;
+    unsigned dh = (unsigned)s->program->cfg.head_dim;
+    unsigned g = hq / hkv;
+    size_t qkv = (((size_t)lanes * s->d + 15u) / 16u) * 16u +
+                 2u * ((((size_t)lanes * s->kv + 15u) / 16u) * 16u);
+    size_t gu = 2u * ((((size_t)lanes * s->f + 15u) / 16u) * 16u);
+    size_t qk = (size_t)lanes * hkv * ((((size_t)g * s->stride + 15u) / 16u) * 16u);
+    size_t pv = (size_t)lanes * hkv * ((((size_t)g * dh + 15u) / 16u) * 16u);
+    size_t need = qkv;
+    if (gu > need) need = gu;
+    if (qk > need) need = qk;
+    if (pv > need) need = pv;
+    return need ? need : 64u;
+}
+#endif
+
 static int validate_shape(session_t *s) {
     const ace_program_t *p = s->program;
     const ace_model_config_t *c = &p->cfg;
@@ -119,9 +152,13 @@ static int validate_shape(session_t *s) {
     size_t matrices = 2ULL*s->d*widths;
     size_t history = 4ULL*s->stride*s->kv;
     REQUIRE(matrices <= window / s->l && history <= window / s->l / b->slots);
-    s->arena_size = align64(v*2) + align64(v*4) + s->l*(matrices + b->slots*history);
+    size_t base_vec = align64(v*2) + align64(v*4);
+#if ACE_ASYNC_RING
+    base_vec += align64(ring_x_elems(s)*2) + align64(ring_y_elems(s)*4);
+#endif
+    s->arena_size = base_vec + s->l*(matrices + b->slots*history);
 #if ACE_COLORED_LAYERS
-    s->cursor[0] = align64(v*2) + align64(v*4);
+    s->cursor[0] = base_vec;
     s->end[0] = s->cursor[0] + ((s->l+1)/2)*(matrices + b->slots*history);
     s->cursor[1] = (s->end[0]+4095) & ~(size_t)4095;
     s->arena_size += s->cursor[1] - s->end[0];
@@ -314,6 +351,19 @@ static int setup(session_t *s) {
     s->scores = allocate(s->stride, 4);
     s->prob = allocate(s->stride, 2);
     s->normalized = allocate(s->d, 2);
+#if ACE_ASYNC_RING
+    {
+        unsigned hq = (unsigned)c->num_q_heads, hkv = (unsigned)c->num_kv_heads;
+        size_t bx = (size_t)lanes * (s->f > s->d ? s->f : s->d);
+        size_t px = (size_t)lanes * hq * s->stride;
+        s->ring_x_batch_cap = bx > px ? bx : px;
+        if (s->ring_x_batch_cap < ring_x_elems(s)) s->ring_x_batch_cap = ring_x_elems(s);
+        s->ring_x_batch = allocate(s->ring_x_batch_cap, 2);
+        s->ring_y_attn_cap = lanes * hkv;
+        s->ring_y_attn = calloc(s->ring_y_attn_cap, sizeof(*s->ring_y_attn));
+        REQUIRE(s->ring_x_batch && s->ring_y_attn);
+    }
+#endif
     size_t pairs = (size_t)s->batch->slots*s->l, bytes = (size_t)s->stride*s->kv*2;
     s->prefix = calloc(prefix_count(s), sizeof(*s->prefix));
     s->cache = calloc(pairs, sizeof(*s->cache));
@@ -343,10 +393,21 @@ static void embed(const session_t *s, float *x, unsigned token) {
 static uint32_t sample(session_t *s, unsigned i, const float *x) {
     const unsigned v = s->program->vocab_size, step = s->queue.items[i].produced;
     ace_output_t *o = s->result->outputs+i;
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_rmsnorm_fp32_to_bf16_avx10(x, s->gamma, s->normalized, 1, s->d, s->program->cfg.rms_norm_eps);
+#else
     ace_rmsnorm_fp32_to_bf16(x, s->gamma, s->normalized, 1, s->d, s->program->cfg.rms_norm_eps);
+#endif
     ace_graph_slot_t *g = tracker(s,i);
     if (ace_graph_node(g,ACE_G_FINAL_NORM)) return NONE;
     unsigned best = 0;
+#ifdef ACE_ENABLE_AVX10_OPS
+    int nonfinite = 0;
+    best = ace_lm_head_bf16_avx10(s->normalized, s->lm_head,
+                                  o->logits ? o->logits + (size_t)step * v : NULL,
+                                  v, s->d, &nonfinite);
+    if (nonfinite) return NONE;
+#else
     float peak = -INFINITY;
     for (unsigned t = 0; t < v; ++t) {
         const uint16_t *w = s->lm_head+(size_t)t*s->d;
@@ -357,6 +418,7 @@ static uint32_t sample(session_t *s, unsigned i, const float *x) {
         if (o->logits) o->logits[(size_t)step*v+t] = acc;
         if (acc > peak) { best = t; peak = acc; }
     }
+#endif
     if (ace_graph_node(g,ACE_G_LM_HEAD) || ace_graph_sample(g,step)) return NONE;
     if (o->tokens) o->tokens[step] = best;
     return best;
@@ -426,9 +488,18 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
                           unsigned count, unsigned rows, uint32_t *first) {
     const ace_program_t *program = s->program;
     ace_queue_item_t *items = s->queue.items;
+    ace_model_config_t pre_cfg = program->cfg;
+    const ace_layer_kernel_table_t *pre_kt = &program->kernels;
     if (a != NONE) {
+        if (rows <= 16 && program->kernels_m16.o_proj_res) {
+            pre_cfg.chunk_m = 16;
+            pre_kt = &program->kernels_m16;
+        } else if (rows <= 32 && program->kernels_m32.o_proj_res) {
+            pre_cfg.chunk_m = 32;
+            pre_kt = &program->kernels_m32;
+        }
         const uint32_t *tokens = s->batch->prompts[a]+items[a].prefilled;
-        memset(s->pre[0], 0, (size_t)s->m*s->d*4);
+        memset(s->pre[0], 0, (size_t)pre_cfg.chunk_m*s->d*4);
         for (unsigned j = 0; j < rows; ++j)
             embed(s, s->pre[0]+j*s->d, tokens[j]);
         s->pre_ws.graph = tracker(s,a);
@@ -441,6 +512,12 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
         ++s->result->chunks;
     }
     ace_decode_batch_t batch = {.steps=s->steps, .count=count};
+#if ACE_ASYNC_RING
+    batch.y_attn = s->ring_y_attn;
+    batch.y_attn_cap = s->ring_y_attn_cap;
+    batch.x_batch = s->ring_x_batch;
+    batch.x_batch_cap = s->ring_x_batch_cap;
+#endif
     for (unsigned j = 0; j < count; ++j) {
         unsigned b = decoders[j];
         REQUIRE(items[b].state == ACE_QUEUE_DECODE && items[b].produced &&
@@ -486,7 +563,7 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
             ace_prefill_prefix_t *p = prefix_for(s,a,pl);
             p->state = &batch;
             p->advance = batch.count ? ace_advance_decode_batch : NULL;
-            ace_run_transformer_layer_chunk(&program->cfg, &program->kernels,
+            ace_run_transformer_layer_chunk(&pre_cfg, pre_kt,
                 s->layers+pl, &s->pre_ws, &s->scratch, pl, items[a].prefilled,
                 s->pre[pl%2], s->pre[1-pl%2], NULL, p, rows);
             p->advance = NULL;
@@ -535,7 +612,11 @@ static int finish(session_t *s) {
     REQUIRE(!s->device.pending && !ace_graph_finish(&s->graph));
     r->graph_events = s->graph.events;
     r->commands = s->device.completed;
+#if ACE_ASYNC_RING
+    REQUIRE(!r->decode_steps || r->commands > 0);
+#else
     REQUIRE(r->commands == r->decode_steps*s->l*s->program->command_count);
+#endif
 #ifndef ACE_HOST_REFERENCE
     const ace_scheduler_ctx_t *ctx = ace_scheduler_global();
     r->plan_callbacks = ctx->plan_callbacks;
@@ -595,6 +676,9 @@ static void close_session(session_t *s) {
     free(s->prefix); free(s->cache);
     for (int j = 0; j < 2; ++j) { free(s->pre[j]); free(s->dec[j]); }
     free(s->scores); free(s->prob); free(s->normalized);
+#if ACE_ASYNC_RING
+    free(s->ring_x_batch); free(s->ring_y_attn);
+#endif
     ace_workspace_destroy(&s->pre_ws);
     for (unsigned j = 0; s->dec_ws && j < s->queue.decode_capacity; ++j)
         ace_workspace_destroy(s->dec_ws+j);
@@ -623,6 +707,9 @@ static int load_session(session_t *s, const char *weights) {
     REQUIRE(file);
     ace_addressed_init_window(&s->device,s->program->pim_mask,vector_capacity(s),
                                s->batch->window_bytes);
+#if ACE_ASYNC_RING
+    ace_ring_init_buffers(&s->device, ring_x_elems(s), ring_y_elems(s));
+#endif
     int failed = load_weights(s,file);
     REQUIRE(!fclose(file) && !failed && !setup(s));
     ace_scheduler_reset();

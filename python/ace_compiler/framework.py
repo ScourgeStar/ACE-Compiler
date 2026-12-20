@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from .pipeline import compile_kernels
+from .pipeline import compile_kernels, compile_tail_kernels
 from .placement import plan_placement
 from .requests import read_requests, decode_tokens
 from .weights import normalize_config, prepare_weights
@@ -47,7 +47,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def memory_layout(cfg, slots, capacity, placement=None):
+def memory_layout(cfg, slots, capacity, placement=None, *, fast_runtime=False, decode_batch=1):
     """Exact allocations for the addressed arena, before exporting any matrix."""
     d, f = cfg["hidden_size"], cfg["intermediate_size"]
     l, h = cfg["num_hidden_layers"], cfg["num_key_value_heads"]*cfg["head_dim"]
@@ -59,10 +59,21 @@ def memory_layout(cfg, slots, capacity, placement=None):
             "model extents do not fit the guest ABI")
     vector = max(d, f, capacity)
     vec_bytes = sum((vector*n + 63)//64*64 for n in (2, 4))
+    if fast_runtime:
+        hq, hkv, dh = cfg["num_attention_heads"], cfg["num_key_value_heads"], cfg["head_dim"]
+        g = hq // hkv
+        lanes = max(1, min(decode_batch, slots))
+        rx = max(lanes, g) * vector
+        qkv = ((lanes * d + 15) // 16) * 16 + 2 * (((lanes * h + 15) // 16) * 16)
+        gu = 2 * (((lanes * f + 15) // 16) * 16)
+        qk = lanes * hkv * (((g * capacity + 15) // 16) * 16)
+        pv = lanes * hkv * (((g * dh + 15) // 16) * 16)
+        ry = max(qkv, gu, qk, pv, 64)
+        vec_bytes += ((rx * 2 + 63) // 64) * 64 + ((ry * 4 + 63) // 64) * 64
     projections = 2*l*d*(2*d + 2*h + 3*f)
     history = 4*l*slots*h*capacity
     used = vec_bytes + projections + history
-    extra = {}
+    extra = {"fast_runtime": True} if fast_runtime else {}
     limit = WINDOW
     if placement:
         mode = placement["policy"]
@@ -85,12 +96,13 @@ def memory_layout(cfg, slots, capacity, placement=None):
                 window_bytes=(used+4095)//4096*4096, **extra)
 
 
-def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_bytes=None, benefits=None):
+def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_bytes=None,
+          benefits=None, fast_runtime=False, tail_tiles=False):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
     require(placement or (replica_budget_bytes is None and benefits is None), "select a placement first")
     weights = plan_placement(cfg, placement, replica_budget_bytes, benefits) if placement else None
-    memory_layout(cfg, 1, 2, weights)
+    memory_layout(cfg, 1, 2, weights, fast_runtime=fast_runtime)
     require(ace_opt.is_file(), f"build ace-opt first, missing {ace_opt}")
     out = out.resolve()
     out.mkdir(parents=True)
@@ -110,9 +122,26 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
             *(ROOT / f"runtime/ace_{name}.c" for name in modules)]
     if weights:
         base.extend(["-include", out / "placement.h"])
+    if fast_runtime:
+        base.append("-DACE_ASYNC_RING=1")
     subprocess.run([*base, "-DACE_HOST_REFERENCE", ROOT / "tools/ace-run/host.c",
                     "-lm", "-o", out / "ace-host"], check=True)
-    base.extend([out / "model.o", "-lm"])
+    accel_flags = []
+    accel_objs = []
+    if fast_runtime:
+        avx_obj = out / "ace_nn_ops_avx10.o"
+        subprocess.run([
+            "gcc", "-O3", "-std=c11", "-ffp-contract=off",
+            "-mavx512f", "-mno-avx512bw", "-mno-avx512vl", "-mno-avx512dq",
+            "-fno-tree-vectorize", "-I", ROOT / "include", "-c",
+            ROOT / "runtime/ace_nn_ops_avx10.c", "-o", avx_obj], check=True)
+        accel_flags.append("-DACE_ENABLE_AVX10_OPS=1")
+        accel_objs.append(avx_obj)
+    if tail_tiles:
+        tail_objs = compile_tail_kernels(cfg, out, ace_opt.resolve(), plan)
+        accel_flags.append("-DACE_TAIL_KERNELS=1")
+        accel_objs.extend(tail_objs)
+    base.extend([*accel_flags, out / "model.o", *accel_objs, "-lm"])
     subprocess.run([*base, "-o", out / "ace-sde"], check=True)
     subprocess.run([*base, "-static", "-DACE_GEM5_DOORBELL", f"-DACE_DOORBELL_VA={WIDE_DOORBELL}ULL",
                     "-o", out / "ace-gem5"], check=True)
@@ -121,6 +150,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
                     rope="fp64-pow-sin-cos-rounded-to-fp32",
                     graph_version=plan["graph"]["version"], stream_version=1,
                     ace_opt_sha256=digest(ace_opt), sha256={p: digest(out / p) for p in CURRENT})
+    if fast_runtime:
+        manifest["fast_runtime"] = True
+    if tail_tiles:
+        manifest["tail_tiles"] = True
     write(out / "manifest.json", manifest)
     return dict(bundle=str(out), source=manifest["source"], model=cfg["model_name"],
                 commands_per_layer=plan["decode_commands_per_layer"])
@@ -144,7 +177,8 @@ def open_bundle(bundle):
     return cfg, plan, manifest
 
 
-def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2, placement=None):
+def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2,
+                  placement=None, fast_runtime=False):
     require(1 <= len(requests) <= 65536 and type(slots) is int and slots > 0,
             "invalid number of requests or slots")
     require(type(decode_batch) is int and decode_batch > 0 and abi in (1, 2),
@@ -153,7 +187,9 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
     rows = max(len(r["prompt"]) + r["max_new_tokens"] - 1 for r in requests)
     require(rows <= cfg["max_position_embeddings"], "capacity exceeds model context")
     require(not placement or abi == 2, "placement requires ABI 2")
-    layout = memory_layout(cfg, min(slots, len(requests)), rows + rows % 2, placement)
+    eff_slots = min(slots, len(requests))
+    layout = memory_layout(cfg, eff_slots, rows + rows % 2, placement,
+                           fast_runtime=fast_runtime, decode_batch=min(decode_batch, eff_slots))
     lanes = min(decode_batch, layout["slots"])
     if abi == 1:
         require(layout["arena_bytes"] <= 64 << 20 and lanes == 1 and memory_gib in (None, 2),
@@ -241,6 +277,12 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
             mapping.append("--wide-mmio")
         if layout.get("pim_detail"):
             mapping.append("--pim-detail")
+        if layout.get("pim_quantum_divisor", 2) != 2:
+            mapping.extend(["--pim-quantum-divisor", str(layout["pim_quantum_divisor"])])
+        if layout.get("pim_cacheable_io"):
+            mapping.append("--pim-cacheable-io")
+        if layout.get("num_cores", 1) != 1:
+            mapping.extend(["--num-cores", str(layout["num_cores"])])
         if layout.get("pim_channels") == 4:
             mapping.extend(["--pim-window-base", str(layout["window_base"])])
         if layout.get("placement") == "cpu":
@@ -372,9 +414,14 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
                 del active[slots[i]]
     require(not active and count == lengths, "queue did not drain")
     layers = plan["layers"]
+    if layout.get("fast_runtime"):
+        hkv = len({cmd[3] for cmd in plan["decode_program"] if cmd[0] == 2})
+        exp_cmds = layers * sum(7 + 2 * len(b) * hkv for b in batches if b)
+    else:
+        exp_cmds = steps * layers * plan["decode_commands_per_layer"]
     expected = dict(epochs=len(g["events"]), chunks=chunks, paired_steps=pairs, decode_steps=steps,
                     plan_callbacks=0 if host else 7*layers*chunks, publications=len(inputs)*layers,
-                    commands=steps*layers*plan["decode_commands_per_layer"],
+                    commands=exp_cmds,
                     arena_bytes=layout["arena_bytes"])
     if layout.get("abi") == 2 or "decode_batches" in g:
         expected.update(peak_decode_batch=peak, paired_decode_steps=paired_decodes)
@@ -448,8 +495,14 @@ def check_device(directory, cfg, results, requests, execution, layout):
     positions = sum(sum(range(len(r["prompt"])+1, o["valid_kv"]+1))
                     for r, o in zip(requests, results))
     macs = layers*(matrices*execution["decode_steps"] + 2*d*positions)
-    matrix_ops = values["board.processor.cores.core.commitStats0.committedInstType::MatrixOP"]
-    require(matrix_ops == execution["chunks"]*layers*64*matrices//512, "ACE work mismatch")
+    matrix_ops = sum(v for k, v in values.items()
+                     if k.endswith(".commitStats0.committedInstType::MatrixOP"))
+    if layout.get("tail_tiles"):
+        eff_rows = sum(16 if v <= 16 else (32 if v <= 32 else 64)
+                       for _, p, _, v in execution["events"] if p)
+    else:
+        eff_rows = execution["chunks"] * 64
+    require(matrix_ops == eff_rows*layers*matrices//512, "ACE work mismatch")
     counters = [{name: values[f"board.memory.mem_ctrl{i}.dram.pim{name}"]
                  for name in ("MacOps", "MatrixBytes", "OpsSubmitted", "ChunksCompleted",
                               "QuantaCompleted", "MaxQuantumTicks", "RefreshDeadlineMisses",
@@ -466,16 +519,19 @@ def check_device(directory, cfg, results, requests, execution, layout):
     if not shared:
         even = ((layers+1)//2 * (macs//layers)) if layout.get("split_bytes") else 0
         require(sum(c["MacOps"] for c in counters[:2]) == even, "layer/channel routing mismatch")
+    fast_rt = bool(layout.get("fast_runtime"))
     require(sum(c["MacOps"] for c in counters) == macs and
             execution["commands"] <= jobs <= (8 if shared else 4)*execution["commands"] and
             all(c["RefreshDeadlineMisses"] == 0 and c["OpsSubmitted"] == c["ChunksCompleted"]
-                and c["MatrixBytes"] == 2*c["MacOps"]
+                and (c["MatrixBytes"] <= 2*c["MacOps"] if fast_rt else c["MatrixBytes"] == 2*c["MacOps"])
                 and bool(c["MacOps"]) == bool(c["OpsSubmitted"]) == bool(c["DqTransferBytes"])
                 for c in counters),
             "DDR counters disagree with the executed model")
     device = dict(matrix_ops=matrix_ops, pim_macs=macs, rank_jobs=jobs,
                   roi_begin_tick=summary["roi_begin_tick"], roi_end_tick=summary["roi_end_tick"],
                   channels=counters)
+    if summary.get("ring_counters"):
+        device["ring_counters"] = summary["ring_counters"]
     require(summary.get("pim_detail", False) == layout.get("pim_detail", False),
             "unexpected PIM timing mode")
     if layout.get("pim_detail"):
@@ -483,8 +539,12 @@ def check_device(directory, cfg, results, requests, execution, layout):
         steps = execution["decode_steps"]
         outputs = layers*((4*d+2*h+2*f)*steps + cfg["num_attention_heads"]*positions)
         published = layers*sum(o["valid_kv"] for o in results)
+        burst_ok = (c["pimBurstBytes"] > 0 if fast_rt else c["pimBurstBytes"] >= 2*macs)
+        vis_ok = (c["pimKvVisibilityTicks"] >= 20_000*c["pimKvPublications"]
+                  if layout.get("pim_cacheable_io")
+                  else c["pimKvVisibilityTicks"] == 20_000*c["pimKvPublications"])
         require(c["pimDetailedCommands"] == execution["commands"] and c["pimRankJobs"] == jobs
-                and c["pimBurstBytes"] >= 2*macs and c["pimBurstBytes"] % 64 == 0
+                and burst_ok and c["pimBurstBytes"] % 64 == 0
                 and c["pimRowActivations"] >= c["pimBankTouches"] >= c["pimBgTouches"] >= jobs
                 and jobs <= c["pimRowWaves"] <= c["pimRowActivations"]
                 and bool(c["pimBankServiceTicks"]) == bool(jobs)
@@ -492,7 +552,7 @@ def check_device(directory, cfg, results, requests, execution, layout):
                 and bool(c["pimReductionTicks"]) == bool(c["pimReductionAdds"])
                 and c["pimKvPublications"] == execution["publications"] + steps*layers
                 and c["pimKvVisibleBytes"] == 4*h*published
-                and c["pimKvVisibilityTicks"] == 20_000*c["pimKvPublications"],
+                and vis_ok,
                 "bank, reduction or KV visibility counts disagree with executed data")
         device.update(detail_parameters=summary["detail_parameters"], detail_counters=c)
     return device
@@ -500,7 +560,8 @@ def check_device(directory, cfg, results, requests, execution, layout):
 
 def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         verify=False, tokenizer=None, simulator=GEM5, decode_batch=1, memory_gib=None,
-        max_ticks=MAX_TICKS, pim_detail=False):
+        max_ticks=MAX_TICKS, pim_detail=False, pim_quantum_divisor=2,
+        pim_cacheable_io=False, num_cores=1):
     """Run new requests without rebuilding the kernels or changing the bundle."""
     require(engine in ("sde", "gem5", "host") and policy in ("cross", "serial"), "invalid execution mode")
     require(0 < max_ticks < 2**64, "invalid simulation tick limit")
@@ -508,11 +569,20 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     bundle, out = bundle.resolve(), out.resolve()
     cfg, plan, manifest = open_bundle(bundle)
     requests = read_requests(requests_path, cfg, tokenizer)
+    fast_rt = bool(manifest.get("fast_runtime"))
     layout = prepare_batch(cfg, requests, slots, verify, decode_batch, memory_gib, manifest["abi"],
-                           plan.get("placement"))
+                           plan.get("placement"), fast_runtime=fast_rt)
+    if manifest.get("tail_tiles"):
+        layout["tail_tiles"] = True
     if engine == "gem5":
         layout["doorbell_va"] = manifest.get("doorbell_va", 0x80000000)
         layout["pim_detail"] = pim_detail
+        if pim_quantum_divisor != 2:
+            layout["pim_quantum_divisor"] = pim_quantum_divisor
+        if pim_cacheable_io:
+            layout["pim_cacheable_io"] = True
+        if num_cores != 1:
+            layout["num_cores"] = num_cores
         require(layout["doorbell_va"] == WIDE_DOORBELL or
                 (layout["doorbell_va"] == 0x80000000 and layout["host_estimate_bytes"] < 2**31),
                 "guest heap may overlap the old MMIO region, rebuild the model bundle")

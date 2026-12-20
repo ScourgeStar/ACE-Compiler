@@ -11,11 +11,13 @@ On `ssh 13950hx`, `~/workspace/gem5` integrates these three patches cleanly on b
 3. `0003-configs-add-ACE-v1.15-SE-O3-Atomic-ROI-evaluation-sc.patch`
    - Adds `configs/ace/se_o3.py` supporting `WORKBEGIN` / `WORKEND` ROI statistics reset/dump and configurable `MatrixOP` latency/throughput sweeps.
 
-### Reproducing all fifteen patches from clean gem5
+### Reproducing all sixteen patches from clean gem5
 
-Use a new worktree in a sibling directory. Run the following from the ACE-Compiler root. The first three patches supply the CPU baseline. Patches 0004–0009 complete the original simulator. Patches 0010–0015 are plain diffs applied in order. A checkout that already has patches 0001–0009 at commit `601bdb9efe7e` only needs the last six.
+Use a new worktree in a sibling directory. Run the following from the ACE-Compiler root. The first three patches supply the CPU baseline. Patches 0004–0009 complete the original simulator. Patches 0010–0016 are plain diffs applied in order. A checkout that already has patches 0001–0009 at commit `601bdb9efe7e` only needs the last seven.
 
 [Patch 0015](0015-mem-allow-shared-panel-weights-and-reserve-SE-window.patch) adds opcode 4 for immutable BF16 VNNI2 weights, channel mask 3, a relocatable operand window and reservation of its physical pages from the SE allocator. The legacy default base remains half of physical memory. The [placement study](../../experiments/placement/README.md) uses a separate simulator tree and checks both channel groups, panel indexing and address bounds.
+
+[Patch 0016](0016-mem-pim-subquantum-async-ring-gqa-cacheable.patch) adds refresh-aligned sub-quantum packing (`DRAMInterface.pim_quantum_divisor`), per-rank completion callbacks, a Depth-64 asynchronous command ring (`0xA0..0xD0`), multi-vector batched linear (`m_eff=1..64`) and GQA multi-vector attention (`op=5, 6`), cacheable-IO coherence accounting (`pim_cacheable_io`, `pim_clwb_lat_per_line`), and exact picosecond overlap stats (`pimActiveWindowTicks`, `pimHostWaitTicks`, `pimTrueOverlapTicks`). Verify with `python3 -B tests/framework/check_pim_ring.py`.
 
 ```bash
 set -e
@@ -121,5 +123,3 @@ python3 tests/framework/check_pim_detail.py --simulator ../gem5-cross/build/X86/
 ```
 
 The guest runs a 1 MiB BF16 projection followed by QK and PV with two successive publications. The checks cover four and eight participating ranks, both row-depth rules, burst rounding, all 14 counters, completion and publication timing, numerical outputs, the default path and invalid arguments. They test the stated assumptions. Hardware calibration requires independent measurements.
-
-*(Earlier `AceSGPrefetcher` skeleton from the legacy sparse-prefetch direction is archived under `archive/legacy-moe-sparse-prefetch/`.)*

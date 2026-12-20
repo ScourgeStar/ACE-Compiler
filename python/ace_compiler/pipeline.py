@@ -184,3 +184,145 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None) -> dict
         for file in build.iterdir():
             file.replace(out / file.name)
     return plan
+
+
+def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False, is_kv_proj=False):
+    mb = m // 16
+    nb = 2
+    n_panels = n // 32
+    k_pairs = k // 2
+    k_blk = min(k, 512)
+    if k_blk % 2:
+        k_blk = k
+    pre_m = plan["prefill_channel_mask"]
+    pim_m = plan["pim_channel_mask"]
+    args = [
+        f"%A: memref<{m}x{k}xbf16>",
+        f"%B_unused: memref<{k}x{n}xbf16>",
+        f"%C: memref<{m}x{n}xf32>",
+        f"%W_vnni: memref<{n_panels}x{k_pairs}x{nb}x32xbf16> {{ace.weights_vnni2}}",
+    ]
+    if has_bias:
+        args.append(f"%Bias: memref<{n}xf32> {{ace.bias}}")
+    if has_residual:
+        args.append(f"%Res: memref<{m}x{n}xf32> {{ace.residual}}")
+    if is_kv_proj:
+        args.append(f"%KV_pim: memref<{m * n}xbf16> {{ace.kv_out}}")
+    mat_attrs = [
+        "ace.layer_id = 0 : i32",
+        "ace.force_cpu_ace",
+        f"ace.tile_m_blocks = {mb} : i32",
+        f"ace.tile_n_blocks = {nb} : i32",
+        f"ace.k_block = {k_blk} : i64",
+        f"ace.ddr_channel_mask = {pre_m} : i32",
+    ]
+    stg_attrs = [
+        f"ace.ddr_channel_mask = {pre_m} : i32",
+        "ace.epoch_staged_kv = true",
+        "ace.est_makespan_ns = 0 : i64",
+        "ace.est_plan_ace_ns = 0 : i64",
+        "ace.est_plan_pim_ns = 0 : i64",
+        f"ace.k_block = {k_blk} : i64",
+        f"ace.pim_ch_mask = {pim_m} : i32",
+        f"ace.prefill_ch_mask = {pre_m} : i32",
+        f"ace.selected_pipeline_mode = {plan['pipeline_mode']} : i32",
+        f"ace.shape_k = {k} : i64",
+        f"ace.shape_m = {m} : i64",
+        f"ace.shape_n = {n} : i64",
+        f"ace.tile_m_blocks = {mb} : i32",
+        f"ace.tile_n_blocks = {nb} : i32",
+    ]
+    if is_kv_proj:
+        mat_attrs.insert(0, "ace.kv_proj")
+        stg_attrs.insert(0, "ace.kv_proj")
+    arg_str = ",\n      ".join(args)
+    return (
+        f"  func.func @{name}(\n"
+        f"      {arg_str}) {{\n"
+        f"    \"ace.hetero_stage\"() <{{pipeline_mode = {plan['pipeline_mode']} : i32, stage_kind = 0 : i32}}> ({{\n"
+        f"      linalg.matmul {{{', '.join(mat_attrs)}}}\n"
+        f"        ins(%A, %B_unused : memref<{m}x{k}xbf16>, memref<{k}x{n}xbf16>)\n"
+        f"        outs(%C : memref<{m}x{n}xf32>)\n"
+        f"      \"ace.yield\"() : () -> ()\n"
+        f"    }}) {{{', '.join(stg_attrs)}}} : () -> ()\n"
+        f"    return\n"
+        f"  }}\n"
+    )
+
+
+def _tail_header(cfg, tail_ms):
+    qkv_bias = 1 if cfg.get("qkv_bias", True) else 0
+    bias_arg = ", const float *bias" if qkv_bias else ""
+    lines = ["#ifndef ACE_MODEL_TAIL_KERNELS_H", "#define ACE_MODEL_TAIL_KERNELS_H",
+             "#include <stdint.h>", '#include "ace/Runtime/ace_hetero_runtime.h"']
+    for tm in tail_ms:
+        pfx = f"model_m{tm}"
+        lines.extend([
+            f"extern void {pfx}_q_proj(const uint16_t *A, const uint16_t *B_unused, float *C, const uint16_t *W_vnni{bias_arg});",
+            f"extern void {pfx}_k_proj(const uint16_t *A, const uint16_t *B_unused, float *C, const uint16_t *W_vnni{bias_arg});",
+            f"extern void {pfx}_v_proj(const uint16_t *A, const uint16_t *B_unused, float *C, const uint16_t *W_vnni{bias_arg}, uint16_t *V_pim);",
+            f"extern void {pfx}_o_proj(const uint16_t *A, const uint16_t *B_unused, float *C, const uint16_t *W_vnni, const float *Res);",
+            f"extern void {pfx}_gate_proj(const uint16_t *A, const uint16_t *B_unused, float *C, const uint16_t *W_vnni);",
+            f"extern void {pfx}_up_proj(const uint16_t *A, const uint16_t *B_unused, float *C, const uint16_t *W_vnni);",
+            f"extern void {pfx}_down_proj(const uint16_t *A, const uint16_t *B_unused, float *C, const uint16_t *W_vnni, const float *Res);",
+            f"static inline ace_layer_kernel_table_t {pfx}_get_kernel_table(void) {{",
+            "    ace_layer_kernel_table_t t;",
+            f"    t.q_proj_bias = {'&' + pfx + '_q_proj' if qkv_bias else 'NULL'};",
+            f"    t.k_proj_bias = {'&' + pfx + '_k_proj' if qkv_bias else 'NULL'};",
+            f"    t.v_proj_bias = {'&' + pfx + '_v_proj' if qkv_bias else 'NULL'};",
+            f"    t.q_proj_nobias = {'NULL' if qkv_bias else '&' + pfx + '_q_proj'};",
+            f"    t.k_proj_nobias = {'NULL' if qkv_bias else '&' + pfx + '_k_proj'};",
+            f"    t.v_proj_nobias = {'NULL' if qkv_bias else '&' + pfx + '_v_proj'};",
+            f"    t.o_proj_res = &{pfx}_o_proj;",
+            f"    t.gate_proj = &{pfx}_gate_proj;",
+            f"    t.up_proj = &{pfx}_up_proj;",
+            f"    t.down_proj_res = &{pfx}_down_proj;",
+            "    return t;",
+            "}",
+        ])
+    lines.extend(["#endif", ""])
+    return "\n".join(lines)
+
+
+def compile_tail_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
+                         tail_ms=(16, 32)) -> list[Path]:
+    """Compile shared-W_vnni (nb=2) tail Prefill kernels for M in {16, 32}."""
+    d, f = cfg["hidden_size"], cfg["intermediate_size"]
+    kv = cfg["num_key_value_heads"] * cfg["head_dim"]
+    objs = []
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        build = Path(tmp)
+        for tm in tail_ms:
+            pfx = f"model_m{tm}"
+            funcs = [
+                _emit_tail_func(
+                    f"{pfx}_{name}_proj", tm, n, k, plan,
+                    has_bias=cfg["qkv_bias"] and name in ("q", "k", "v"),
+                    has_residual=name in ("o", "down"), is_kv_proj=name == "v",
+                )
+                for name, k, n in (("q", d, d), ("k", d, kv), ("v", d, kv), ("o", d, d),
+                                   ("gate", d, f), ("up", d, f), ("down", f, d))
+            ]
+            mlir = build / f"tail_m{tm}.mlir"
+            opt = build / f"tail_m{tm}.opt.mlir"
+            llvm = build / f"tail_m{tm}.llvm.mlir"
+            ll = build / f"tail_m{tm}.ll"
+            obj = build / f"tail_m{tm}.o"
+            mlir.write_text("module {\n" + "\n".join(funcs) + "}\n", encoding="utf-8")
+            subprocess.run([
+                ace_opt, mlir,
+                "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion",
+                "--ace-schedule-prefetch",
+                "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
+                "-o", opt], check=True)
+            subprocess.run([ace_opt, opt, "--convert-ace-to-llvm", "-o", llvm], check=True)
+            subprocess.run([os.environ["ACE_MLIR_TRANSLATE"], "--mlir-to-llvmir", llvm, "-o", ll], check=True)
+            subprocess.run([
+                os.environ["ACE_LLC"], "-O=3", "-mtriple=x86_64-unknown-linux-gnu",
+                "-mattr=+acev1,+avx10.2", "-verify-machineinstrs", "-filetype=obj",
+                ll, "-o", obj], check=True)
+            dst = out / obj.name
+            obj.replace(dst)
+            objs.append(dst)
+        (out / "tail_kernels.h").write_text(_tail_header(cfg, tail_ms), encoding="utf-8")
+    return objs

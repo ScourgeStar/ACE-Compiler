@@ -1,0 +1,1024 @@
+diff --git a/src/mem/AcePimDoorbell.py b/src/mem/AcePimDoorbell.py
+index ef501d4a6d..1815d7e845 100644
+--- a/src/mem/AcePimDoorbell.py
++++ b/src/mem/AcePimDoorbell.py
+@@ -16,6 +16,13 @@ class AcePimDoorbell(BasicPioDevice):
+     pim_reduction_lanes = Param.Unsigned(16, "FP32 adds per reduction stage")
+     pim_reduction_stage = Param.Latency("1ns", "Duration of one reduction stage")
+     pim_kv_fence = Param.Latency("20ns", "Extra uncached KV acknowledgement latency")
++    pim_cacheable_io = Param.Bool(
++        False,
++        "Model cacheable x/y/KV I/O with explicit CLWB/CLINV coherence latency",
++    )
++    pim_clwb_lat_per_line = Param.Latency(
++        "4ns", "Coherence writeback/invalidate latency per 64B cache line"
++    )
+     drams = VectorParam.DRAMInterface(
+         [], "DDR channel DRAMInterface controllers managed by this doorbell"
+     )
+diff --git a/src/mem/DRAMInterface.py b/src/mem/DRAMInterface.py
+index 1c81b5f012..bf6a5c5639 100644
+--- a/src/mem/DRAMInterface.py
++++ b/src/mem/DRAMInterface.py
+@@ -84,6 +84,9 @@ class DRAMInterface(MemInterface):
+     pim_dual_row_buffer = Param.Bool(
+         False, "Model dual row buffers (NeuPIMs upper bound without same-rank host blocking)"
+     )
++    pim_quantum_divisor = Param.Unsigned(
++        2, "Sub-quanta divisor per tREFI window (2=legacy, 6-8=packed sub-quanta)"
++    )
+ 
+     # scheduler page policy
+     page_policy = Param.PageManage("open_adaptive", "Page management policy")
+diff --git a/src/mem/ace_pim_doorbell.cc b/src/mem/ace_pim_doorbell.cc
+index 875821d7e1..64fc7d033f 100644
+--- a/src/mem/ace_pim_doorbell.cc
++++ b/src/mem/ace_pim_doorbell.cc
+@@ -6,10 +6,9 @@
+ #include <cstring>
+ #include <unordered_map>
+ 
+-#include "sim/system.hh"
+-
+ #include "base/intmath.hh"
+ #include "mem/packet_access.hh"
++#include "sim/system.hh"
+ 
+ namespace gem5
+ {
+@@ -18,6 +17,7 @@ namespace memory
+ 
+ AcePimDoorbell::DetailStats::DetailStats(AcePimDoorbell &parent)
+     : statistics::Group(&parent),
++      owner(parent),
+       ADD_STAT(pimDetailedCommands, statistics::units::Count::get(),
+                "Addressed commands using physical bank timing"),
+       ADD_STAT(pimRankJobs, statistics::units::Count::get(),
+@@ -41,30 +41,86 @@ AcePimDoorbell::DetailStats::DetailStats(AcePimDoorbell &parent)
+       ADD_STAT(pimReductionTicks, statistics::units::Tick::get(),
+                "Post-rank finite-width tree reduction time"),
+       ADD_STAT(pimKvPublications, statistics::units::Count::get(),
+-               "Initial and incremental uncached KV publications"),
++               "Initial and incremental KV publications"),
+       ADD_STAT(pimKvVisibleBytes, statistics::units::Byte::get(),
+                "Newly visible useful K and V bytes, excluding padding"),
+       ADD_STAT(pimKvVisibilityTicks, statistics::units::Tick::get(),
+-               "Extra publication acknowledgement delay beyond base PIO")
++               "Extra publication acknowledgement delay beyond base PIO"),
++      ADD_STAT(pimRingCommands, statistics::units::Count::get(),
++               "Addressed commands submitted via Depth-64 async ring"),
++      ADD_STAT(pimMultiVecOps, statistics::units::Count::get(),
++               "Multi-vector GQA or batched GEMV commands (m_eff > 1)"),
++      ADD_STAT(pimCoherenceTicks, statistics::units::Tick::get(),
++               "Modeled CLWB/CLINV coherence delay in cacheable-IO mode"),
++      ADD_STAT(pimActiveWindowTicks, statistics::units::Tick::get(),
++               "Wall-clock union ticks with at least one PIM command active"),
++      ADD_STAT(pimHostWaitTicks, statistics::units::Tick::get(),
++               "Wall-clock ticks host spent inside blocking PIM wait"),
++      ADD_STAT(pimTrueOverlapTicks, statistics::units::Tick::get(),
++               "Wall-clock ticks PIM was active while host was NOT waiting")
+ {}
+ 
++void
++AcePimDoorbell::DetailStats::resetStats()
++{
++    statistics::Group::resetStats();
++    owner.lastAccountTick = curTick();
++    owner.accountingActive = true;
++}
++
++void
++AcePimDoorbell::DetailStats::preDumpStats()
++{
++    owner.advanceAccounting(curTick());
++    statistics::Group::preDumpStats();
++}
++
+ AcePimDoorbell::AcePimDoorbell(const Params &p)
+     : BasicPioDevice(p, p.pio_size), drams(p.drams),
+       windowBase(p.pim_window_base ? p.pim_window_base : p.pio_addr / 2),
+       windowBytes(p.pim_window_bytes), detailed(p.pim_detail),
+       reductionLanes(p.pim_reduction_lanes),
+       reductionStage(p.pim_reduction_stage), kvFence(p.pim_kv_fence),
++      cacheableIo(p.pim_cacheable_io),
++      clwbLatPerLine(p.pim_clwb_lat_per_line),
+       detailStats(*this)
+ {
+     fatal_if(detailed && (!reductionLanes || !reductionStage),
+              "Detailed PIM requires a nonzero reduction width and latency");
++    for (auto *dram : drams) {
++        if (dram) {
++            dram->setPimDoneCallback(
++                [this](uint64_t ticket, Tick now) {
++                    onRankJobDone(ticket, now);
++                });
++        }
++    }
++}
++
++void
++AcePimDoorbell::advanceAccounting(Tick now)
++{
++    if (!accountingActive) {
++        lastAccountTick = now;
++        accountingActive = true;
++        return;
++    }
++    if (now > lastAccountTick) {
++        const Tick dt = now - lastAccountTick;
++        const bool pimBusy = pending || !activeRing.empty();
++        if (pimBusy)
++            detailStats.pimActiveWindowTicks += dt;
++        if (hostWaiting)
++            detailStats.pimHostWaitTicks += dt;
++        if (pimBusy && !hostWaiting)
++            detailStats.pimTrueOverlapTicks += dt;
++        lastAccountTick = now;
++    }
+ }
+ 
+ Addr
+ AcePimDoorbell::operand(uint64_t offset, uint64_t bytes) const
+ {
+-    // Validate only on the addressed path. Shape-only devices do not
+-    // map an operand window. Test by subtraction to reject wrapped ends.
+     fatal_if(!windowBytes || (windowBytes & 4095) ||
+              windowBase >= pioAddr || (windowBase & 4095) ||
+              windowBytes > pioAddr - windowBase,
+@@ -74,160 +130,300 @@ AcePimDoorbell::operand(uint64_t offset, uint64_t bytes) const
+     return windowBase + offset;
+ }
+ 
+-// The numerical path uses the same dimensions as the timed rank jobs.
+-// Operands must stay immutable until a status read acknowledges completion.
+-// Functional proxy accesses add no duplicate traffic to the timed model.
+-void
+-AcePimDoorbell::processGemv(bool launch)
++static inline uint64_t
++matrixIndex(uint64_t kind, uint64_t column, uint64_t stride, uint64_t n,
++            uint64_t i, uint64_t j)
+ {
+-    const uint64_t n = regMN >> 32;
+-    const uint64_t k = uint32_t(regKElem);
+-    const uint64_t kind = operation & 0xff;
+-    const uint64_t column = operation >> 8;
++    if (kind == 1)
++        return i * n + j;
++    const bool qk = (kind == 2 || kind == 5);
++    const uint64_t t = qk ? j : i;
++    const uint64_t c = column + (qk ? i : j);
++    return (c / 32) * stride * 32 + (t / 2) * 64 + (c % 32) * 2 + (t & 1);
++}
++
++static inline float
++bf16ToFp32(uint16_t v)
++{
++    uint32_t bits = uint32_t(v) << 16;
++    float r;
++    std::memcpy(&r, &bits, sizeof(r));
++    return r;
++}
++
++uint64_t
++AcePimDoorbell::launchAddressed(bool isRing, uint64_t mEff, uint64_t k,
++                                uint64_t n, uint32_t chMask, uint64_t op,
++                                uint64_t cmdOwner, uint64_t xOffset,
++                                uint64_t wOffset, uint64_t yOffset)
++{
++    const uint64_t kind = op & 0xff;
++    const uint64_t column = op >> 8;
+     uint64_t stride = 0, elems = n * k;
+     if (kind == 4) {
+-        // Immutable VNNI2, the same 32-column panel format as ACE.
+         fatal_if(column || (k & 1) || (n & 31), "Invalid panel GEMV shape");
+         stride = k;
+-    } else if (kind == 2 || kind == 3) {
+-        const auto it = published.find(owner);
++    } else if (kind == 2 || kind == 3 || kind == 5 || kind == 6) {
++        const auto it = published.find(cmdOwner);
+         fatal_if(it == published.end(), "PIM read before KV publication");
+         const auto &p = it->second;
+         fatal_if(detailed && curTick() < p.visibleAt,
+                  "PIM read before the KV publication fence");
+-        const bool qk = kind == 2;
++        const bool qk = (kind == 2 || kind == 5);
+         const uint64_t width = qk ? k : n;
+-        fatal_if((qk ? p.k : p.v) != wOff ||
++        fatal_if((qk ? p.k : p.v) != wOffset ||
+                  (qk ? n : k) != p.rows || width > p.width ||
+                  column > p.width - width, "Stale or mismatched PIM KV");
+         stride = p.stride;
+         elems = stride * p.width;
+     }
+-    const Addr x = operand(xOff, k * 2);
+-    const Addr w = operand(wOff, elems * 2);
+-    const Addr y = operand(yOff, n * 4);
+-    fatal_if((y < w + elems * 2 && w < y + n * 4) ||
+-             (y < x + k * 2 && x < y + n * 4), "Aliased PIM output");
+-    // K/V uses the same physical panel index for timing and numerics.
+-    auto index = [=](uint64_t i, uint64_t j) {
+-        if (kind == 1)
+-            return i * n + j;
+-        const uint64_t t = kind == 2 ? j : i;
+-        const uint64_t c = column + (kind == 2 ? i : j);
+-        return (c / 32) * stride * 32 + (t / 2) * 64 +
+-               (c % 32) * 2 + (t & 1);
+-    };
+-    if (launch) {
+-        // A physical rank receives one BF16 input broadcast and returns
+-        // one FP32 partial for each output it contributes to. Arithmetic
+-        // below uses the full reduction order for functional consistency.
+-        std::array<uint64_t, 8> macs{}, outputs{};
+-        // Four channels, two ranks, 32 banks and eight groups per rank.
+-        // Count unique bursts in each local channel page, without assuming
+-        // that the host loops visit a physical row in one contiguous pass.
+-        std::array<DRAMInterface::PimBankWork, 8> work{};
+-        std::array<std::array<uint64_t, 32>, 8> bankRows{};
+-        std::array<std::array<uint64_t, 8>, 8> groupRows{};
+-        std::unordered_map<Addr, uint64_t> rowMasks;
+-        std::array<uint64_t, 3> addsByLevel{};
+-        std::vector<AddrRange> ranges;
+-        for (auto *dram : drams)
+-            ranges.push_back(dram->getAddrRange());
+-        for (uint64_t j = 0; j < n; ++j) {
+-            uint32_t seen = 0;
+-            for (uint64_t i = 0; i < k; ++i) {
+-                const Addr pa = w + 2 * index(i, j);
+-                size_t ch = 0;
+-                while (ch < ranges.size() && !ranges[ch].contains(pa))
+-                    ++ch;
+-                fatal_if(ch == ranges.size() || !(regChRank & (1ULL << ch)),
+-                         "GEMV matrix lies outside the selected channels");
+-                const auto slot = 2 * ch + drams[ch]->pimRank(pa);
+-                ++macs[slot];
+-                if (detailed) {
+-                    const auto loc = drams[ch]->pimLocation(pa);
+-                    auto &mask = rowMasks[4 * loc.page + ch];
+-                    const uint64_t bit = 1ULL << loc.burst;
+-                    if (!mask) {
+-                        ++work[slot].rows;
+-                        ++bankRows[slot][loc.bank];
+-                        ++groupRows[slot][loc.group];
+-                    }
+-                    if (!(mask & bit)) {
+-                        mask |= bit;
+-                        work[slot].burstBytes += drams[ch]->bytesPerBurst();
+-                    }
++    const uint64_t xBytes = mEff * k * 2;
++    const uint64_t yBytes = mEff * n * 4;
++    const Addr x = operand(xOffset, xBytes);
++    const Addr w = operand(wOffset, elems * 2);
++    const Addr y = operand(yOffset, yBytes);
++    fatal_if((y < w + elems * 2 && w < y + yBytes) ||
++             (y < x + xBytes && x < y + yBytes), "Aliased PIM output");
++
++    if (isRing) {
++        fatal_if(activeRing.size() >= MAX_RING_DEPTH,
++                 "PIM async command ring full (depth 64)");
++        for (const auto &kv : activeRing) {
++            const auto &other = kv.second;
++            fatal_if(y < other.yAddr + other.yBytes &&
++                     other.yAddr < y + yBytes,
++                     "Overlapping y buffers among in-flight ring commands");
++        }
++    }
++
++    // Physical address census across channels, ranks, banks and groups.
++    // Even for multi-vector (mEff > 1), each DRAM matrix burst/row is read ONCE.
++    std::array<uint64_t, 8> macs{}, outputs{};
++    std::array<DRAMInterface::PimBankWork, 8> work{};
++    std::array<std::array<uint64_t, 32>, 8> bankRows{};
++    std::array<std::array<uint64_t, 8>, 8> groupRows{};
++    std::unordered_map<Addr, uint64_t> rowMasks;
++    std::array<uint64_t, 3> addsByLevel{};
++    std::vector<AddrRange> ranges;
++    for (auto *dram : drams)
++        ranges.push_back(dram->getAddrRange());
++    for (uint64_t j = 0; j < n; ++j) {
++        uint32_t seen = 0;
++        for (uint64_t i = 0; i < k; ++i) {
++            const Addr pa = w + 2 * matrixIndex(kind, column, stride, n, i, j);
++            size_t ch = 0;
++            while (ch < ranges.size() && !ranges[ch].contains(pa))
++                ++ch;
++            fatal_if(ch == ranges.size() || !(chMask & (1U << ch)),
++                     "GEMV matrix lies outside the selected channels");
++            const auto slot = 2 * ch + drams[ch]->pimRank(pa);
++            ++macs[slot];
++            if (detailed) {
++                const auto loc = drams[ch]->pimLocation(pa);
++                auto &mask = rowMasks[4 * loc.page + ch];
++                const uint64_t bit = 1ULL << loc.burst;
++                if (!mask) {
++                    ++work[slot].rows;
++                    ++bankRows[slot][loc.bank];
++                    ++groupRows[slot][loc.group];
+                 }
+-                if (!(seen & (1U << slot))) {
+-                    ++outputs[slot];
+-                    seen |= 1U << slot;
++                if (!(mask & bit)) {
++                    mask |= bit;
++                    work[slot].burstBytes += drams[ch]->bytesPerBurst();
+                 }
+             }
+-            if (detailed) {
+-                // Every output has its own reduction tree. Unpaired
+-                // partials advance directly to the next level.
+-                unsigned terms = std::bitset<8>(seen).count();
+-                detailStats.pimPartialOutputs += terms;
+-                for (unsigned level = 0; terms > 1; ++level) {
+-                    addsByLevel[level] += terms / 2;
+-                    terms = (terms + 1) / 2;
+-                }
++            if (!(seen & (1U << slot))) {
++                ++outputs[slot];
++                seen |= 1U << slot;
+             }
+         }
+-        reductionTicks = 0;
+         if (detailed) {
+-            ++detailStats.pimDetailedCommands;
+-            for (const auto adds : addsByLevel) {
+-                detailStats.pimReductionAdds += adds;
+-                reductionTicks += divCeil(adds, reductionLanes) * reductionStage;
++            unsigned terms = std::bitset<8>(seen).count();
++            detailStats.pimPartialOutputs += terms * mEff;
++            for (unsigned level = 0; terms > 1; ++level) {
++                addsByLevel[level] += (terms / 2) * mEff;
++                terms = (terms + 1) / 2;
+             }
+-            detailStats.pimReductionTicks += reductionTicks;
+         }
+-        for (size_t slot = 0; slot < macs.size(); ++slot) {
+-            if (!macs[slot])
+-                continue;
+-            auto *dram = drams[slot / 2];
+-            auto &rank = work[slot];
+-            if (detailed) {
+-                ++detailStats.pimRankJobs;
+-                for (auto rows : bankRows[slot]) {
+-                    if (rows)
+-                        ++detailStats.pimBankTouches;
+-                    if (dram->pimAllBanks())
+-                        rank.waves = std::max(rank.waves, rows);
+-                }
+-                for (auto rows : groupRows[slot]) {
+-                    if (rows)
+-                        ++detailStats.pimBgTouches;
+-                    if (!dram->pimAllBanks())
+-                        rank.waves = std::max(rank.waves, rows);
+-                }
+-                detailStats.pimRowActivations += rank.rows;
+-                detailStats.pimRowWaves += rank.waves;
+-                detailStats.pimBurstBytes += rank.burstBytes;
++    }
++
++    Tick cmdRedTicks = 0;
++    if (detailed) {
++        ++detailStats.pimDetailedCommands;
++        for (const auto adds : addsByLevel) {
++            detailStats.pimReductionAdds += adds;
++            cmdRedTicks += divCeil(adds, reductionLanes) * reductionStage;
++        }
++        detailStats.pimReductionTicks += cmdRedTicks;
++    }
++
++    Tick cohTicks = 0;
++    if (cacheableIo) {
++        const uint64_t lines = divCeil(xBytes, 64ULL) + divCeil(yBytes, 64ULL);
++        cohTicks = lines * clwbLatPerLine;
++        detailStats.pimCoherenceTicks += cohTicks;
++    }
++
++    uint64_t ticket = 0;
++    uint32_t rankJobsCount = 0;
++    for (size_t slot = 0; slot < macs.size(); ++slot) {
++        if (macs[slot])
++            ++rankJobsCount;
++    }
++
++    advanceAccounting(curTick());
++    if (isRing) {
++        ticket = ++ringNextTicket;
++        ++detailStats.pimRingCommands;
++        if (mEff > 1)
++            ++detailStats.pimMultiVecOps;
++        RingCmd cmd;
++        cmd.ticket = ticket;
++        cmd.owner = cmdOwner;
++        cmd.kind = kind;
++        cmd.column = column;
++        cmd.mEff = mEff;
++        cmd.k = k;
++        cmd.n = n;
++        cmd.stride = stride;
++        cmd.elems = elems;
++        cmd.chMask = chMask;
++        cmd.wAddr = w;
++        cmd.yAddr = y;
++        cmd.yBytes = yBytes;
++        cmd.remainingRanks = rankJobsCount;
++        cmd.extraPostTicks = cmdRedTicks + cohTicks;
++        cmd.xSnap.resize(mEff * k);
++        sys->physProxy.readBlob(x, cmd.xSnap.data(), xBytes);
++        activeRing.emplace(ticket, std::move(cmd));
++    } else {
++        reductionTicks = cmdRedTicks + cohTicks;
++    }
++
++    for (size_t slot = 0; slot < macs.size(); ++slot) {
++        if (!macs[slot])
++            continue;
++        auto *dram = drams[slot / 2];
++        auto &rank = work[slot];
++        if (detailed) {
++            ++detailStats.pimRankJobs;
++            for (auto rows : bankRows[slot]) {
++                if (rows)
++                    ++detailStats.pimBankTouches;
++                if (dram->pimAllBanks())
++                    rank.waves = std::max(rank.waves, rows);
++            }
++            for (auto rows : groupRows[slot]) {
++                if (rows)
++                    ++detailStats.pimBgTouches;
++                if (!dram->pimAllBanks())
++                    rank.waves = std::max(rank.waves, rows);
+             }
+-            dram->schedulePimGemv(
+-                1U << (slot % 2), macs[slot], 2 * macs[slot], 2 * k,
+-                4 * outputs[slot], 1, 0, 0, detailed ? &rank : nullptr);
+-            if (detailed)
+-                detailStats.pimBankServiceTicks += rank.serviceTicks;
++            detailStats.pimRowActivations += rank.rows;
++            detailStats.pimRowWaves += rank.waves;
++            detailStats.pimBurstBytes += rank.burstBytes;
+         }
++        // Matrix bytes read ONCE; compute MACs and DQ x/y traffic scale by mEff!
++        dram->schedulePimGemv(
++            1U << (slot % 2), mEff * macs[slot], 2 * macs[slot],
++            2 * mEff * k, 4 * mEff * outputs[slot], 1, 0, 0,
++            detailed ? &rank : nullptr, ticket);
++        if (detailed)
++            detailStats.pimBankServiceTicks += rank.serviceTicks;
++    }
++    return ticket;
++}
++
++void
++AcePimDoorbell::onRankJobDone(uint64_t ticket, Tick now)
++{
++    auto it = activeRing.find(ticket);
++    if (it == activeRing.end())
++        return;
++    auto &cmd = it->second;
++    cmd.lastRankTick = std::max(cmd.lastRankTick, now);
++    fatal_if(!cmd.remainingRanks, "Extra rank completion for PIM ring ticket");
++    if (--cmd.remainingRanks == 0) {
++        cmd.readyTick = cmd.lastRankTick + cmd.extraPostTicks;
++        if (cmd.readyTick <= curTick()) {
++            completeRingCmd(ticket);
++        } else {
++            auto *ev = new EventFunctionWrapper(
++                [this, ticket]() { completeRingCmd(ticket); },
++                name() + ".ringDone", true);
++            schedule(*ev, cmd.readyTick);
++        }
++    }
++}
++
++void
++AcePimDoorbell::completeRingCmd(uint64_t ticket)
++{
++    auto it = activeRing.find(ticket);
++    if (it == activeRing.end())
+         return;
++    advanceAccounting(curTick());
++    RingCmd cmd = std::move(it->second);
++    activeRing.erase(it);
++
++    std::vector<uint16_t> b(cmd.elems);
++    std::vector<float> out(cmd.mEff * cmd.n, 0.0f);
++    sys->physProxy.readBlob(cmd.wAddr, b.data(), cmd.elems * 2);
++    for (uint64_t m = 0; m < cmd.mEff; ++m) {
++        const uint16_t *ax = cmd.xSnap.data() + m * cmd.k;
++        float *oy = out.data() + m * cmd.n;
++        for (uint64_t i = 0; i < cmd.k; ++i) {
++            const float xv = bf16ToFp32(ax[i]);
++            for (uint64_t j = 0; j < cmd.n; ++j) {
++                oy[j] += xv * bf16ToFp32(
++                    b[matrixIndex(cmd.kind, cmd.column, cmd.stride, cmd.n, i, j)]);
++            }
++        }
+     }
++    sys->physProxy.writeBlob(cmd.yAddr, out.data(), cmd.yBytes);
++    lastResultTick = std::max(lastResultTick, cmd.readyTick);
++    ++functionalDone;
++    ringCompletedOutOfOrder[ticket] = true;
++    while (ringCompletedOutOfOrder.erase(ringCompletedContiguous + 1)) {
++        ++ringCompletedContiguous;
++    }
++}
++
++void
++AcePimDoorbell::processGemv(bool launch)
++{
++    const uint64_t n = regMN >> 32;
++    const uint64_t k = uint32_t(regKElem);
++    const uint64_t kind = operation & 0xff;
++    const uint64_t column = operation >> 8;
++    if (launch) {
++        launchAddressed(false, 1, k, n, uint32_t(regChRank), operation, owner,
++                        xOff, wOff, yOff);
++        return;
++    }
++    uint64_t stride = 0, elems = n * k;
++    if (kind == 4) {
++        stride = k;
++    } else if (kind == 2 || kind == 3) {
++        const auto &p = published.at(owner);
++        stride = p.stride;
++        elems = stride * p.width;
++    }
++    const Addr x = operand(xOff, k * 2);
++    const Addr w = operand(wOff, elems * 2);
++    const Addr y = operand(yOff, n * 4);
+     std::vector<uint16_t> a(k), b(elems);
+     std::vector<float> out(n, 0.0f);
+     sys->physProxy.readBlob(x, a.data(), k * 2);
+     sys->physProxy.readBlob(w, b.data(), elems * 2);
+-    auto fp32 = [](uint16_t v) {
+-        uint32_t bits = uint32_t(v) << 16;
+-        float r;
+-        std::memcpy(&r, &bits, sizeof(r));
+-        return r;
+-    };
+-    for (uint64_t i = 0; i < k; ++i)
++    for (uint64_t i = 0; i < k; ++i) {
++        const float xv = bf16ToFp32(a[i]);
+         for (uint64_t j = 0; j < n; ++j)
+-            out[j] += fp32(a[i]) * fp32(b[index(i, j)]);
++            out[j] += xv * bf16ToFp32(matrixIndex(kind, column, stride, n, i, j) < elems ?
++                b[matrixIndex(kind, column, stride, n, i, j)] : 0);
++    }
+     sys->physProxy.writeBlob(y, out.data(), n * 4);
++    advanceAccounting(curTick());
+     pending = false;
+     ++functionalDone;
+ }
+@@ -245,45 +441,54 @@ AcePimDoorbell::read(PacketPtr pkt)
+                 val |= (1ULL << c);
+             }
+         }
++        for (const auto &kv : activeRing) {
++            val |= kv.second.chMask;
++        }
+         break;
+       }
+       case 0x90:
+         val = functionalDone;
+         break;
+-      case 0x30: { // CUR_TICK (ps)
++      case 0x30:
+         val = static_cast<uint64_t>(curTick());
+         break;
+-      }
+-      case 0x38: { // PIM_COMPLETE_TICK (ps)
++      case 0x38: {
+         Tick latest = 0;
+         for (auto *d : drams) {
+-            if (d) {
++            if (d)
+                 latest = std::max(latest, d->getPimCompleteTick());
+-            }
+         }
+         val = static_cast<uint64_t>(std::max(latest, lastResultTick));
+         break;
+       }
+-      case 0x48: { // NUM_CHANNELS
++      case 0x48:
+         val = static_cast<uint64_t>(drams.size());
+         break;
+-      }
+-      case 0x50: { // SUBMIT_COUNT
++      case 0x50:
+         val = submitCount;
+         break;
+-      }
+-      case 0x58: { // KV_PUBLISH_COUNT
++      case 0x58:
+         val = kvPublishCount;
+         break;
+-      }
++      case 0xA0:
++        val = ringNextTicket;
++        break;
++      case 0xB0:
++        val = ringCompletedContiguous;
++        break;
++      case 0xB8:
++        val = static_cast<uint64_t>(activeRing.size());
++        break;
++      case 0xC0:
++        val = (ringQueryTicket > 0 && ringQueryTicket <= ringNextTicket &&
++               activeRing.find(ringQueryTicket) == activeRing.end()) ? 1ULL : 0ULL;
++        break;
+       default:
+         val = 0;
+         break;
+     }
+ 
+     if (pending && offset == 0x28 && !(val & uint32_t(regChRank))) {
+-        // Anchor reduction at the latest true rank completion, independent
+-        // of how often the host polls. FP32 functional order is unchanged.
+         Tick lastRank = 0;
+         for (size_t ch = 0; ch < drams.size(); ++ch) {
+             if (regChRank & (1ULL << ch))
+@@ -318,15 +523,33 @@ AcePimDoorbell::write(PacketPtr pkt)
+     }
+ 
+     Tick delay = pioDelay;
++    if (offset == 0xC8) { // HOST_WAIT_BEGIN
++        advanceAccounting(curTick());
++        hostWaiting = true;
++        pkt->makeResponse();
++        return pioDelay;
++    }
++    if (offset == 0xD0) { // HOST_WAIT_END
++        advanceAccounting(curTick());
++        hostWaiting = false;
++        pkt->makeResponse();
++        return pioDelay;
++    }
++    if (offset == 0xC0) { // RING_QUERY_TICKET
++        ringQueryTicket = val;
++        pkt->makeResponse();
++        return pioDelay;
++    }
++
+     fatal_if(pending && offset != 0x40,
+              "PIM register write before completion acknowledgement");
+     switch (offset) {
+       case 0x60: xOff = val; break;
+       case 0x68: wOff = val; break;
+       case 0x70: yOff = val; break;
+-      case 0x78: operation = val; break; // 1=linear, 2=QK, 3=PV
+-      case 0x80: owner = val; break; // request generation and layer
+-      case 0x88: { // K/V offsets, committed rows, stride, columns
++      case 0x78: operation = val; break;
++      case 0x80: owner = val; break;
++      case 0x88: {
+         const uint64_t stride = uint32_t(val);
+         const uint64_t width = val >> 32;
+         const uint64_t rows = yOff;
+@@ -345,16 +568,21 @@ AcePimDoorbell::write(PacketPtr pkt)
+                      wOff != prev.v || width != prev.width ||
+                      stride != prev.stride, "Stale PIM publication");
+         }
+-        // Host stores already pass through uncached DRAM and rank
+-        // arbitration. This additional acknowledgement models only the
+-        // publication fence, without a second copy or a cache flush.
++        const uint64_t previous = it == published.end() ? 0 : it->second.rows;
++        const uint64_t visBytes = (rows - previous) * width * 4;
++        Tick fenceAdd = kvFence;
++        if (cacheableIo) {
++            const Tick kvCoh = divCeil(visBytes, 64ULL) * clwbLatPerLine;
++            detailStats.pimCoherenceTicks += kvCoh;
++            fenceAdd += kvCoh;
++        }
+         if (detailed) {
+-            const uint64_t previous =
+-                it == published.end() ? 0 : it->second.rows;
+             ++detailStats.pimKvPublications;
+-            detailStats.pimKvVisibleBytes += (rows - previous) * width * 4;
+-            detailStats.pimKvVisibilityTicks += kvFence;
+-            delay += kvFence;
++            detailStats.pimKvVisibleBytes += visBytes;
++            detailStats.pimKvVisibilityTicks += fenceAdd;
++            delay += fenceAdd;
++        } else if (cacheableIo) {
++            delay += fenceAdd;
+         }
+         published[owner] = {curTick() + delay, xOff, wOff, rows, stride, width};
+         ++kvPublishCount;
+@@ -362,21 +590,38 @@ AcePimDoorbell::write(PacketPtr pkt)
+         break;
+       }
+       case 0x98:
++        for (const auto &kv : activeRing) {
++            fatal_if(kv.second.owner == val,
++                     "Released PIM KV while ring command still in flight");
++        }
+         fatal_if(!published.erase(val), "Unknown PIM KV release");
+         break;
+-      case 0x00:
+-        regMN = val;
+-        break;
+-      case 0x08:
+-        regKElem = val;
++      case 0x00: regMN = val; break;
++      case 0x08: regKElem = val; break;
++      case 0x10: regChRank = val; break;
++      case 0x18: regChunksGap = val; break;
++      case 0xA0: { // RING_SUBMIT (Patch 0016 Depth-64 Async Ring)
++        const uint64_t m_eff = regMN & 0xffffffffULL;
++        const uint64_t n_dim = (regMN >> 32) & 0xffffffffULL;
++        const uint64_t k_dim = regKElem & 0xffffffffULL;
++        const uint64_t elem_bytes = (regKElem >> 32) & 0xffffffffULL;
++        const uint32_t ch_mask = static_cast<uint32_t>(regChRank & 0xffffffffULL);
++        const uint32_t rank_mask = static_cast<uint32_t>((regChRank >> 32) & 0xffffffffULL);
++        const uint64_t kind = operation & 0xff;
++        fatal_if(kind < 1 || kind > 6 || !m_eff || m_eff > 64 ||
++                 ((kind == 2 || kind == 3) && m_eff != 1) ||
++                 !k_dim || !n_dim || !owner || elem_bytes != 2 ||
++                 n_dim > windowBytes / 2 / k_dim ||
++                 drams.size() != 4 ||
++                 (ch_mask != 3 && ch_mask != 0xc && ch_mask != 0xf) ||
++                 rank_mask != 3,
++                 "Invalid async ring PIM command");
++        launchAddressed(true, m_eff, k_dim, n_dim, ch_mask, operation, owner,
++                        xOff, wOff, yOff);
++        ++submitCount;
+         break;
+-      case 0x10:
+-        regChRank = val;
+-        break;
+-      case 0x18:
+-        regChunksGap = val;
+-        break;
+-      case 0x20: { // DOORBELL_SUBMIT
++      }
++      case 0x20: { // Legacy DOORBELL_SUBMIT
+         const uint64_t m_eff = std::max<uint64_t>(1, regMN & 0xffffffffULL);
+         const uint64_t n_dim = std::max<uint64_t>(1, (regMN >> 32) & 0xffffffffULL);
+         const uint64_t k_dim = std::max<uint64_t>(1, regKElem & 0xffffffffULL);
+@@ -387,6 +632,8 @@ AcePimDoorbell::write(PacketPtr pkt)
+         uint64_t gap_ns = (regChunksGap >> 32) & 0xffffffffULL;
+ 
+         if (operation) {
++            fatal_if(!activeRing.empty(),
++                     "Cannot mix legacy submit with active ring commands");
+             fatal_if((operation & 0xff) < 1 || (operation & 0xff) > 4 ||
+                      uint32_t(regMN) != 1 || !uint32_t(regKElem) ||
+                      !(regMN >> 32) || !owner || elem_bytes != 2 ||
+@@ -430,7 +677,7 @@ AcePimDoorbell::write(PacketPtr pkt)
+         }
+         break;
+       }
+-      case 0x40: { // KV_PUBLISH_FENCE
++      case 0x40: {
+         kvPublishCount++;
+         lastKvPublishTick = curTick();
+         break;
+diff --git a/src/mem/ace_pim_doorbell.hh b/src/mem/ace_pim_doorbell.hh
+index 18ea1cbcd5..f5b162d2de 100644
+--- a/src/mem/ace_pim_doorbell.hh
++++ b/src/mem/ace_pim_doorbell.hh
+@@ -8,6 +8,7 @@
+ #include "dev/io_device.hh"
+ #include "mem/dram_interface.hh"
+ #include "params/AcePimDoorbell.hh"
++#include "sim/eventq.hh"
+ 
+ namespace gem5
+ {
+@@ -16,23 +17,36 @@ namespace memory
+ 
+ /**
+  * Uncacheable MMIO Doorbell Device for Asynchronous CPU-ACE -> DDR-DIMM-PIM
+- * Command Dispatch, Completion Polling, KV Publication Fence, and Hardware Tick Read.
++ * Command Dispatch, Depth-64 Async Ring, GQA Multi-Vector Attention,
++ * Completion Polling, KV Publication Fence, and Hardware Tick Read.
+  *
+- * Register Map (64-bit LE accesses):
+- *   0x00 (W): regMN         = low32(m_eff) | (high32(n_dim) << 32)
+- *   0x08 (W): regKElem      = low32(k_dim) | (high32(elem_bytes) << 32)
+- *   0x10 (W): regChRank     = low32(ch_mask) | (high32(rank_mask) << 32)
+- *   0x18 (W): regChunksGap  = low32(num_chunks) | (high32(gap_ns) << 32)
+- *   0x20 (W): DOORBELL_SUBMIT -> async submitPimGemv() to channels in ch_mask
++ * Legacy Single-Outstanding Register Map (64-bit LE accesses):
++ *   0x00 (W): regMN            = low32(m_eff) | (high32(n_dim) << 32)
++ *   0x08 (W): regKElem         = low32(k_dim) | (high32(elem_bytes) << 32)
++ *   0x10 (W): regChRank        = low32(ch_mask) | (high32(rank_mask) << 32)
++ *   0x18 (W): regChunksGap     = low32(num_chunks) | (high32(gap_ns) << 32)
++ *   0x20 (W): DOORBELL_SUBMIT  -> legacy single-outstanding submit
+  *   0x28 (R): STATUS_BUSY_MASK -> bitmask of channels currently executing PIM
+  *   0x30 (R): CUR_TICK         -> current hardware simulation tick (ps)
+- *   0x38 (R): PIM_COMPLETE_TICK -> max completion tick across all channels
+- *   0x40 (W): KV_PUBLISH_FENCE -> mark KV chunk visible to PIM channels
++ *   0x38 (R): PIM_COMPLETE_TICK-> max completion tick across all channels
++ *   0x40 (W): KV_PUBLISH_FENCE -> legacy KV fence
+  *   0x48 (R): NUM_CHANNELS     -> number of attached DDR channels
++ *   0x60..0x98: addressed operands, publication, completion count
++ *
++ * Patch 0016 Depth-64 Async Ring & Overlap Accounting Extensions:
++ *   0xA0 (W): RING_SUBMIT      -> enqueue addressed cmd (op 1..6, m_eff 1..64)
++ *   0xA0 (R): RING_LAST_TICKET -> latest assigned ticket
++ *   0xB0 (R): RING_COMPLETED   -> highest contiguous completed ticket
++ *   0xB8 (R): RING_INFLIGHT    -> active in-flight command count
++ *   0xC0 (W/R): RING_QUERY     -> write ticket; read 1 if done else 0
++ *   0xC8 (W): HOST_WAIT_BEGIN  -> mark CPU entering blocking wait
++ *   0xD0 (W): HOST_WAIT_END    -> mark CPU exiting blocking wait
+  */
+ class AcePimDoorbell : public BasicPioDevice
+ {
+   private:
++    static constexpr size_t MAX_RING_DEPTH = 64;
++
+     std::vector<DRAMInterface *> drams;
+     uint64_t regMN = 0;
+     uint64_t regKElem = 0;
+@@ -42,17 +56,23 @@ class AcePimDoorbell : public BasicPioDevice
+     uint64_t kvPublishCount = 0;
+     Tick lastKvPublishTick = 0;
+ 
+-    // Addressed operands use 64-bit byte offsets in an uncached SE
+-    // window below the BAR. The default physical base is pioAddr/2.
++    // Addressed operands use 64-bit byte offsets in an SE window below BAR.
+     const Addr windowBase;
+     const uint64_t windowBytes;
+     const bool detailed;
+     const uint64_t reductionLanes;
+     const Tick reductionStage, kvFence;
++    const bool cacheableIo;
++    const Tick clwbLatPerLine;
+     Tick reductionTicks = 0, lastResultTick = 0;
++
+     struct DetailStats : public statistics::Group
+     {
++        AcePimDoorbell &owner;
+         explicit DetailStats(AcePimDoorbell &parent);
++        void resetStats() override;
++        void preDumpStats() override;
++
+         statistics::Scalar pimDetailedCommands;
+         statistics::Scalar pimRankJobs;
+         statistics::Scalar pimBankTouches;
+@@ -67,6 +87,13 @@ class AcePimDoorbell : public BasicPioDevice
+         statistics::Scalar pimKvPublications;
+         statistics::Scalar pimKvVisibleBytes;
+         statistics::Scalar pimKvVisibilityTicks;
++        // Patch 0016 counters
++        statistics::Scalar pimRingCommands;
++        statistics::Scalar pimMultiVecOps;
++        statistics::Scalar pimCoherenceTicks;
++        statistics::Scalar pimActiveWindowTicks;
++        statistics::Scalar pimHostWaitTicks;
++        statistics::Scalar pimTrueOverlapTicks;
+     } detailStats;
+ 
+     struct Publication {
+@@ -74,11 +101,52 @@ class AcePimDoorbell : public BasicPioDevice
+         uint64_t k, v, rows, stride, width;
+     };
+     std::map<uint64_t, Publication> published;
++
++    // Legacy single-outstanding register state
+     uint64_t xOff = 0, wOff = 0, yOff = 0;
+     uint64_t operation = 0, owner = 0;
+     uint64_t functionalDone = 0;
+     bool pending = false;
++
++    // Patch 0016 Depth-64 Async Command Ring state
++    struct RingCmd {
++        uint64_t ticket = 0;
++        uint64_t owner = 0;
++        uint64_t kind = 0;
++        uint64_t column = 0;
++        uint64_t mEff = 1;
++        uint64_t k = 0;
++        uint64_t n = 0;
++        uint64_t stride = 0;
++        uint64_t elems = 0;
++        uint32_t chMask = 0;
++        Addr wAddr = 0;
++        Addr yAddr = 0;
++        uint64_t yBytes = 0;
++        std::vector<uint16_t> xSnap;
++        uint32_t remainingRanks = 0;
++        Tick lastRankTick = 0;
++        Tick extraPostTicks = 0;
++        Tick readyTick = MaxTick;
++    };
++    std::map<uint64_t, RingCmd> activeRing;
++    std::map<uint64_t, bool> ringCompletedOutOfOrder;
++    uint64_t ringNextTicket = 0;
++    uint64_t ringCompletedContiguous = 0;
++    uint64_t ringQueryTicket = 0;
++
++    // Exact picosecond overlap state machine
++    bool hostWaiting = false;
++    bool accountingActive = false;
++    Tick lastAccountTick = 0;
++    void advanceAccounting(Tick now);
++
+     void processGemv(bool launch);
++    uint64_t launchAddressed(bool isRing, uint64_t mEff, uint64_t k, uint64_t n,
++                             uint32_t chMask, uint64_t op, uint64_t cmdOwner,
++                             uint64_t xOffset, uint64_t wOffset, uint64_t yOffset);
++    void onRankJobDone(uint64_t ticket, Tick now);
++    void completeRingCmd(uint64_t ticket);
+     Addr operand(uint64_t offset, uint64_t bytes) const;
+ 
+   public:
+diff --git a/src/mem/dram_interface.cc b/src/mem/dram_interface.cc
+index 757bbb68c5..cfc185a1ca 100644
+--- a/src/mem/dram_interface.cc
++++ b/src/mem/dram_interface.cc
+@@ -665,6 +665,7 @@ DRAMInterface::DRAMInterface(const DRAMInterfaceParams &_p)
+       pimCmdLaunchLat(_p.pim_cmd_launch_lat),
+       pimSyncReduceLat(_p.pim_sync_reduce_lat),
+       pimDualRowBuffer(_p.pim_dual_row_buffer),
++      pimQuantumDivisor(std::max<uint32_t>(2u, _p.pim_quantum_divisor)),
+       lastStatsResetTick(0),
+       stats(*this)
+ {
+@@ -2140,7 +2141,11 @@ DRAMInterface::Rank::processPimEvent()
+         }
+         if (!job.remaining) {
+             pimCompleteTick = now;
++            const uint64_t done_tag = job.tag;
+             pimQueue.pop_front();
++            if (done_tag && dram.pimDoneCallback) {
++                dram.pimDoneCallback(done_tag, now);
++            }
+         }
+         if (!dram.pimDualRowBuffer) {
+             for (auto &b : banks)
+@@ -2296,7 +2301,8 @@ DRAMInterface::schedulePimGemv(uint32_t rank_mask, uint64_t total_macs,
+                                uint64_t total_matrix_bytes,
+                                uint64_t input_bytes, uint64_t output_bytes,
+                                uint32_t num_chunks, Tick inter_chunk_gap_ticks,
+-                               Tick start_delay_ticks, PimBankWork *detail)
++                               Tick start_delay_ticks, PimBankWork *detail,
++                               uint64_t job_tag)
+ {
+     if (!enableDdrDimmPim) {
+         return;
+@@ -2324,7 +2330,8 @@ DRAMInterface::schedulePimGemv(uint32_t rank_mask, uint64_t total_macs,
+     // also checks the actual bus reservation against the refresh fence.
+     fatal_if(tREFI <= tRFC + 2 * tRP,
+              "No refresh-safe PIM service window");
+-    const Tick budget = (tREFI - tRFC - 2 * tRP) / (2 * active_ranks);
++    const uint32_t qdiv = std::max<uint32_t>(pimQuantumDivisor, 2u * active_ranks);
++    const Tick budget = (tREFI - tRFC - 2 * tRP) / qdiv;
+     fatal_if(budget <= tRP + tRCD_RD + 3 * tBURST + rankToRankDelay(),
+              "PIM packet cannot fit the DRAM refresh interval");
+     const uint32_t row_units = pimGranularity == "all_bank" ?
+@@ -2378,7 +2385,7 @@ DRAMInterface::schedulePimGemv(uint32_t rank_mask, uint64_t total_macs,
+         const Tick ready = curTick() + start_delay_ticks;
+         rk->pimQueue.push_back(Rank::PimJob{
+             quanta, parts, work, inter_chunk_gap_ticks,
+-            macs, bytes, input_bytes, out, commands, ready
++            macs, bytes, input_bytes, out, commands, ready, job_tag
+         });
+         if (!rk->pimEvent.scheduled())
+             schedule(rk->pimEvent, ready);
+diff --git a/src/mem/dram_interface.hh b/src/mem/dram_interface.hh
+index 9e87686110..5767965977 100644
+--- a/src/mem/dram_interface.hh
++++ b/src/mem/dram_interface.hh
+@@ -48,6 +48,7 @@
+ 
+ #include "mem/drampower.hh"
+ #include "mem/mem_ctrl.hh"
++#include <functional>
+ #include "mem/mem_interface.hh"
+ #include "params/DRAMInterface.hh"
+ 
+@@ -402,6 +403,7 @@ class DRAMInterface : public MemInterface
+             uint64_t outputBytes;
+             uint32_t caCmds;
+             Tick readyAt;
++            uint64_t tag;
+         };
+         std::deque<PimJob> pimQueue;
+         EventFunctionWrapper pimEvent;
+@@ -587,6 +589,8 @@ class DRAMInterface : public MemInterface
+     const Tick pimCmdLaunchLat;
+     const Tick pimSyncReduceLat;
+     const bool pimDualRowBuffer;
++    const uint32_t pimQuantumDivisor;
++    std::function<void(uint64_t, Tick)> pimDoneCallback;
+ 
+     /** The time when stats were last reset used to calculate average power */
+     Tick lastStatsResetTick;
+@@ -874,11 +878,16 @@ class DRAMInterface : public MemInterface
+     }
+     bool pimAllBanks() const { return pimGranularity == "all_bank"; }
+ 
++    void setPimDoneCallback(std::function<void(uint64_t, Tick)> cb)
++    {
++        pimDoneCallback = std::move(cb);
++    }
++
+     void schedulePimGemv(uint32_t rank_mask, uint64_t total_macs,
+                          uint64_t total_matrix_bytes, uint64_t input_bytes,
+                          uint64_t output_bytes, uint32_t num_chunks,
+                          Tick inter_chunk_gap_ticks, Tick start_delay_ticks,
+-                         PimBankWork *detail);
++                         PimBankWork *detail, uint64_t job_tag = 0);
+ 
+     /** Return latest PIM completion tick across all ranks on this channel. */
+     Tick getPimCompleteTick() const;

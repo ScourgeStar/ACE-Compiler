@@ -13,6 +13,7 @@ extern "C" {
 typedef struct {
     ace_model_config_t cfg;
     ace_layer_kernel_table_t kernels;
+    ace_layer_kernel_table_t kernels_m16, kernels_m32; /* Optional shared-W_vnni tail kernels */
     uint32_t vocab_size, max_positions, tied;
     uint32_t prefill_mask, pim_mask, pipeline_mode, staged;
     const ace_decode_command_t *commands;

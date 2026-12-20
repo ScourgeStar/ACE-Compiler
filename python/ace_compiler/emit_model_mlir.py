@@ -18,8 +18,12 @@ import json
 from pathlib import Path
 
 
-def tile_geometry(m: int, n: int) -> tuple[int, int]:
+def tile_geometry(m: int, n: int, *, force_nb: int | None = None) -> tuple[int, int]:
     """Select ACE v1.15 Palette-2 8-tile (T0..T7) geometry (mb, nb)."""
+    if force_nb == 2:
+        if m % 16 == 0 and n % 32 == 0 and 1 <= (m // 16) <= 4:
+            return m // 16, 2
+        raise ValueError(f"Unsupported ACE nb=2 tile shape M={m}, N={n}")
     if m % 64 == 0 and n % 32 == 0:
         return 4, 2
     if m % 32 == 0 and n % 64 == 0:
@@ -38,8 +42,9 @@ def emit_kernel_func(
     has_bias: bool = False,
     has_residual: bool = False,
     is_kv_proj: bool = False,
+    force_nb: int | None = None,
 ) -> str:
-    mb, nb = tile_geometry(m, n)
+    mb, nb = tile_geometry(m, n, force_nb=force_nb)
     n_tile = nb * 16
     assert n % n_tile == 0 and k % 2 == 0
     n_panels = n // n_tile

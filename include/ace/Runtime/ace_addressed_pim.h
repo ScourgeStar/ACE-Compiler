@@ -5,7 +5,10 @@
 
 /* One outstanding BF16 GEMV, FP32 output. The host owns the uncached
  * window. Do not modify operands or recycle a KV slot before wait. */
-enum ace_pim_op { ACE_GEMV = 1, ACE_QK = 2, ACE_PV = 3, ACE_PANEL_GEMV = 4 };
+enum ace_pim_op {
+    ACE_GEMV = 1, ACE_QK = 2, ACE_PV = 3, ACE_PANEL_GEMV = 4,
+    ACE_GQA_QK = 5, ACE_GQA_PV = 6
+};
 #if ACE_PANEL_WEIGHTS
 #define ACE_MAX_OPERAND_BYTES (64ULL << 30)
 #else
@@ -27,6 +30,11 @@ typedef struct {
     float *y;
     unsigned vector_capacity;
     unsigned pending;
+    /* Patch 0016 Depth-64 Async Command Ring vector pools inside the window */
+    uint16_t *ring_x;
+    float *ring_y;
+    size_t ring_x_cap, ring_y_cap, ring_y_cursor;
+    uint64_t ring_submitted, ring_completed;
 } ace_pim_device_t;
 
 void ace_addressed_init(ace_pim_device_t *dev, uint32_t mask, unsigned capacity);
@@ -44,6 +52,13 @@ void ace_addressed_submit(ace_pim_device_t *dev, uint64_t owner,
                           const uint16_t *matrix, unsigned k, unsigned n,
                           const ace_pim_cache_t *kv, unsigned column);
 void ace_addressed_wait(ace_pim_device_t *dev, float *out, unsigned n);
+void ace_ring_init_buffers(ace_pim_device_t *dev, size_t x_elems, size_t y_elems);
+void ace_ring_reset_y(ace_pim_device_t *dev);
+uint64_t ace_ring_submit(ace_pim_device_t *dev, uint64_t owner, enum ace_pim_op op,
+                         uint32_t m_eff, const uint16_t *x, const uint16_t *matrix,
+                         unsigned k, unsigned n, const ace_pim_cache_t *kv,
+                         unsigned column, float **out_slot);
+void ace_ring_wait(ace_pim_device_t *dev, uint64_t ticket);
 
 /* The compiler emits a row for each addressed GEMV. A zero extent
  * resolves to the committed KV row count at this decode step. */
@@ -74,6 +89,13 @@ void ace_advance_decode(void *state, int projection);
 typedef struct {
     ace_decode_progress_t *steps;
     unsigned count;
+    /* Async ring per-layer state (used when ACE_ASYNC_RING=1) */
+    uint64_t t_v, t_qk, t_pv, t_o, t_up, t_down;
+    float *y_q, *y_k, *y_v, *y_o, *y_gate, *y_up, *y_down;
+    float **y_attn;
+    unsigned y_attn_cap;
+    uint16_t *x_batch;
+    size_t x_batch_cap;
 } ace_decode_batch_t;
 void ace_advance_decode_batch(void *state, int projection);
 

@@ -208,8 +208,13 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
             all(generated[i] == len(o["token_ids"]) for i, o in outputs.items()),
             "incomplete replay or unaccounted tokens")
     layers, published = plan["layers"], sum(bool(n) for n in generated.values())
+    if layout.get("fast_runtime"):
+        hkv = len({cmd[3] for cmd in plan["decode_program"] if cmd[0] == 2})
+        exp_cmds = layers * sum(7 + 2 * len(e["decodes"]) * hkv for e in events if e["decodes"])
+    else:
+        exp_cmds = steps * layers * plan["decode_commands_per_layer"]
     counters = dict(epochs=len(events), chunks=chunks, decode_steps=steps, paired_steps=paired,
-                    commands=steps*layers*plan["decode_commands_per_layer"],
+                    commands=exp_cmds,
                     plan_callbacks=0 if host else 7*chunks*layers,
                     graph_events=graph_events(plan, chunks, steps, published, admitted, cancelled),
                     arena_bytes=layout["arena_bytes"], publications=published*layers)
@@ -226,7 +231,8 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
 
 def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1,
            policy="cross", tokenizer=None, simulator=GEM5, max_ticks=MAX_TICKS,
-           memory_gib=None, pim_detail=False, stable_argv=False):
+           memory_gib=None, pim_detail=False, stable_argv=False,
+           pim_quantum_divisor=2, pim_cacheable_io=False, num_cores=1):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
     require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial"),
             "invalid execution mode")
@@ -236,12 +242,21 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     cfg, plan, manifest = open_bundle(bundle)
     require(manifest.get("stream_version") == 1, "rebuild the bundle for timed replay")
     requests = read_arrivals(requests_path, cfg, tokenizer)
+    fast_rt = bool(manifest.get("fast_runtime"))
     layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"],
-                           plan.get("placement"))
+                           plan.get("placement"), fast_runtime=fast_rt)
+    if manifest.get("tail_tiles"):
+        layout["tail_tiles"] = True
     if engine == "gem5":
         require(manifest["doorbell_va"] == WIDE_DOORBELL, "rebuild with wide MMIO for replay")
         require(requests[-1]["arrival_ns"]*1000 < max_ticks, "arrival exceeds gem5 ROI tick limit")
         layout.update(doorbell_va=manifest["doorbell_va"], pim_detail=pim_detail)
+        if pim_quantum_divisor != 2:
+            layout["pim_quantum_divisor"] = pim_quantum_divisor
+        if pim_cacheable_io:
+            layout["pim_cacheable_io"] = True
+        if num_cores != 1:
+            layout["num_cores"] = num_cores
         if stable_argv:
             layout["stable_argv"] = True
     out.mkdir(parents=True)

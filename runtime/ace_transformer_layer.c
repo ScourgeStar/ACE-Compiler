@@ -71,11 +71,18 @@ static void prefix_attention(const ace_model_config_t *c, ace_layer_workspace_t 
             int q = (i * hq + h) * dh;
             float peak = -INFINITY;
             for (int j = 0; j <= t; ++j) {
+#ifdef ACE_ENABLE_AVX10_OPS
+                float dot = ace_dot_fp32_bf16_panel_avx10(ws->q_fp32 + q, p->k,
+                                                          (unsigned)p->capacity,
+                                                          (unsigned)j, (unsigned)col,
+                                                          (unsigned)dh);
+#else
                 float dot = 0;
                 for (int a = 0; a < dh; ++a) {
                     size_t ix = ace_panel32_index(p->capacity, j, col + a);
                     dot += ws->q_fp32[q + a] * ace_bf16_to_fp32(p->k[ix]);
                 }
+#endif
                 scores[j] = dot * scale;
                 if (scores[j] > peak) peak = scores[j];
             }
@@ -85,6 +92,15 @@ static void prefix_attention(const ace_model_config_t *c, ace_layer_workspace_t 
                 denom += scores[j];
             }
             float inv = 1.0f / denom;
+#ifdef ACE_ENABLE_AVX10_OPS
+            memset(ws->attn_fp32 + q, 0, (size_t)dh * sizeof(float));
+            for (int j = 0; j <= t; ++j)
+                ace_axpy_bf16_panel_avx10(ws->attn_fp32 + q, scores[j] * inv, p->v,
+                                          (unsigned)p->capacity, (unsigned)j,
+                                          (unsigned)col, (unsigned)dh);
+            for (int a = 0; a < dh; ++a)
+                ws->attn_bf16[q + a] = ace_fp32_to_bf16_rne(ws->attn_fp32[q + a]);
+#else
             for (int a = 0; a < dh; ++a) {
                 float sum = 0;
                 for (int j = 0; j <= t; ++j) {
@@ -94,6 +110,7 @@ static void prefix_attention(const ace_model_config_t *c, ace_layer_workspace_t 
                 ws->attn_fp32[q + a] = sum;
                 ws->attn_bf16[q + a] = ace_fp32_to_bf16_rne(sum);
             }
+#endif
         }
     }
     p->rows += valid;
@@ -120,8 +137,8 @@ void ace_run_transformer_layer_chunk(const ace_model_config_t *cfg,
     const int dh = cfg->head_dim;
     const int kv_dim = Hkv * dh;
     const int I = cfg->intermediate_size;
-    const int v_nb_blocks = (M % 64 == 0) ? 2 : 4;
-    if (prefix && (M != 64 || valid <= 0 || valid > M || !prefix->k ||
+    const int v_nb_blocks = prefix ? 2 : ((M % 64 == 0) ? 2 : 4);
+    if (prefix && ((M != 64 && M != 32 && M != 16) || valid <= 0 || valid > M || !prefix->k ||
                    !prefix->v || prefix->capacity % 2 || pos_offset < 0 ||
                    prefix->rows != pos_offset || prefix->capacity < valid ||
                    prefix->capacity - valid < pos_offset || kv_dim % 32 ||
@@ -180,7 +197,10 @@ void ace_run_transformer_layer_chunk(const ace_model_config_t *cfg,
     PREFILL_EVENT(V);
     t0 = t1;
 #ifdef ACE_ENABLE_AVX10_OPS
-    ace_rope_qk_inplace_fp32_avx10(ws->q_fp32, ws->k_fp32, M, Hq, Hkv, dh, pos_offset, cfg->rope_theta);
+    /* Retain exact FP64-RNE RoPE trig to match NumPy/Transformers oracle;
+     * vectorize K VNNI-2 packing with AVX-512/AVX10.2. */
+    ace_rope_inplace_fp32(ws->q_fp32, M, Hq, dh, pos_offset, cfg->rope_theta);
+    ace_rope_inplace_fp32(ws->k_fp32, M, Hkv, dh, pos_offset, cfg->rope_theta);
     PREFILL_EVENT(ROPE);
     ace_pack_fp32_to_pim_vnni2_avx10(ws->k_fp32, k_dst, M, kv_dim, v_nb_blocks);
 #else

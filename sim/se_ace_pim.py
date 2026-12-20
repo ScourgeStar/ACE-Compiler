@@ -66,6 +66,10 @@ DETAIL_COUNTERS = (
     "pimPartialOutputs", "pimReductionAdds", "pimReductionTicks",
     "pimKvPublications", "pimKvVisibleBytes", "pimKvVisibilityTicks",
 )
+RING_COUNTERS = (
+    "pimRingCommands", "pimMultiVecOps", "pimCoherenceTicks",
+    "pimActiveWindowTicks", "pimHostWaitTicks", "pimTrueOverlapTicks",
+)
 
 
 def detail_options(parser, args):
@@ -96,6 +100,17 @@ def read_detail_stats(path):
     if missing:
         raise RuntimeError(f"missing detailed PIM counters: {sorted(missing)}")
     return {key: int(counters[key]) for key in DETAIL_COUNTERS}
+
+
+def read_ring_stats(path):
+    text = path.read_text()
+    blocks = text.split("---------- Begin Simulation Statistics ----------")
+    if len(blocks) < 2:
+        return {}
+    roi = blocks[1].split("---------- End Simulation Statistics", 1)[0]
+    counters = dict(re.findall(
+        r"^board\.cache_hierarchy\.pim_doorbell\.(pim\w+)\s+(\d+)\s", roi, re.M))
+    return {key: int(counters[key]) for key in RING_COUNTERS if key in counters}
 
 
 def validate_window(parser, args):
@@ -297,6 +312,10 @@ def build_memory(args):
             dram.pim_cmd_launch_lat = args.pim_launch_lat
             dram.pim_sync_reduce_lat = args.pim_sync_lat
             dram.pim_dual_row_buffer = args.placement == "dual_row_buffer"
+            if args.pim_quantum_divisor != 2:
+                if not hasattr(dram, "pim_quantum_divisor"):
+                    raise RuntimeError("--pim-quantum-divisor requires gem5 patch 0016")
+                dram.pim_quantum_divisor = args.pim_quantum_divisor
     return mem
 
 
@@ -412,6 +431,14 @@ def main():
     parser.add_argument("--pim-reduction-stage", default="1ns")
     parser.add_argument("--pim-kv-fence", default="20ns",
                         help="Additional latency per addressed KV publication acknowledgement")
+    parser.add_argument("--pim-quantum-divisor", type=int, default=2,
+                        help="Sub-quanta per tREFI window (2=legacy, 6-8=packed sub-quanta, patch 0016)")
+    parser.add_argument("--pim-cacheable-io", action="store_true",
+                        help="Enable cacheable x/y/KV I/O with explicit CLWB/CLINV latency (patch 0016)")
+    parser.add_argument("--pim-clwb-lat", default="4ns",
+                        help="Per-64B-line coherence latency in cacheable-IO mode (patch 0016)")
+    parser.add_argument("--num-cores", type=int, default=1,
+                        help="Number of X86 O3 ACE cores (default 1)")
     parser.add_argument("--mem-size", default="2GiB")
     parser.add_argument("--clk-freq", default="2GHz")
     parser.add_argument("--l2-size", default="512KiB")
@@ -434,6 +461,8 @@ def main():
     args = parser.parse_args()
     validate_window(parser, args)
     detail = detail_options(parser, args)
+    if args.pim_cacheable_io:
+        detail = dict(detail, pim_cacheable_io=True, pim_clwb_lat_per_line=args.pim_clwb_lat)
 
     cache = AceDoorbellCacheHierarchy(
         l1i_size="32KiB", l1d_size="32KiB", l2_size=args.l2_size,
@@ -442,12 +471,13 @@ def main():
         pim_window_base=args.pim_window_base,
         detail=detail,
     )
-    processor_opts = {"cpu_type": CPUTypes.O3, "num_cores": 1, "isa": ISA.X86}
+    processor_opts = {"cpu_type": CPUTypes.O3, "num_cores": args.num_cores, "isa": ISA.X86}
     if "clk_freq" in inspect.signature(SimpleProcessor).parameters:
         processor_opts["clk_freq"] = args.clk_freq
     processor = SimpleProcessor(**processor_opts)
+    for c in processor.get_cores():
+        enable_o3_ace(c.get_simobject(), args)
     core = processor.get_cores()[0].get_simobject()
-    enable_o3_ace(core, args)
 
     memory = build_memory(args)
     board = SimpleBoard(
@@ -510,7 +540,8 @@ def main():
     proc.map(doorbell_va, doorbell_pa, DOORBELL_SIZE, cacheable=False)
     pim_va = WIDE_PIM_VA if args.wide_pim else PIM_KV_VA
     if not args.cpu_only:
-        proc.map(pim_va, pim_kv_pa, args.pim_window_bytes, cacheable=not args.addressed_pim)
+        proc.map(pim_va, pim_kv_pa, args.pim_window_bytes,
+                 cacheable=(not args.addressed_pim) or args.pim_cacheable_io)
     alias = None
     if args.pim_window_base is not None:
         # Only immutable projection tensors are read through this alias.
@@ -542,8 +573,14 @@ def main():
     summary = {
         "addressed_pim": args.addressed_pim,
         "pim_detail": args.pim_detail,
-        "detail_parameters": detail,
-        "detail_counters": read_detail_stats(outdir / "stats.txt") if detail else {},
+        "detail_parameters": {k: v for k, v in detail.items()
+                              if k not in ("pim_cacheable_io", "pim_clwb_lat_per_line")}
+                             if args.pim_detail else {},
+        "detail_counters": read_detail_stats(outdir / "stats.txt") if args.pim_detail else {},
+        "ring_counters": read_ring_stats(outdir / "stats.txt"),
+        "pim_quantum_divisor": args.pim_quantum_divisor,
+        "pim_cacheable_io": args.pim_cacheable_io,
+        "num_cores": args.num_cores,
         "mem_bytes": mem_bytes,
         "pim_window_bytes": args.pim_window_bytes,
         "wide_pim": args.wide_pim,

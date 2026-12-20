@@ -1,5 +1,8 @@
 #include "ace/Runtime/ace_inference.h"
 #include "model_kernels.h"
+#ifdef ACE_TAIL_KERNELS
+#include "tail_kernels.h"
+#endif
 #include "metadata.h"
 #include "plan.h"
 
@@ -160,6 +163,10 @@ int main(int argc, char **argv) {
     }
     const ace_program_t program = {
         .cfg=model_get_model_config(), .kernels=model_get_kernel_table(),
+#if defined(ACE_TAIL_KERNELS) && !defined(ACE_HOST_REFERENCE)
+        .kernels_m16=model_m16_get_kernel_table(),
+        .kernels_m32=model_m32_get_kernel_table(),
+#endif
         .vocab_size=ACE_VOCAB_SIZE, .max_positions=ACE_MAX_POSITIONS, .tied=ACE_TIED,
         .prefill_mask=ACE_PLAN_PREFILL_CHANNEL_MASK, .pim_mask=ACE_PLAN_PIM_CHANNEL_MASK,
         .pipeline_mode=ACE_PLAN_PIPELINE_MODE, .staged=ACE_PLAN_EPOCH_STAGED_KV,

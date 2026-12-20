@@ -20,6 +20,10 @@ def main():
     compile_model.add_argument("--model", type=Path, help="local BF16 model directory")
     compile_model.add_argument("--ace-opt", type=Path, default=OPT)
     compile_model.add_argument("--out", type=Path, required=True, help="new bundle directory")
+    compile_model.add_argument("--fast-runtime", action="store_true",
+                               help="enable Depth-64 async ring, batched/GQA multi-vector PIM, and AVX10.2 Non-GEMM")
+    compile_model.add_argument("--tail-tiles", action="store_true",
+                               help="compile shared-W_vnni M=16 and M=32 dynamic tail Prefill kernels")
     execute = actions.add_parser("run", help="execute a new request list on a compiled model")
     timed = actions.add_parser("replay", help="replay nanosecond arrivals and cancellations")
     live = actions.add_parser("serve", help="run a local resident HTTP worker")
@@ -61,6 +65,11 @@ def main():
         command.add_argument("--simulator", type=Path, default=GEM5)
         command.add_argument("--max-ticks", type=int, default=MAX_TICKS, help="gem5 limit per simulation interval")
         command.add_argument("--pim-detail", action="store_true", help="enable bank, reduction and KV timing")
+        command.add_argument("--pim-quantum-divisor", type=int, default=2,
+                             help="sub-quanta per tREFI window (2=legacy, 8=packed sub-quanta)")
+        command.add_argument("--pim-cacheable-io", action="store_true",
+                             help="enable cacheable x/y/KV I/O with CLWB/CLINV latency")
+        command.add_argument("--num-cores", type=int, default=1, help="X86 O3 ACE core count")
     execute.add_argument("--verify", action="store_true",
                          help="compare logits, token IDs and all valid KV against NumPy and the other policy")
     a = parser.parse_args()
@@ -73,7 +82,8 @@ def main():
             if not a.config and not a.model:
                 parser.error("build requires --model or --config (synthetic weights)")
             response = build(a.config, a.model, a.out, a.ace_opt, placement=a.placement,
-                             replica_budget_bytes=a.replica_budget_bytes, benefits=benefits)
+                             replica_budget_bytes=a.replica_budget_bytes, benefits=benefits,
+                             fast_runtime=a.fast_runtime, tail_tiles=a.tail_tiles)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             requests = read_requests(a.requests, cfg, a.tokenizer)
@@ -113,6 +123,8 @@ def main():
         else:
             options = dict(slots=a.slots, policy=a.policy, decode_batch=a.decode_batch,
                            memory_gib=a.memory_gib, max_ticks=a.max_ticks, pim_detail=a.pim_detail,
+                           pim_quantum_divisor=a.pim_quantum_divisor,
+                           pim_cacheable_io=a.pim_cacheable_io, num_cores=a.num_cores,
                            engine=a.engine, tokenizer=a.tokenizer, simulator=a.simulator)
             if a.action == "run":
                 response = run(a.bundle, a.requests, a.out, verify=a.verify, **options)

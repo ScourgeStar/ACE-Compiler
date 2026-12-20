@@ -214,6 +214,15 @@ void ace_prefill_gqa_causal_attn_avx10(const float *Q, const float *K_rot,
                                        int M, int H_q, int H_kv, int d_h, int v_nb_blocks);
 void ace_swiglu_fp32_to_bf16_avx10(const float *gate, const float *up,
                                    uint16_t *out_bf16, int M, int inter);
+uint32_t ace_lm_head_bf16_avx10(const uint16_t *x_bf16, const uint16_t *lm_head,
+                                float *logits_out, unsigned vocab, unsigned D,
+                                int *nonfinite_out);
+float ace_dot_fp32_bf16_panel_avx10(const float *q_fp32, const uint16_t *k_panel,
+                                    unsigned capacity, unsigned row, unsigned col,
+                                    unsigned dh);
+void ace_axpy_bf16_panel_avx10(float *acc_fp32, float weight, const uint16_t *v_panel,
+                               unsigned capacity, unsigned row, unsigned col,
+                               unsigned dh);
 
 /* Functional Decode step reading directly from PIM-native VNNI-2 K/V cache (for Gate 1 SDE) */
 void ace_sw_decode_layer_pim_ref(const ace_model_config_t *cfg,

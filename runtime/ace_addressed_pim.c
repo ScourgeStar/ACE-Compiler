@@ -31,8 +31,15 @@ static void reg_write(unsigned off, uint64_t val) {
     __asm__ __volatile__("mfence" ::: "memory");
 }
 
+static uint64_t reg_read(unsigned off) {
+    __asm__ __volatile__("lfence" ::: "memory");
+    uint64_t v = *(volatile uint64_t *)(uintptr_t)(ACE_DOORBELL_VA + off);
+    __asm__ __volatile__("lfence" ::: "memory");
+    return v;
+}
+
 static uint64_t completed(void) {
-    return *(volatile uint64_t *)(uintptr_t)(ACE_DOORBELL_VA + 0x90);
+    return reg_read(0x90);
 }
 #endif
 
@@ -220,4 +227,108 @@ void ace_addressed_wait(ace_pim_device_t *d, float *out, unsigned n) {
     memcpy(out, d->y, (size_t)n * sizeof(*out));
     d->pending = 0;
     ++d->completed;
+}
+
+void ace_ring_init_buffers(ace_pim_device_t *d, size_t x_elems, size_t y_elems) {
+    require(d && x_elems && y_elems && !d->ring_x && !d->ring_y, "invalid ring buffer init");
+    d->ring_x = (uint16_t *)ace_addressed_alloc(d, x_elems * sizeof(uint16_t));
+    d->ring_y = (float *)ace_addressed_alloc(d, y_elems * sizeof(float));
+    d->ring_x_cap = x_elems;
+    d->ring_y_cap = y_elems;
+    d->ring_y_cursor = 0;
+    d->ring_submitted = 0;
+    d->ring_completed = 0;
+}
+
+void ace_ring_reset_y(ace_pim_device_t *d) {
+    require(d && d->ring_completed == d->ring_submitted, "ring reset with in-flight commands");
+    d->ring_y_cursor = 0;
+}
+
+uint64_t ace_ring_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op op,
+                         uint32_t m_eff, const uint16_t *x, const uint16_t *matrix,
+                         unsigned k, unsigned n, const ace_pim_cache_t *p,
+                         unsigned col, float **out_slot) {
+    require(d && d->ring_x && d->ring_y && !d->pending && owner && m_eff >= 1 && m_eff <= 64 &&
+            k && n && x && out_slot && (size_t)m_eff * k <= d->ring_x_cap,
+            "invalid ring GEMV submit");
+    size_t elems = (size_t)k * n;
+    if (op == ACE_QK || op == ACE_PV || op == ACE_GQA_QK || op == ACE_GQA_PV) {
+        int qk = (op == ACE_QK || op == ACE_GQA_QK);
+        unsigned width = qk ? k : n;
+        require(p && p->owner == owner && p->rows == (qk ? n : k) &&
+                width <= p->width && col <= p->width - width &&
+                matrix == (qk ? p->k : p->v), "stale ring KV dependency");
+        elems = (size_t)p->stride * p->width;
+    } else {
+        require((op == ACE_GEMV || (op == ACE_PANEL_GEMV && !(k % 2) && !(n % 32))) &&
+                !p && !col, "invalid ring linear layout");
+    }
+    require(elems <= d->window_bytes / 2, "matrix exceeds PIM window");
+    size_t weight = offset(d, matrix, elems * 2);
+
+    size_t y_elems = (size_t)m_eff * n;
+    size_t y_aligned = (y_elems + 15u) & ~(size_t)15u; /* 64-byte aligned FP32 stride */
+    require(d->ring_y_cursor <= d->ring_y_cap && y_aligned <= d->ring_y_cap - d->ring_y_cursor,
+            "ring y pool exhausted");
+    float *y_ptr = d->ring_y + d->ring_y_cursor;
+    d->ring_y_cursor += y_aligned;
+    *out_slot = y_ptr;
+
+    ++d->submitted;
+    ++d->ring_submitted;
+#if ACE_DEVICE_MMIO
+    memcpy(d->ring_x, x, (size_t)m_eff * k * sizeof(*x));
+    reg_write(0x60, offset(d, d->ring_x, (size_t)m_eff * k * sizeof(*d->ring_x)));
+    reg_write(0x68, weight);
+    reg_write(0x70, offset(d, y_ptr, y_elems * sizeof(*y_ptr)));
+    reg_write(0x78, ((uint64_t)col << 8) | (uint64_t)op);
+    reg_write(0x80, owner);
+    reg_write(0x00, ((uint64_t)n << 32) | (uint64_t)m_eff);
+    reg_write(0x08, (2ULL << 32) | (uint64_t)k);
+    reg_write(0x10, (3ULL << 32) | (uint64_t)d->mask);
+    reg_write(0x18, 1ULL);
+    reg_write(0xA0, 1ULL);
+#else
+    (void)weight;
+    for (uint32_t m = 0; m < m_eff; ++m) {
+        const uint16_t *xm = x + (size_t)m * k;
+        float *ym = y_ptr + (size_t)m * n;
+#if ACE_CPU_ONLY && !defined(ACE_HOST_REFERENCE)
+        if (op == ACE_PANEL_GEMV || ((op == ACE_PV || op == ACE_GQA_PV) && !(col % 32) && !(n % 32))) {
+            const unsigned stride = (op == ACE_PANEL_GEMV) ? k : p->stride;
+            cpu_panel_product(xm, matrix + (size_t)col * stride, stride, k, n, ym);
+            continue;
+        }
+#endif
+        for (unsigned j = 0; j < n; ++j) {
+            float acc = 0.0f;
+            for (unsigned i = 0; i < k; ++i) {
+                size_t idx = (op == ACE_QK || op == ACE_GQA_QK) ? ace_panel32_index(p->stride, j, col + i) :
+                             (op == ACE_PV || op == ACE_GQA_PV) ? ace_panel32_index(p->stride, i, col + j) :
+                             (op == ACE_PANEL_GEMV) ? ace_panel32_index(k, i, j) :
+                             (size_t)i * n + j;
+                acc += ace_bf16_to_fp32(xm[i]) * ace_bf16_to_fp32(matrix[idx]);
+            }
+            ym[j] = acc;
+        }
+    }
+    ++d->completed;
+#endif
+    return d->ring_submitted;
+}
+
+void ace_ring_wait(ace_pim_device_t *d, uint64_t ticket) {
+    require(d && ticket <= d->ring_submitted, "invalid ring ticket wait");
+    if (ticket <= d->ring_completed) return;
+#if ACE_DEVICE_MMIO
+    reg_write(0xC8, 1ULL);
+    while (reg_read(0xB0) < ticket) {
+        for (volatile int k = 0; k < 32; ++k)
+            __asm__ __volatile__("pause");
+    }
+    reg_write(0xD0, 1ULL);
+    d->completed = reg_read(0x90);
+#endif
+    d->ring_completed = ticket;
 }
