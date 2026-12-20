@@ -31,7 +31,7 @@ index 1c81b5f012..bf6a5c5639 100644
      # scheduler page policy
      page_policy = Param.PageManage("open_adaptive", "Page management policy")
 diff --git a/src/mem/ace_pim_doorbell.cc b/src/mem/ace_pim_doorbell.cc
-index 875821d7e1..64fc7d033f 100644
+index 875821d7e1..dbbef17712 100644
 --- a/src/mem/ace_pim_doorbell.cc
 +++ b/src/mem/ace_pim_doorbell.cc
 @@ -6,10 +6,9 @@
@@ -54,7 +54,7 @@ index 875821d7e1..64fc7d033f 100644
        ADD_STAT(pimDetailedCommands, statistics::units::Count::get(),
                 "Addressed commands using physical bank timing"),
        ADD_STAT(pimRankJobs, statistics::units::Count::get(),
-@@ -41,30 +41,86 @@ AcePimDoorbell::DetailStats::DetailStats(AcePimDoorbell &parent)
+@@ -41,30 +41,94 @@ AcePimDoorbell::DetailStats::DetailStats(AcePimDoorbell &parent)
        ADD_STAT(pimReductionTicks, statistics::units::Tick::get(),
                 "Post-rank finite-width tree reduction time"),
        ADD_STAT(pimKvPublications, statistics::units::Count::get(),
@@ -76,7 +76,9 @@ index 875821d7e1..64fc7d033f 100644
 +      ADD_STAT(pimHostWaitTicks, statistics::units::Tick::get(),
 +               "Wall-clock ticks host spent inside blocking PIM wait"),
 +      ADD_STAT(pimTrueOverlapTicks, statistics::units::Tick::get(),
-+               "Wall-clock ticks PIM was active while host was NOT waiting")
++               "Wall-clock ticks PIM was active while host was NOT waiting"),
++      ADD_STAT(pimPrefillOverlapTicks, statistics::units::Tick::get(),
++               "Wall-clock ticks PIM was active while host was inside paired Prefill")
  {}
  
 +void
@@ -85,6 +87,7 @@ index 875821d7e1..64fc7d033f 100644
 +    statistics::Group::resetStats();
 +    owner.lastAccountTick = curTick();
 +    owner.accountingActive = true;
++    owner.prefillOverlapAccum = 0;
 +}
 +
 +void
@@ -131,8 +134,13 @@ index 875821d7e1..64fc7d033f 100644
 +            detailStats.pimActiveWindowTicks += dt;
 +        if (hostWaiting)
 +            detailStats.pimHostWaitTicks += dt;
-+        if (pimBusy && !hostWaiting)
++        if (pimBusy && !hostWaiting) {
 +            detailStats.pimTrueOverlapTicks += dt;
++            if (hostInPrefill) {
++                detailStats.pimPrefillOverlapTicks += dt;
++                prefillOverlapAccum += dt;
++            }
++        }
 +        lastAccountTick = now;
 +    }
  }
@@ -145,7 +153,7 @@ index 875821d7e1..64fc7d033f 100644
      fatal_if(!windowBytes || (windowBytes & 4095) ||
               windowBase >= pioAddr || (windowBase & 4095) ||
               windowBytes > pioAddr - windowBase,
-@@ -74,160 +130,300 @@ AcePimDoorbell::operand(uint64_t offset, uint64_t bytes) const
+@@ -74,160 +138,300 @@ AcePimDoorbell::operand(uint64_t offset, uint64_t bytes) const
      return windowBase + offset;
  }
  
@@ -439,18 +447,18 @@ index 875821d7e1..64fc7d033f 100644
 +                    ++detailStats.pimBankTouches;
 +                if (dram->pimAllBanks())
 +                    rank.waves = std::max(rank.waves, rows);
-+            }
-+            for (auto rows : groupRows[slot]) {
-+                if (rows)
-+                    ++detailStats.pimBgTouches;
-+                if (!dram->pimAllBanks())
-+                    rank.waves = std::max(rank.waves, rows);
              }
 -            dram->schedulePimGemv(
 -                1U << (slot % 2), macs[slot], 2 * macs[slot], 2 * k,
 -                4 * outputs[slot], 1, 0, 0, detailed ? &rank : nullptr);
 -            if (detailed)
 -                detailStats.pimBankServiceTicks += rank.serviceTicks;
++            for (auto rows : groupRows[slot]) {
++                if (rows)
++                    ++detailStats.pimBgTouches;
++                if (!dram->pimAllBanks())
++                    rank.waves = std::max(rank.waves, rows);
++            }
 +            detailStats.pimRowActivations += rank.rows;
 +            detailStats.pimRowWaves += rank.waves;
 +            detailStats.pimBurstBytes += rank.burstBytes;
@@ -493,7 +501,7 @@ index 875821d7e1..64fc7d033f 100644
 +{
 +    auto it = activeRing.find(ticket);
 +    if (it == activeRing.end())
-         return;
++        return;
 +    advanceAccounting(curTick());
 +    RingCmd cmd = std::move(it->second);
 +    activeRing.erase(it);
@@ -511,7 +519,7 @@ index 875821d7e1..64fc7d033f 100644
 +                    b[matrixIndex(cmd.kind, cmd.column, cmd.stride, cmd.n, i, j)]);
 +            }
 +        }
-     }
++    }
 +    sys->physProxy.writeBlob(cmd.yAddr, out.data(), cmd.yBytes);
 +    lastResultTick = std::max(lastResultTick, cmd.readyTick);
 +    ++functionalDone;
@@ -531,8 +539,8 @@ index 875821d7e1..64fc7d033f 100644
 +    if (launch) {
 +        launchAddressed(false, 1, k, n, uint32_t(regChRank), operation, owner,
 +                        xOff, wOff, yOff);
-+        return;
-+    }
+         return;
+     }
 +    uint64_t stride = 0, elems = n * k;
 +    if (kind == 4) {
 +        stride = k;
@@ -567,7 +575,7 @@ index 875821d7e1..64fc7d033f 100644
      pending = false;
      ++functionalDone;
  }
-@@ -245,45 +441,54 @@ AcePimDoorbell::read(PacketPtr pkt)
+@@ -245,45 +449,58 @@ AcePimDoorbell::read(PacketPtr pkt)
                  val |= (1ULL << c);
              }
          }
@@ -624,6 +632,10 @@ index 875821d7e1..64fc7d033f 100644
 +        val = (ringQueryTicket > 0 && ringQueryTicket <= ringNextTicket &&
 +               activeRing.find(ringQueryTicket) == activeRing.end()) ? 1ULL : 0ULL;
 +        break;
++      case 0xE8:
++        advanceAccounting(curTick());
++        val = prefillOverlapAccum;
++        break;
        default:
          val = 0;
          break;
@@ -635,7 +647,7 @@ index 875821d7e1..64fc7d033f 100644
          Tick lastRank = 0;
          for (size_t ch = 0; ch < drams.size(); ++ch) {
              if (regChRank & (1ULL << ch))
-@@ -318,15 +523,33 @@ AcePimDoorbell::write(PacketPtr pkt)
+@@ -318,15 +535,45 @@ AcePimDoorbell::write(PacketPtr pkt)
      }
  
      Tick delay = pioDelay;
@@ -648,6 +660,18 @@ index 875821d7e1..64fc7d033f 100644
 +    if (offset == 0xD0) { // HOST_WAIT_END
 +        advanceAccounting(curTick());
 +        hostWaiting = false;
++        pkt->makeResponse();
++        return pioDelay;
++    }
++    if (offset == 0xD8) { // PREFILL_WINDOW_BEGIN
++        advanceAccounting(curTick());
++        hostInPrefill = true;
++        pkt->makeResponse();
++        return pioDelay;
++    }
++    if (offset == 0xE0) { // PREFILL_WINDOW_END
++        advanceAccounting(curTick());
++        hostInPrefill = false;
 +        pkt->makeResponse();
 +        return pioDelay;
 +    }
@@ -672,7 +696,7 @@ index 875821d7e1..64fc7d033f 100644
          const uint64_t stride = uint32_t(val);
          const uint64_t width = val >> 32;
          const uint64_t rows = yOff;
-@@ -345,16 +568,21 @@ AcePimDoorbell::write(PacketPtr pkt)
+@@ -345,16 +592,21 @@ AcePimDoorbell::write(PacketPtr pkt)
                       wOff != prev.v || width != prev.width ||
                       stride != prev.stride, "Stale PIM publication");
          }
@@ -702,7 +726,7 @@ index 875821d7e1..64fc7d033f 100644
          }
          published[owner] = {curTick() + delay, xOff, wOff, rows, stride, width};
          ++kvPublishCount;
-@@ -362,21 +590,38 @@ AcePimDoorbell::write(PacketPtr pkt)
+@@ -362,21 +614,38 @@ AcePimDoorbell::write(PacketPtr pkt)
          break;
        }
        case 0x98:
@@ -753,7 +777,7 @@ index 875821d7e1..64fc7d033f 100644
          const uint64_t m_eff = std::max<uint64_t>(1, regMN & 0xffffffffULL);
          const uint64_t n_dim = std::max<uint64_t>(1, (regMN >> 32) & 0xffffffffULL);
          const uint64_t k_dim = std::max<uint64_t>(1, regKElem & 0xffffffffULL);
-@@ -387,6 +632,8 @@ AcePimDoorbell::write(PacketPtr pkt)
+@@ -387,6 +656,8 @@ AcePimDoorbell::write(PacketPtr pkt)
          uint64_t gap_ns = (regChunksGap >> 32) & 0xffffffffULL;
  
          if (operation) {
@@ -762,7 +786,7 @@ index 875821d7e1..64fc7d033f 100644
              fatal_if((operation & 0xff) < 1 || (operation & 0xff) > 4 ||
                       uint32_t(regMN) != 1 || !uint32_t(regKElem) ||
                       !(regMN >> 32) || !owner || elem_bytes != 2 ||
-@@ -430,7 +677,7 @@ AcePimDoorbell::write(PacketPtr pkt)
+@@ -430,7 +701,7 @@ AcePimDoorbell::write(PacketPtr pkt)
          }
          break;
        }
@@ -772,7 +796,7 @@ index 875821d7e1..64fc7d033f 100644
          lastKvPublishTick = curTick();
          break;
 diff --git a/src/mem/ace_pim_doorbell.hh b/src/mem/ace_pim_doorbell.hh
-index 18ea1cbcd5..f5b162d2de 100644
+index 18ea1cbcd5..af817ecb04 100644
 --- a/src/mem/ace_pim_doorbell.hh
 +++ b/src/mem/ace_pim_doorbell.hh
 @@ -8,6 +8,7 @@
@@ -783,7 +807,7 @@ index 18ea1cbcd5..f5b162d2de 100644
  
  namespace gem5
  {
-@@ -16,23 +17,36 @@ namespace memory
+@@ -16,23 +17,39 @@ namespace memory
  
  /**
   * Uncacheable MMIO Doorbell Device for Asynchronous CPU-ACE -> DDR-DIMM-PIM
@@ -820,6 +844,9 @@ index 18ea1cbcd5..f5b162d2de 100644
 + *   0xC0 (W/R): RING_QUERY     -> write ticket; read 1 if done else 0
 + *   0xC8 (W): HOST_WAIT_BEGIN  -> mark CPU entering blocking wait
 + *   0xD0 (W): HOST_WAIT_END    -> mark CPU exiting blocking wait
++ *   0xD8 (W): PREFILL_WIN_BEG  -> mark CPU entering paired Prefill execution
++ *   0xE0 (W): PREFILL_WIN_END  -> mark CPU exiting paired Prefill execution
++ *   0xE8 (R): PREFILL_OVLP_TKS -> read ROI accumulated pure Prefill x PIM ticks
   */
  class AcePimDoorbell : public BasicPioDevice
  {
@@ -829,7 +856,7 @@ index 18ea1cbcd5..f5b162d2de 100644
      std::vector<DRAMInterface *> drams;
      uint64_t regMN = 0;
      uint64_t regKElem = 0;
-@@ -42,17 +56,23 @@ class AcePimDoorbell : public BasicPioDevice
+@@ -42,17 +59,23 @@ class AcePimDoorbell : public BasicPioDevice
      uint64_t kvPublishCount = 0;
      Tick lastKvPublishTick = 0;
  
@@ -855,7 +882,7 @@ index 18ea1cbcd5..f5b162d2de 100644
          statistics::Scalar pimDetailedCommands;
          statistics::Scalar pimRankJobs;
          statistics::Scalar pimBankTouches;
-@@ -67,6 +87,13 @@ class AcePimDoorbell : public BasicPioDevice
+@@ -67,6 +90,14 @@ class AcePimDoorbell : public BasicPioDevice
          statistics::Scalar pimKvPublications;
          statistics::Scalar pimKvVisibleBytes;
          statistics::Scalar pimKvVisibilityTicks;
@@ -866,10 +893,11 @@ index 18ea1cbcd5..f5b162d2de 100644
 +        statistics::Scalar pimActiveWindowTicks;
 +        statistics::Scalar pimHostWaitTicks;
 +        statistics::Scalar pimTrueOverlapTicks;
++        statistics::Scalar pimPrefillOverlapTicks;
      } detailStats;
  
      struct Publication {
-@@ -74,11 +101,52 @@ class AcePimDoorbell : public BasicPioDevice
+@@ -74,11 +105,54 @@ class AcePimDoorbell : public BasicPioDevice
          uint64_t k, v, rows, stride, width;
      };
      std::map<uint64_t, Publication> published;
@@ -909,6 +937,8 @@ index 18ea1cbcd5..f5b162d2de 100644
 +
 +    // Exact picosecond overlap state machine
 +    bool hostWaiting = false;
++    bool hostInPrefill = false;
++    uint64_t prefillOverlapAccum = 0;
 +    bool accountingActive = false;
 +    Tick lastAccountTick = 0;
 +    void advanceAccounting(Tick now);

@@ -221,6 +221,38 @@ static void ring_swiglu(const float *g, const float *u, uint16_t *out, int f) {
 #endif
 }
 
+static uint64_t ring_submit_linear(ace_decode_batch_t *batch, ace_pim_device_t *dev,
+                                   uint64_t owner, enum ace_pim_op lin_op, unsigned op_idx,
+                                   uint32_t B, const uint16_t *x,
+                                   const uint16_t *w_rm, const uint16_t *w_vnni,
+                                   unsigned k, unsigned n, float **out_slot) {
+#if ACE_CPU_ACE_DECODE && !defined(ACE_HOST_REFERENCE)
+    if (batch->dec_m16 && batch->dec_m16[op_idx] && batch->dec_ace_x && batch->dec_ace_y) {
+        size_t y_elems = (size_t)B * n;
+        size_t y_aligned = (y_elems + 15u) & ~(size_t)15u;
+        if (dev->ring_y_cursor > dev->ring_y_cap || y_aligned > dev->ring_y_cap - dev->ring_y_cursor)
+            abort();
+        float *y_ptr = dev->ring_y + dev->ring_y_cursor;
+        dev->ring_y_cursor += y_aligned;
+        *out_slot = y_ptr;
+        ace_proj_nobias_fn_t fn = batch->dec_m16[op_idx];
+        for (uint32_t m0 = 0; m0 < B; m0 += 16u) {
+            uint32_t rows = (B - m0 < 16u) ? (B - m0) : 16u;
+            memset(batch->dec_ace_x, 0, (size_t)16u * k * sizeof(uint16_t));
+            memcpy(batch->dec_ace_x, x + (size_t)m0 * k, (size_t)rows * k * sizeof(uint16_t));
+            fn(batch->dec_ace_x, batch->dec_ace_x, batch->dec_ace_y, w_vnni);
+            memcpy(y_ptr + (size_t)m0 * n, batch->dec_ace_y, (size_t)rows * n * sizeof(float));
+        }
+        ++dev->submitted;
+        ++dev->ring_submitted;
+        ++dev->completed;
+        return dev->ring_submitted;
+    }
+#endif
+    (void)batch; (void)op_idx; (void)w_vnni;
+    return ace_ring_submit(dev, owner, lin_op, B, x, w_rm, k, n, NULL, 0, out_slot);
+}
+
 /* Patch 0016 + Phase 2: 6-Stage 100%-Overlapped Depth-64 Async Ring Pipeline
  *   ACE_Q    -> RMSNorm1(all B) + fire batched Q(B), K(B), V(B) [overlaps Prefill Q, K]
  *   ACE_K    -> keep Q/K/V streaming undisturbed
@@ -265,9 +297,9 @@ void ace_advance_decode_batch(void *state, int projection) {
 #endif
         }
         ace_ring_reset_y(dev);
-        ace_ring_submit(dev, s0->owner, lin_op, B, batch->x_batch, b->w_q_rm, d, q, NULL, 0, &batch->y_q);
-        ace_ring_submit(dev, s0->owner, lin_op, B, batch->x_batch, b->w_k_rm, d, kv, NULL, 0, &batch->y_k);
-        batch->t_v = ace_ring_submit(dev, s0->owner, lin_op, B, batch->x_batch, b->w_v_rm, d, kv, NULL, 0, &batch->y_v);
+        ring_submit_linear(batch, dev, s0->owner, lin_op, 0u, B, batch->x_batch, b->w_q_rm, b->w_q_vnni, d, q, &batch->y_q);
+        ring_submit_linear(batch, dev, s0->owner, lin_op, 1u, B, batch->x_batch, b->w_k_rm, b->w_k_vnni, d, kv, &batch->y_k);
+        batch->t_v = ring_submit_linear(batch, dev, s0->owner, lin_op, 2u, B, batch->x_batch, b->w_v_rm, b->w_v_vnni, d, kv, &batch->y_v);
         break;
     }
     case ACE_K:
@@ -411,7 +443,7 @@ void ace_advance_decode_batch(void *state, int projection) {
             }
         }
         ace_ring_reset_y(dev);
-        batch->t_o = ace_ring_submit(dev, s0->owner, lin_op, B, batch->x_batch, b->w_o_rm, q, d, NULL, 0, &batch->y_o);
+        batch->t_o = ring_submit_linear(batch, dev, s0->owner, lin_op, 3u, B, batch->x_batch, b->w_o_rm, b->w_o_vnni, q, d, &batch->y_o);
         break;
     }
     case ACE_UP: {
@@ -431,8 +463,8 @@ void ace_advance_decode_batch(void *state, int projection) {
 #endif
         }
         ace_ring_reset_y(dev);
-        ace_ring_submit(dev, s0->owner, lin_op, B, batch->x_batch, b->w_gate_rm, d, f, NULL, 0, &batch->y_gate);
-        batch->t_up = ace_ring_submit(dev, s0->owner, lin_op, B, batch->x_batch, b->w_up_rm, d, f, NULL, 0, &batch->y_up);
+        ring_submit_linear(batch, dev, s0->owner, lin_op, 4u, B, batch->x_batch, b->w_gate_rm, b->w_gate_vnni, d, f, &batch->y_gate);
+        batch->t_up = ring_submit_linear(batch, dev, s0->owner, lin_op, 5u, B, batch->x_batch, b->w_up_rm, b->w_up_vnni, d, f, &batch->y_up);
         break;
     }
     case ACE_DOWN: {
@@ -450,7 +482,7 @@ void ace_advance_decode_batch(void *state, int projection) {
 #endif
         }
         ace_ring_reset_y(dev);
-        batch->t_down = ace_ring_submit(dev, s0->owner, lin_op, B, batch->x_batch, b->w_down_rm, f, d, NULL, 0, &batch->y_down);
+        batch->t_down = ring_submit_linear(batch, dev, s0->owner, lin_op, 6u, B, batch->x_batch, b->w_down_rm, b->w_down_vnni, f, d, &batch->y_down);
         break;
     }
     case ACE_FINISH: {

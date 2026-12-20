@@ -9,13 +9,14 @@ import tempfile
 
 from .emit_model_mlir import emit_header, emit_kernel_func
 from .graph import graph_header, read_graph
+from .placement import compile_adaptive_policy
 
 
 _CHUNK = 64
 _SCHEDULE = dict(prefill_channel_mask=3, pim_channel_mask=12, pipeline_mode=1,
                  epoch_staged_kv=1)
 # CPU uses the shared panel ABI, lowered to synchronous host operations.
-_MODES = {"full": 1, "shared": 2, "staggered": 3, "selective": 4, "cpu": 2, "grouped": 5}
+_MODES = {"full": 1, "shared": 2, "staggered": 3, "selective": 4, "cpu": 2, "cpu_ace": 2, "grouped": 5}
 
 
 def _emit(cfg, out, placement=None):
@@ -33,8 +34,13 @@ def _emit(cfg, out, placement=None):
     attrs = ""
     if placement:
         masks = ", ".join(map(str, placement["masks"]))
-        attrs = (f" attributes {{ace.weight_mode = {_MODES[placement['policy']]} : i64, "
-                 f"ace.replica_masks = array<i64: {masks}>}}")
+        parts = [f"ace.weight_mode = {_MODES[placement['policy']]} : i64",
+                 f"ace.replica_masks = array<i64: {masks}>"]
+        if "group_size" in placement:
+            parts.append(f"ace.group_size = {placement['group_size']} : i64")
+        if "layer_skew" in placement:
+            parts.append(f"ace.requested_skew = {placement['layer_skew']} : i64")
+        attrs = " attributes {" + ", ".join(parts) + "}"
     (out / "model.mlir").write_text("module" + attrs + " {\n" + "\n".join(kernels) + "}\n", encoding="utf-8")
     (out / "model_kernels.h").write_text(emit_header(cfg, "model", _CHUNK), encoding="utf-8")
 
@@ -76,13 +82,19 @@ def _parse_plan(cfg, text, placement=None):
                 raise ValueError(f"expected one {key} array")
             return [int(value) for value in arrays[0].split(",")]
         layers = cfg["num_hidden_layers"]
-        channels = [12 if mode == 1 else 15 if mode == 2 else (12 if i%2 else 3)
+        gs = placement.get("group_size", 1)
+        channels = [12 if mode == 1 else 15 if mode == 2 else (12 if ((i // gs) & 1) else 3)
                     for i in range(layers)]
-        skew = int(mode in (3, 4) and layers > 1)
+        if "layer_skew" in placement:
+            skew = placement["layer_skew"]
+        else:
+            skew = gs if (mode in (3, 4) and layers > gs) else 0
         if (_field(text, "ace.weight_mode") != mode or vector("replica_masks") != placement["masks"]
                 or vector("layer_channels") != channels or _field(text, "ace.layer_skew") != skew):
             raise ValueError("placement metadata disagrees with compiler")
         extra.update(placement=placement, layer_channels=channels, layer_skew=skew)
+        if gs != 1:
+            extra["group_size"] = gs
     arrays = re.findall(r"\bace\.decode_program\s*=\s*array<i64:\s*([^>]+)>", text)
     if len(arrays) != 1:
         raise ValueError("expected one ace.decode_program in optimized MLIR")
@@ -128,6 +140,12 @@ def _header(plan):
     for op, k, n, col in plan["decode_program"]:
         lines.append(f"    {{{op}, {k}, {n}, {col}}},")
     lines.append("};")
+    ap = plan.get("adaptive_policy")
+    if ap:
+        rows = ", ".join("{" + ", ".join(str(v) for v in r) + "}" for r in ap["min_kv_for_cross"])
+        lines.append(f"static const uint32_t ace_adaptive_min_kv[3][3] = {{{rows}}};")
+    else:
+        lines.append("static const uint32_t ace_adaptive_min_kv[3][3] = {{0,0,0},{0,0,0},{0,0,0}};")
     lines.extend(graph_header(plan["graph"]))
     lines.extend(["#endif", ""])
     return "\n".join(lines)
@@ -155,6 +173,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None) -> dict
             "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
             "-o", build / "opt.mlir"], check=True)
         plan = _parse_plan(cfg, (build / "opt.mlir").read_text(encoding="utf-8"), placement)
+        plan["adaptive_policy"] = compile_adaptive_policy(cfg, placement)
         subprocess.run([ace_opt, build / "opt.mlir", "--convert-ace-to-llvm",
                         "-o", build / "llvm.mlir"], check=True)
         subprocess.run([os.environ["ACE_MLIR_TRANSLATE"], "--mlir-to-llvmir", build / "llvm.mlir",
@@ -168,11 +187,16 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None) -> dict
                 raise ValueError("llc did not emit an ELF object")
         (build / "plan.h").write_text(_header(plan), encoding="utf-8")
         if placement:
+            gs = placement.get("group_size", 1)
+            g0_layers = sum(1 for i in range(plan["layers"]) if ((i // gs) & 1) == 0)
             (build / "placement.h").write_text(
                 "#pragma once\n#define ACE_COMPACT_PREFIX 1\n"
-                f"#define ACE_CPU_ONLY {int(placement['policy'] == 'cpu')}\n"
+                f"#define ACE_CPU_ONLY {int(placement['policy'] in ('cpu', 'cpu_ace'))}\n"
+                f"#define ACE_CPU_ACE_DECODE {int(placement['policy'] == 'cpu_ace')}\n"
                 f"#define ACE_PANEL_WEIGHTS {int(plan['pim_channel_mask'] == 15)}\n"
                 f"#define ACE_COLORED_LAYERS {int(placement['policy'] in ('grouped', 'staggered', 'selective'))}\n"
+                f"#define ACE_GROUP_SIZE {gs}\n"
+                f"#define ACE_GROUP0_LAYERS {g0_layers}\n"
                 f"#define ACE_LAYER_SKEW {plan['layer_skew']}\n"
                 f"#define ACE_REPLICA_BYTES {placement['replica_bytes']}ULL\n"
                 f"#define ACE_PLACEMENT_LAYERS {plan['layers']}\n"
@@ -326,3 +350,46 @@ def compile_tail_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
             objs.append(dst)
         (out / "tail_kernels.h").write_text(_tail_header(cfg, tail_ms), encoding="utf-8")
     return objs
+
+
+def compile_decode_ace_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict) -> Path:
+    """Compile pure no-bias/no-residual M=16 ACE systolic kernels sharing W_vnni for CPU-ACE Decode."""
+    d, f = cfg["hidden_size"], cfg["intermediate_size"]
+    kv = cfg["num_key_value_heads"] * cfg["head_dim"]
+    specs = (("q", d, d), ("k", d, kv), ("v", d, kv), ("o", d, d),
+             ("gate", d, f), ("up", d, f), ("down", f, d))
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        build = Path(tmp)
+        funcs = [
+            _emit_tail_func(f"model_dec16_{name}_proj", 16, n, k, plan,
+                            has_bias=False, has_residual=False, is_kv_proj=False)
+            for name, k, n in specs
+        ]
+        mlir = build / "decode_ace_m16.mlir"
+        opt = build / "decode_ace_m16.opt.mlir"
+        llvm = build / "decode_ace_m16.llvm.mlir"
+        ll = build / "decode_ace_m16.ll"
+        obj = build / "decode_ace_m16.o"
+        mlir.write_text("module {\n" + "\n".join(funcs) + "}\n", encoding="utf-8")
+        subprocess.run([
+            ace_opt, mlir,
+            "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion",
+            "--ace-schedule-prefetch",
+            "-o", opt], check=True)
+        subprocess.run([ace_opt, opt, "--convert-ace-to-llvm", "-o", llvm], check=True)
+        subprocess.run([os.environ["ACE_MLIR_TRANSLATE"], "--mlir-to-llvmir", llvm, "-o", ll], check=True)
+        subprocess.run([
+            os.environ["ACE_LLC"], "-O=3", "-mtriple=x86_64-unknown-linux-gnu",
+            "-mattr=+acev1,+avx10.2", "-verify-machineinstrs", "-filetype=obj",
+            ll, "-o", obj], check=True)
+        dst = out / obj.name
+        obj.replace(dst)
+        header = ["#ifndef ACE_DECODE_ACE_M16_H", "#define ACE_DECODE_ACE_M16_H", "#include <stdint.h>"]
+        for name, _, _ in specs:
+            header.append(
+                f"extern void model_dec16_{name}_proj(const uint16_t *A, const uint16_t *B_unused, "
+                f"float *C, const uint16_t *W_vnni);"
+            )
+        header.extend(["#endif", ""])
+        (out / "decode_ace_m16.h").write_text("\n".join(header), encoding="utf-8")
+    return dst

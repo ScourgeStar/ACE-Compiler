@@ -117,7 +117,7 @@ def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, pr
                     deps.add(pred)
             last[op] = len(nodes)
             engine = n["engine"]
-            if engine == "PIM" and plan.get("placement", {}).get("policy") == "cpu":
+            if engine == "PIM" and plan.get("placement", {}).get("policy") in ("cpu", "cpu_ace"):
                 engine = "HOST"
             nodes.append(dict(id=len(nodes), op=op, engine=engine, request=request_id,
                               layer=layer, chunk=block, step=step, head=head, deps=sorted(deps)))
@@ -176,19 +176,22 @@ def expand_execution(plan, requests, report):
     from .replay import _audit
 
     outputs, stats, layout = report["requests"], report["execution"], report["memory"]
-    serial, host = report["policy"] == "serial", report["engine"] == "host"
+    mode_code = {"cross": 0, "serial": 1, "adaptive": 2}[report["policy"]]
+    serial, host = mode_code == 1, report["engine"] == "host"
     ids = [r["id"] for r in requests]
     require(len(set(ids)) == len(ids) and [o["id"] for o in outputs] == ids,
             "missing, duplicate or reordered request")
     if "timed_events" in stats:
         # Reconstruct derived fields on copies. Do not silently repair a trace.
         checked, rows = dict(stats), [dict(o) for o in outputs]
-        _audit(requests, rows, stats["timed_events"], checked, plan, layout, serial, host)
+        _audit(requests, rows, stats["timed_events"], checked, plan, layout, mode_code, host)
         require(checked == stats and rows == outputs, "inconsistent timed trace")
     else:
-        audit_execution(stats, requests, outputs, plan, layout, serial, host)
+        audit_execution(stats, requests, outputs, plan, layout, mode_code, host)
 
     pre, dec = ({rid: [] for rid in ids} for _ in range(2))
+    pre_rows = dict.fromkeys(ids, 0)
+    dec_steps = dict.fromkeys(ids, 0)
     epochs, nodes, releases, reuse = [], [], {}, []
     for (epoch, rid, _, size), batch in zip(stats["events"], stats["decode_batches"], strict=True):
         if rid:
@@ -198,19 +201,31 @@ def expand_execution(plan, requests, report):
         record = dict(epoch=epoch, prefill=rid, rows=size, decodes=batch)
         if "placement" in plan:
             # Derived execution order, not a hardware time interval.
-            layers = range(plan["layers"])
-            if serial or not batch or not rid:
+            layers = list(range(plan["layers"]))
+            do_serial = serial
+            if mode_code == 2 and batch and rid and plan.get("adaptive_policy"):
+                ap = plan["adaptive_policy"]
+                mb = 0 if size <= 16 else (1 if size <= 32 else 2)
+                bb = 0 if len(batch) <= 1 else (1 if len(batch) == 2 else 2)
+                mean_kv = sum(pre_rows[d] + dec_steps[d] + 1 for d in batch) // len(batch)
+                do_serial = mean_kv < ap["min_kv_for_cross"][mb][bb]
+            if do_serial or not batch or not rid:
                 order = ([(None, l) for l in layers] if batch else [])
                 if rid:
                     order += [(l, None) for l in layers]
             elif plan["layer_skew"]:
-                order = list(zip([None, *layers], [*layers, None]))
+                k = int(plan["layer_skew"])
+                order = list(zip([None] * k + layers, layers + [None] * k))
             else:
                 order = [(l, l) for l in layers]
             record["layer_order"] = [
                 dict(prefill=p, decode=d, replica_mask=plan["placement"]["masks"][p] if p is not None else 0,
                      pim_mask=plan["layer_channels"][d] if d is not None and layout["pim_channels"] else 0)
                 for p, d in order]
+        if rid:
+            pre_rows[rid] += size
+        for decoder in batch:
+            dec_steps[decoder] += 1
         epochs.append(record)
     for r, o, slot in zip(requests, outputs, stats["slots"], strict=True):
         rid = r["id"]

@@ -52,6 +52,8 @@ void ace_addressed_submit(ace_pim_device_t *dev, uint64_t owner,
                           const uint16_t *matrix, unsigned k, unsigned n,
                           const ace_pim_cache_t *kv, unsigned column);
 void ace_addressed_wait(ace_pim_device_t *dev, float *out, unsigned n);
+#define ACE_PIM_RING_DEPTH 64u
+
 void ace_ring_init_buffers(ace_pim_device_t *dev, size_t x_elems, size_t y_elems);
 void ace_ring_reset_y(ace_pim_device_t *dev);
 uint64_t ace_ring_submit(ace_pim_device_t *dev, uint64_t owner, enum ace_pim_op op,
@@ -59,6 +61,8 @@ uint64_t ace_ring_submit(ace_pim_device_t *dev, uint64_t owner, enum ace_pim_op 
                          unsigned k, unsigned n, const ace_pim_cache_t *kv,
                          unsigned column, float **out_slot);
 void ace_ring_wait(ace_pim_device_t *dev, uint64_t ticket);
+void ace_ring_prefill_window(int active);
+uint64_t ace_ring_read_prefill_overlap_ticks(void);
 
 /* The compiler emits a row for each addressed GEMV. A zero extent
  * resolves to the committed KV row count at this decode step. */
@@ -96,6 +100,9 @@ typedef struct {
     unsigned y_attn_cap;
     uint16_t *x_batch;
     size_t x_batch_cap;
+    const ace_proj_nobias_fn_t *dec_m16; /* Optional CPU-ACE M=16 linear Decode kernels */
+    uint16_t *dec_ace_x;                 /* 64B-aligned [16, max(D,F)] BF16 scratch */
+    float *dec_ace_y;                    /* 64B-aligned [16, max(D,F)] FP32 scratch */
 } ace_decode_batch_t;
 void ace_advance_decode_batch(void *state, int projection);
 

@@ -72,7 +72,7 @@ class Session:
 
     def __init__(self, bundle, out, *, engine="host", policy="cross", slots=2, capacity=None,
                  decode_batch=1, max_pending=256, memory_gib=None, tokenizer=None):
-        require(engine in ("sde", "host") and policy in ("serial", "cross"), "bad live policy or engine")
+        require(engine in ("sde", "host") and policy in ("serial", "cross", "adaptive"), "bad live policy or engine")
         require(type(slots) is int and 0 < slots <= 65536 and
                 type(max_pending) is int and max_pending > 0, "invalid slot or backlog limit")
         bundle, self.out = Path(bundle).resolve(), Path(out).resolve()
@@ -85,15 +85,19 @@ class Session:
         require(type(self.cap) is int and 0 < self.cap <= limit, "invalid per-slot capacity")
         # Reserve a worst-case live set even when the first arrival is short.
         budget = [dict(prompt=range(self.cap), max_new_tokens=1)]*slots
+        fast_rt = bool(self.manifest.get("fast_runtime"))
         self.layout = prepare_batch(self.cfg, budget, slots, False, decode_batch, memory_gib,
-                                    placement=self.plan.get("placement"))
+                                    placement=self.plan.get("placement"), fast_runtime=fast_rt)
+        if self.manifest.get("tail_tiles"):
+            self.layout["tail_tiles"] = True
         self.out.mkdir(parents=True)
         self.cv = threading.Condition()
         self.waiting, self.cancels = deque(), deque()
         self.inputs, self.outputs, self.events = {}, {}, []
         self.pending, self.max_pending = 0, max_pending
         self.draining = False
-        self.worker = Worker(bundle, engine, self.layout, policy == "serial", self.out / "worker.log")
+        mode_code = {"cross": 0, "serial": 1, "adaptive": 2}[policy]
+        self.worker = Worker(bundle, engine, self.layout, mode_code, self.out / "worker.log")
         self.origin = time.monotonic_ns()
         self.last = -1
 
@@ -210,8 +214,9 @@ class Session:
         require(self.worker.proc.wait() == 0, "resident worker failed during shutdown")
         stats.update(elapsed_ns=elapsed)
         inputs, rows = list(self.inputs.values()), [self.status(i) for i in self.inputs]
+        mode_code = {"cross": 0, "serial": 1, "adaptive": 2}[self.policy]
         _audit(inputs, rows, self.events, stats, self.plan, self.layout,
-               self.policy == "serial", self.engine == "host")
+               mode_code, self.engine == "host")
         write(self.out / "requests.json", inputs)
         report = dict(model=self.cfg["model_name"], source=self.manifest["source"],
                       abi=self.manifest["abi"], stream_version=self.manifest["stream_version"],

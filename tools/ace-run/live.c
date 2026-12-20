@@ -12,7 +12,7 @@ static int words(uint32_t *out, size_t count) {
 int ace_live(const ace_program_t *program, const char *weights) {
     uint32_t h[7];
     if (!words(h,7) || h[0]!=0x41434553 || !h[1] || h[1]>65536 || !h[2] ||
-        !h[3] || h[4]>1) return 1;
+        !h[3] || h[4]>2) return 1;
     ace_batch_t opts = {.slots=h[1],.capacity=h[2],.decode_batch=h[3],.serial=h[4],
                         .window_bytes=h[5] | ((uint64_t)h[6]<<32)};
     if (!opts.window_bytes) return 1;

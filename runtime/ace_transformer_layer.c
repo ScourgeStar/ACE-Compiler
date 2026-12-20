@@ -118,7 +118,15 @@ static void prefix_attention(const ace_model_config_t *c, ace_layer_workspace_t 
 }
 
 static inline void advance_decode(ace_prefill_prefix_t *p, int projection) {
-    if (p && p->advance) p->advance(p->state, projection);
+    if (p && p->advance) {
+#if ACE_ASYNC_RING
+        ace_ring_prefill_window(0);
+#endif
+        p->advance(p->state, projection);
+#if ACE_ASYNC_RING
+        ace_ring_prefill_window(1);
+#endif
+    }
 }
 
 void ace_run_transformer_layer_chunk(const ace_model_config_t *cfg,

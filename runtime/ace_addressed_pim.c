@@ -187,7 +187,11 @@ void ace_addressed_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op o
 #if ACE_CPU_ONLY && !defined(ACE_HOST_REFERENCE)
     if (op == ACE_PANEL_GEMV || (op == ACE_PV && !(col%32) && !(n%32))) {
         const unsigned stride = op == ACE_PANEL_GEMV ? k : p->stride;
+#ifdef ACE_ENABLE_AVX10_OPS
+        ace_cpu_batched_panel_gemv_avx10(1u, x, matrix+(size_t)col*stride, stride, k, n, d->y);
+#else
         cpu_panel_product(x, matrix+(size_t)col*stride, stride, k, n, d->y);
+#endif
         return;
     }
 #endif
@@ -275,9 +279,18 @@ uint64_t ace_ring_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op op
     d->ring_y_cursor += y_aligned;
     *out_slot = y_ptr;
 
+#if ACE_DEVICE_MMIO
+    /* Explicit Depth-64 backpressure: drain oldest in-flight ticket(s) before pushing
+     * so large B * H_kv batches never overflow AcePimDoorbell::MAX_RING_DEPTH. */
+    if (d->ring_submitted - d->ring_completed >= ACE_PIM_RING_DEPTH) {
+        uint64_t done = reg_read(0xB0);
+        if (done > d->ring_completed) d->ring_completed = done;
+        if (d->ring_submitted - d->ring_completed >= ACE_PIM_RING_DEPTH) {
+            ace_ring_wait(d, d->ring_submitted - ACE_PIM_RING_DEPTH + 1u);
+        }
+    }
     ++d->submitted;
     ++d->ring_submitted;
-#if ACE_DEVICE_MMIO
     memcpy(d->ring_x, x, (size_t)m_eff * k * sizeof(*x));
     reg_write(0x60, offset(d, d->ring_x, (size_t)m_eff * k * sizeof(*d->ring_x)));
     reg_write(0x68, weight);
@@ -290,7 +303,26 @@ uint64_t ace_ring_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op op
     reg_write(0x18, 1ULL);
     reg_write(0xA0, 1ULL);
 #else
+    ++d->submitted;
+    ++d->ring_submitted;
     (void)weight;
+#if ACE_CPU_ONLY && !defined(ACE_HOST_REFERENCE) && defined(ACE_ENABLE_AVX10_OPS)
+    if (op == ACE_PANEL_GEMV) {
+        ace_cpu_batched_panel_gemv_avx10(m_eff, x, matrix, k, k, n, y_ptr);
+        ++d->completed;
+        return d->ring_submitted;
+    }
+    if (op == ACE_QK || op == ACE_GQA_QK) {
+        ace_cpu_batched_gqa_qk_avx10(m_eff, x, matrix, p->stride, k, n, col, y_ptr);
+        ++d->completed;
+        return d->ring_submitted;
+    }
+    if (op == ACE_PV || op == ACE_GQA_PV) {
+        ace_cpu_batched_gqa_pv_avx10(m_eff, x, matrix, p->stride, k, n, col, y_ptr);
+        ++d->completed;
+        return d->ring_submitted;
+    }
+#endif
     for (uint32_t m = 0; m < m_eff; ++m) {
         const uint16_t *xm = x + (size_t)m * k;
         float *ym = y_ptr + (size_t)m * n;
@@ -322,13 +354,32 @@ void ace_ring_wait(ace_pim_device_t *d, uint64_t ticket) {
     require(d && ticket <= d->ring_submitted, "invalid ring ticket wait");
     if (ticket <= d->ring_completed) return;
 #if ACE_DEVICE_MMIO
+    uint64_t done;
     reg_write(0xC8, 1ULL);
-    while (reg_read(0xB0) < ticket) {
+    while ((done = reg_read(0xB0)) < ticket) {
         for (volatile int k = 0; k < 32; ++k)
             __asm__ __volatile__("pause");
     }
     reg_write(0xD0, 1ULL);
     d->completed = reg_read(0x90);
-#endif
+    d->ring_completed = done;
+#else
     d->ring_completed = ticket;
+#endif
+}
+
+void ace_ring_prefill_window(int active) {
+#if ACE_DEVICE_MMIO
+    reg_write(active ? 0xD8u : 0xE0u, 1ULL);
+#else
+    (void)active;
+#endif
+}
+
+uint64_t ace_ring_read_prefill_overlap_ticks(void) {
+#if ACE_DEVICE_MMIO
+    return reg_read(0xE8u);
+#else
+    return 0ULL;
+#endif
 }

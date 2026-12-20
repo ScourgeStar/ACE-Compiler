@@ -503,7 +503,8 @@ uint32_t ace_lm_head_bf16_avx10(const uint16_t *x_bf16, const uint16_t *lm_head,
 }
 
 /* 6. AVX-512F panel32 VNNI-2 dot product: sum_{a=0..dh-1} q_fp32[a] * k_panel(row, col+a)
- *    Vectorizes 16-wide VNNI-2 unpack + multiply while keeping exact left-to-right FP32 order. */
+ *    Vectorizes 16-wide VNNI-2 unpack + multiply strictly within each 32-column panel
+ *    (safe for arbitrary head_dim such as 24, 48, 96, 128) with exact left-to-right order. */
 float ace_dot_fp32_bf16_panel_avx10(const float *q_fp32, const uint16_t *k_panel,
                                     unsigned capacity, unsigned row, unsigned col,
                                     unsigned dh) {
@@ -513,25 +514,34 @@ float ace_dot_fp32_bf16_panel_avx10(const float *q_fp32, const uint16_t *k_panel
     float sum = 0.0f;
     float prod[16] __attribute__((aligned(64)));
     unsigned a = 0;
-    for (; a + 16u <= dh; a += 16u) {
+    while (a < dh) {
         const unsigned c = col + a;
-        const size_t base = (size_t)(c / 32u) * (size_t)capacity * 32u + row_off + (size_t)(c % 32u) * 2u;
-        __m512i raw = _mm512_loadu_si512((const void *)(k_panel + base));
-        __asm__("" : "+v"(raw));
-        __m512 kv = odd ? _mm512_castsi512_ps(_mm512_and_si512(raw, v_hi))
-                        : _mm512_castsi512_ps(_mm512_slli_epi32(raw, 16));
-        _mm512_store_ps(prod, _mm512_mul_ps(_mm512_loadu_ps(q_fp32 + a), kv));
-        for (int i = 0; i < 16; ++i) sum += prod[i];
-    }
-    for (; a < dh; ++a) {
-        const unsigned c = col + a;
-        const size_t ix = (size_t)(c / 32u) * (size_t)capacity * 32u + row_off + (size_t)(c % 32u) * 2u + odd;
-        sum += q_fp32[a] * ace_bf16_to_fp32(k_panel[ix]);
+        const unsigned rem_panel = 32u - (c & 31u);
+        if (a + 16u <= dh && rem_panel >= 16u) {
+            const size_t base = (size_t)(c / 32u) * (size_t)capacity * 32u + row_off + (size_t)(c & 31u) * 2u;
+            __m512i raw = _mm512_loadu_si512((const void *)(k_panel + base));
+            __asm__("" : "+v"(raw));
+            __m512 kv = odd ? _mm512_castsi512_ps(_mm512_and_si512(raw, v_hi))
+                            : _mm512_castsi512_ps(_mm512_slli_epi32(raw, 16));
+            _mm512_store_ps(prod, _mm512_mul_ps(_mm512_loadu_ps(q_fp32 + a), kv));
+            for (int i = 0; i < 16; ++i) sum += prod[i];
+            a += 16u;
+        } else {
+            unsigned step = dh - a;
+            if (step > rem_panel) step = rem_panel;
+            for (unsigned t = 0; t < step; ++t) {
+                const unsigned cc = c + t;
+                const size_t ix = (size_t)(cc / 32u) * (size_t)capacity * 32u + row_off + (size_t)(cc & 31u) * 2u + odd;
+                sum += q_fp32[a + t] * ace_bf16_to_fp32(k_panel[ix]);
+            }
+            a += step;
+        }
     }
     return sum;
 }
 
-/* 7. AVX-512F panel32 VNNI-2 AXPY: acc_fp32[a] += weight * v_panel(row, col+a) */
+/* 7. AVX-512F panel32 VNNI-2 AXPY: acc_fp32[a] += weight * v_panel(row, col+a)
+ *    Strictly respects 32-column panel boundaries for arbitrary head_dim. */
 void ace_axpy_bf16_panel_avx10(float *acc_fp32, float weight, const uint16_t *v_panel,
                                unsigned capacity, unsigned row, unsigned col,
                                unsigned dh) {
@@ -540,19 +550,247 @@ void ace_axpy_bf16_panel_avx10(float *acc_fp32, float weight, const uint16_t *v_
     const unsigned odd = row & 1u;
     const size_t row_off = (size_t)(row / 2u) * 64u;
     unsigned a = 0;
-    for (; a + 16u <= dh; a += 16u) {
+    while (a < dh) {
         const unsigned c = col + a;
-        const size_t base = (size_t)(c / 32u) * (size_t)capacity * 32u + row_off + (size_t)(c % 32u) * 2u;
-        __m512i raw = _mm512_loadu_si512((const void *)(v_panel + base));
-        __asm__("" : "+v"(raw));
-        __m512 vv = odd ? _mm512_castsi512_ps(_mm512_and_si512(raw, v_hi))
-                        : _mm512_castsi512_ps(_mm512_slli_epi32(raw, 16));
-        __m512 cur = _mm512_loadu_ps(acc_fp32 + a);
-        _mm512_storeu_ps(acc_fp32 + a, _mm512_add_ps(cur, _mm512_mul_ps(vw, vv)));
+        const unsigned rem_panel = 32u - (c & 31u);
+        if (a + 16u <= dh && rem_panel >= 16u) {
+            const size_t base = (size_t)(c / 32u) * (size_t)capacity * 32u + row_off + (size_t)(c & 31u) * 2u;
+            __m512i raw = _mm512_loadu_si512((const void *)(v_panel + base));
+            __asm__("" : "+v"(raw));
+            __m512 vv = odd ? _mm512_castsi512_ps(_mm512_and_si512(raw, v_hi))
+                            : _mm512_castsi512_ps(_mm512_slli_epi32(raw, 16));
+            __m512 cur = _mm512_loadu_ps(acc_fp32 + a);
+            _mm512_storeu_ps(acc_fp32 + a, _mm512_add_ps(cur, _mm512_mul_ps(vw, vv)));
+            a += 16u;
+        } else {
+            unsigned step = dh - a;
+            if (step > rem_panel) step = rem_panel;
+            for (unsigned t = 0; t < step; ++t) {
+                const unsigned cc = c + t;
+                const size_t ix = (size_t)(cc / 32u) * (size_t)capacity * 32u + row_off + (size_t)(cc & 31u) * 2u + odd;
+                acc_fp32[a + t] += weight * ace_bf16_to_fp32(v_panel[ix]);
+            }
+            a += step;
+        }
     }
-    for (; a < dh; ++a) {
+}
+
+/* 8. Strong CPU Decode Baseline: 512-bit AVX-512F single-pass batched VNNI2 panel GEMV.
+ *    Streams each 32-column weight panel ONCE per micro-batch of up to 4 Decode vectors,
+ *    preserving exact increasing-K non-FMA FP32 accumulation order (0 ULP vs PIM/scalar). */
+void ace_cpu_batched_panel_gemv_avx10(uint32_t m_eff, const uint16_t *x,
+                                      const uint16_t *weights, unsigned stride,
+                                      unsigned k, unsigned n, float *y) {
+    const __m512i v_hi = _mm512_set1_epi32((int)0xFFFF0000u);
+    for (uint32_t m0 = 0; m0 < m_eff; m0 += 4u) {
+        const uint32_t mb = (m_eff - m0 < 4u) ? (m_eff - m0) : 4u;
+        const uint16_t *xm[4];
+        float *ym[4];
+        for (uint32_t r = 0; r < mb; ++r) {
+            xm[r] = x + (size_t)(m0 + r) * (size_t)k;
+            ym[r] = y + (size_t)(m0 + r) * (size_t)n;
+        }
+        for (unsigned j = 0; j < n; j += 32u) {
+            const uint16_t *pair = weights + (size_t)j * (size_t)stride;
+            __m512 a0 = _mm512_setzero_ps(), b0 = _mm512_setzero_ps();
+            __m512 a1 = _mm512_setzero_ps(), b1 = _mm512_setzero_ps();
+            __m512 a2 = _mm512_setzero_ps(), b2 = _mm512_setzero_ps();
+            __m512 a3 = _mm512_setzero_ps(), b3 = _mm512_setzero_ps();
+
+            for (unsigned i = 0; i + 1u < k; i += 2u, pair += 64u) {
+                __m512i r0 = _mm512_loadu_si512((const void *)pair);
+                __m512i r1 = _mm512_loadu_si512((const void *)(pair + 32u));
+                __asm__("" : "+v"(r0), "+v"(r1));
+
+                __m512 w0e = _mm512_castsi512_ps(_mm512_slli_epi32(r0, 16));
+                __m512 w0o = _mm512_castsi512_ps(_mm512_and_si512(r0, v_hi));
+                __m512 w1e = _mm512_castsi512_ps(_mm512_slli_epi32(r1, 16));
+                __m512 w1o = _mm512_castsi512_ps(_mm512_and_si512(r1, v_hi));
+
+                __m512 xe0 = _mm512_set1_ps(ace_bf16_to_fp32(xm[0][i]));
+                __m512 xo0 = _mm512_set1_ps(ace_bf16_to_fp32(xm[0][i + 1u]));
+                a0 = _mm512_add_ps(a0, _mm512_mul_ps(xe0, w0e));
+                a0 = _mm512_add_ps(a0, _mm512_mul_ps(xo0, w0o));
+                b0 = _mm512_add_ps(b0, _mm512_mul_ps(xe0, w1e));
+                b0 = _mm512_add_ps(b0, _mm512_mul_ps(xo0, w1o));
+
+                if (mb > 1u) {
+                    __m512 xe1 = _mm512_set1_ps(ace_bf16_to_fp32(xm[1][i]));
+                    __m512 xo1 = _mm512_set1_ps(ace_bf16_to_fp32(xm[1][i + 1u]));
+                    a1 = _mm512_add_ps(a1, _mm512_mul_ps(xe1, w0e));
+                    a1 = _mm512_add_ps(a1, _mm512_mul_ps(xo1, w0o));
+                    b1 = _mm512_add_ps(b1, _mm512_mul_ps(xe1, w1e));
+                    b1 = _mm512_add_ps(b1, _mm512_mul_ps(xo1, w1o));
+                }
+                if (mb > 2u) {
+                    __m512 xe2 = _mm512_set1_ps(ace_bf16_to_fp32(xm[2][i]));
+                    __m512 xo2 = _mm512_set1_ps(ace_bf16_to_fp32(xm[2][i + 1u]));
+                    a2 = _mm512_add_ps(a2, _mm512_mul_ps(xe2, w0e));
+                    a2 = _mm512_add_ps(a2, _mm512_mul_ps(xo2, w0o));
+                    b2 = _mm512_add_ps(b2, _mm512_mul_ps(xe2, w1e));
+                    b2 = _mm512_add_ps(b2, _mm512_mul_ps(xo2, w1o));
+                }
+                if (mb > 3u) {
+                    __m512 xe3 = _mm512_set1_ps(ace_bf16_to_fp32(xm[3][i]));
+                    __m512 xo3 = _mm512_set1_ps(ace_bf16_to_fp32(xm[3][i + 1u]));
+                    a3 = _mm512_add_ps(a3, _mm512_mul_ps(xe3, w0e));
+                    a3 = _mm512_add_ps(a3, _mm512_mul_ps(xo3, w0o));
+                    b3 = _mm512_add_ps(b3, _mm512_mul_ps(xe3, w1e));
+                    b3 = _mm512_add_ps(b3, _mm512_mul_ps(xo3, w1o));
+                }
+            }
+            if (k & 1u) {
+                __m512i r0 = _mm512_loadu_si512((const void *)pair);
+                __m512i r1 = _mm512_loadu_si512((const void *)(pair + 32u));
+                __asm__("" : "+v"(r0), "+v"(r1));
+                __m512 w0e = _mm512_castsi512_ps(_mm512_slli_epi32(r0, 16));
+                __m512 w1e = _mm512_castsi512_ps(_mm512_slli_epi32(r1, 16));
+
+                __m512 xe0 = _mm512_set1_ps(ace_bf16_to_fp32(xm[0][k - 1u]));
+                a0 = _mm512_add_ps(a0, _mm512_mul_ps(xe0, w0e));
+                b0 = _mm512_add_ps(b0, _mm512_mul_ps(xe0, w1e));
+                if (mb > 1u) {
+                    __m512 xe1 = _mm512_set1_ps(ace_bf16_to_fp32(xm[1][k - 1u]));
+                    a1 = _mm512_add_ps(a1, _mm512_mul_ps(xe1, w0e));
+                    b1 = _mm512_add_ps(b1, _mm512_mul_ps(xe1, w1e));
+                }
+                if (mb > 2u) {
+                    __m512 xe2 = _mm512_set1_ps(ace_bf16_to_fp32(xm[2][k - 1u]));
+                    a2 = _mm512_add_ps(a2, _mm512_mul_ps(xe2, w0e));
+                    b2 = _mm512_add_ps(b2, _mm512_mul_ps(xe2, w1e));
+                }
+                if (mb > 3u) {
+                    __m512 xe3 = _mm512_set1_ps(ace_bf16_to_fp32(xm[3][k - 1u]));
+                    a3 = _mm512_add_ps(a3, _mm512_mul_ps(xe3, w0e));
+                    b3 = _mm512_add_ps(b3, _mm512_mul_ps(xe3, w1e));
+                }
+            }
+            _mm512_storeu_ps(ym[0] + j, a0);
+            _mm512_storeu_ps(ym[0] + j + 16u, b0);
+            if (mb > 1u) {
+                _mm512_storeu_ps(ym[1] + j, a1);
+                _mm512_storeu_ps(ym[1] + j + 16u, b1);
+            }
+            if (mb > 2u) {
+                _mm512_storeu_ps(ym[2] + j, a2);
+                _mm512_storeu_ps(ym[2] + j + 16u, b2);
+            }
+            if (mb > 3u) {
+                _mm512_storeu_ps(ym[3] + j, a3);
+                _mm512_storeu_ps(ym[3] + j + 16u, b3);
+            }
+        }
+    }
+}
+
+/* Helper: panel-safe 16-wide VNNI2 row unpack into FP32 scratch buffer */
+static inline void ace_unpack_panel32_row_fp32(const uint16_t *panel, unsigned stride,
+                                               unsigned row, unsigned col, unsigned dh,
+                                               float *dst) {
+    const __m512i v_hi = _mm512_set1_epi32((int)0xFFFF0000u);
+    const unsigned odd = row & 1u;
+    const size_t row_off = (size_t)(row / 2u) * 64u;
+    unsigned a = 0;
+    while (a < dh) {
         const unsigned c = col + a;
-        const size_t ix = (size_t)(c / 32u) * (size_t)capacity * 32u + row_off + (size_t)(c % 32u) * 2u + odd;
-        acc_fp32[a] += weight * ace_bf16_to_fp32(v_panel[ix]);
+        const unsigned rem = 32u - (c & 31u);
+        if (a + 16u <= dh && rem >= 16u) {
+            const size_t base = (size_t)(c / 32u) * (size_t)stride * 32u + row_off + (size_t)(c & 31u) * 2u;
+            __m512i raw = _mm512_loadu_si512((const void *)(panel + base));
+            __asm__("" : "+v"(raw));
+            __m512 kv = odd ? _mm512_castsi512_ps(_mm512_and_si512(raw, v_hi))
+                            : _mm512_castsi512_ps(_mm512_slli_epi32(raw, 16));
+            _mm512_storeu_ps(dst + a, kv);
+            a += 16u;
+        } else {
+            unsigned step = dh - a;
+            if (step > rem) step = rem;
+            for (unsigned t = 0; t < step; ++t) {
+                const unsigned cc = c + t;
+                const size_t ix = (size_t)(cc / 32u) * (size_t)stride * 32u + row_off + (size_t)(cc & 31u) * 2u + odd;
+                dst[a + t] = ace_bf16_to_fp32(panel[ix]);
+            }
+            a += step;
+        }
+    }
+}
+
+/* 9. Strong CPU Decode Baseline: GQA-reused AVX-512F QK (reads each K row ONCE for all g heads) */
+void ace_cpu_batched_gqa_qk_avx10(uint32_t g, const uint16_t *q_bf16,
+                                  const uint16_t *k_panel, unsigned stride,
+                                  unsigned dh, unsigned rows, unsigned col,
+                                  float *y_out) {
+    float q_buf[256] __attribute__((aligned(64)));
+    float k_row[256] __attribute__((aligned(64)));
+    float prod[16] __attribute__((aligned(64)));
+    if (dh > 256u) {
+        for (uint32_t r = 0; r < g; ++r) {
+            const uint16_t *qr = q_bf16 + (size_t)r * dh;
+            float *yr = y_out + (size_t)r * rows;
+            for (unsigned t = 0; t < rows; ++t) {
+                float sum = 0.0f;
+                for (unsigned a = 0; a < dh; ++a) {
+                    const unsigned cc = col + a;
+                    const size_t ix = (size_t)(cc / 32u) * (size_t)stride * 32u +
+                                      (size_t)(t / 2u) * 64u + (size_t)(cc & 31u) * 2u + (t & 1u);
+                    sum += ace_bf16_to_fp32(qr[a]) * ace_bf16_to_fp32(k_panel[ix]);
+                }
+                yr[t] = sum;
+            }
+        }
+        return;
+    }
+    /* Stream each cached K row once, evaluate all g query heads against it */
+    for (unsigned t = 0; t < rows; ++t) {
+        ace_unpack_panel32_row_fp32(k_panel, stride, t, col, dh, k_row);
+        for (uint32_t r = 0; r < g; ++r) {
+            const uint16_t *qr = q_bf16 + (size_t)r * dh;
+            for (unsigned a = 0; a < dh; ++a) q_buf[a] = ace_bf16_to_fp32(qr[a]);
+            float sum = 0.0f;
+            unsigned a = 0;
+            for (; a + 16u <= dh; a += 16u) {
+                _mm512_store_ps(prod, _mm512_mul_ps(_mm512_loadu_ps(q_buf + a), _mm512_loadu_ps(k_row + a)));
+                for (int i = 0; i < 16; ++i) sum += prod[i];
+            }
+            for (; a < dh; ++a) sum += q_buf[a] * k_row[a];
+            y_out[(size_t)r * rows + t] = sum;
+        }
+    }
+}
+
+/* 10. Strong CPU Decode Baseline: GQA-reused AVX-512F PV (reads each V row ONCE for all g heads) */
+void ace_cpu_batched_gqa_pv_avx10(uint32_t g, const uint16_t *prob_bf16,
+                                  const uint16_t *v_panel, unsigned stride,
+                                  unsigned rows, unsigned dh, unsigned col,
+                                  float *y_out) {
+    float v_row[256] __attribute__((aligned(64)));
+    memset(y_out, 0, (size_t)g * (size_t)dh * sizeof(float));
+    if (dh > 256u) {
+        for (unsigned t = 0; t < rows; ++t) {
+            for (unsigned a = 0; a < dh; ++a) {
+                const unsigned cc = col + a;
+                const size_t ix = (size_t)(cc / 32u) * (size_t)stride * 32u +
+                                  (size_t)(t / 2u) * 64u + (size_t)(cc & 31u) * 2u + (t & 1u);
+                float vv = ace_bf16_to_fp32(v_panel[ix]);
+                for (uint32_t r = 0; r < g; ++r)
+                    y_out[(size_t)r * dh + a] += ace_bf16_to_fp32(prob_bf16[(size_t)r * rows + t]) * vv;
+            }
+        }
+        return;
+    }
+    for (unsigned t = 0; t < rows; ++t) {
+        ace_unpack_panel32_row_fp32(v_panel, stride, t, col, dh, v_row);
+        for (uint32_t r = 0; r < g; ++r) {
+            const float p = ace_bf16_to_fp32(prob_bf16[(size_t)r * rows + t]);
+            const __m512 vp = _mm512_set1_ps(p);
+            float *acc = y_out + (size_t)r * dh;
+            unsigned a = 0;
+            for (; a + 16u <= dh; a += 16u) {
+                __m512 cur = _mm512_loadu_ps(acc + a);
+                __m512 vv = _mm512_loadu_ps(v_row + a);
+                _mm512_storeu_ps(acc + a, _mm512_add_ps(cur, _mm512_mul_ps(vp, vv)));
+            }
+            for (; a < dh; ++a) acc[a] += p * v_row[a];
+        }
     }
 }

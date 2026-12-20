@@ -730,11 +730,35 @@ struct ACEDDRPIMPartitionPass
         if (mode) {
           if (mode > 1)
             plan.prefillChMask = plan.pimChMask = 15;
+          int64_t groupSize = 1;
+          if (auto gs = mod->getAttrOfType<IntegerAttr>("ace.group_size")) {
+            groupSize = gs.getInt();
+            if (groupSize < 1 || groupSize > static_cast<int64_t>(numLayers)) {
+              mod.emitError("ace.group_size must be in [1, numLayers]");
+              return signalPassFailure();
+            }
+          }
           SmallVector<int64_t> masks;
-          for (unsigned l = 0; l < numLayers; ++l)
-            masks.push_back(mode == 1 ? 12 : mode == 2 ? 15 : (l % 2 ? 12 : 3));
+          for (unsigned l = 0; l < numLayers; ++l) {
+            int64_t ch = (mode == 1) ? 12 : (mode == 2) ? 15
+                         : (((static_cast<int64_t>(l) / groupSize) & 1) ? 12 : 3);
+            masks.push_back(ch);
+          }
           mod->setAttr("ace.layer_channels", b.getDenseI64ArrayAttr(masks));
-          setCount("ace.layer_skew", (mode == 3 || mode == 4) && numLayers > 1);
+          if (mod->hasAttr("ace.group_size"))
+            setCount("ace.group_size", groupSize);
+          int64_t skew = 0;
+          if (auto rs = mod->getAttrOfType<IntegerAttr>("ace.requested_skew")) {
+            skew = rs.getInt();
+            if (skew < 0 || skew >= static_cast<int64_t>(numLayers)) {
+              mod.emitError("ace.requested_skew must be in [0, numLayers)");
+              return signalPassFailure();
+            }
+          } else if ((mode == 3 || mode == 4) &&
+                     static_cast<int64_t>(numLayers) > groupSize) {
+            skew = groupSize;
+          }
+          setCount("ace.layer_skew", skew);
         }
         SmallVector<int64_t> program;
         auto issue = [&](int64_t op, int64_t k, int64_t n, int64_t col = 0) {

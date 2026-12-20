@@ -14,8 +14,10 @@ typedef struct {
     ace_model_config_t cfg;
     ace_layer_kernel_table_t kernels;
     ace_layer_kernel_table_t kernels_m16, kernels_m32; /* Optional shared-W_vnni tail kernels */
+    ace_proj_nobias_fn_t dec_m16[7]; /* Optional CPU-ACE small-M (M=16) batched Decode kernels */
     uint32_t vocab_size, max_positions, tied;
     uint32_t prefill_mask, pim_mask, pipeline_mode, staged;
+    const uint32_t (*adaptive_min_kv)[3]; /* Optional [3][3] (M_bucket x B_bucket) min S_kv for cross */
     const ace_decode_command_t *commands;
     uint32_t command_count;
     const ace_graph_template_t *graph;
@@ -43,7 +45,7 @@ typedef struct {
     ace_output_t *outputs;
     ace_queue_plan_t *events; /* Indices into the original request array. */
     uint32_t *decode_indices; /* Storage retained for every event's decodes. */
-    size_t epochs, chunks, decode_steps, paired_steps;
+    size_t epochs, chunks, decode_steps, paired_steps, paired_decode_steps;
     size_t arena_bytes;
     uint64_t commands, plan_callbacks, publications;
     uint64_t paired_in_flight_ticks; /* gem5 only, includes host work before wait */

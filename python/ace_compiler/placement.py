@@ -73,7 +73,8 @@ def _select(sizes, scores, budget):
     return states[next(reversed(states))][1]
 
 
-def plan_placement(cfg, policy, replica_budget_bytes=None, benefits=None):
+def plan_placement(cfg, policy, replica_budget_bytes=None, benefits=None, *,
+                   group_size=1, layer_skew=None):
     """Return a reproducible JSON plan for a normalized dense model.
 
     Bit i of masks[layer] selects a CPU copy of MATRICES[i]. For selective
@@ -81,8 +82,14 @@ def plan_placement(cfg, policy, replica_budget_bytes=None, benefits=None):
     order, a mapping keyed by all seven names, or a list of such rows per
     layer. With no profile, each copy avoids reading its bytes from the PIM
     window once per Prefill chunk. This proxy excludes CPU-side read costs.
+
+    P2 extensions:
+      - group_size: layers per contiguous physical channel group (1, 2, 4, or
+        "half" -> max(1, layers // 2)). Default 1 preserves exact legacy plans.
+      - layer_skew: cross-layer stagger distance in [0, layers). Default None
+        uses group_size for staggered/selective (when layers > group_size) else 0.
     """
-    if policy not in ("shared", "grouped", "staggered", "selective", "full", "cpu"):
+    if policy not in ("shared", "grouped", "staggered", "selective", "full", "cpu", "cpu_ace"):
         raise ValueError(f"unknown weight policy: {policy}")
     if policy != "selective" and (replica_budget_bytes is not None or benefits is not None):
         raise ValueError("replica budget and benefits require selective placement")
@@ -91,6 +98,18 @@ def plan_placement(cfg, policy, replica_budget_bytes=None, benefits=None):
     layers = _integer(cfg.get("num_hidden_layers"), "num_hidden_layers", 1)
     if layers > _MAX_LAYERS:
         raise ValueError("placement layer limit exceeded")
+    if group_size == "half":
+        gs = max(1, layers // 2)
+    else:
+        gs = _integer(group_size, "group_size", 1)
+    if gs > layers:
+        raise ValueError(f"group_size ({gs}) exceeds num_hidden_layers ({layers})")
+    if layer_skew is not None:
+        sk = _integer(layer_skew, "layer_skew", 0)
+        if sk >= layers:
+            raise ValueError(f"layer_skew ({sk}) must be < num_hidden_layers ({layers})")
+    else:
+        sk = None
     d = _integer(cfg.get("hidden_size"), "hidden_size", 1)
     f = _integer(cfg.get("intermediate_size"), "intermediate_size", 1)
     kv = (_integer(cfg.get("num_key_value_heads"), "num_key_value_heads", 1)
@@ -110,10 +129,82 @@ def plan_placement(cfg, policy, replica_budget_bytes=None, benefits=None):
             if mask & (1 << op):
                 used += cost
                 score += row[op]
-    return dict(policy=policy, masks=masks, matrix_order=list(MATRICES),
-                matrix_bytes=sizes, projection_bytes=projection_bytes,
-                replica_budget_bytes=replica_budget_bytes, replica_bytes=used,
-                benefits=scores if benefits is not None else None,
-                benefit_source="profile" if benefits is not None else "pim_read_bytes_per_prefill_chunk",
-                objective="max_sum_benefit_then_min_bytes_then_min_bitmap",
-                score=score)
+    out = dict(policy=policy, masks=masks, matrix_order=list(MATRICES),
+               matrix_bytes=sizes, projection_bytes=projection_bytes,
+               replica_budget_bytes=replica_budget_bytes, replica_bytes=used,
+               benefits=scores if benefits is not None else None,
+               benefit_source="profile" if benefits is not None else "pim_read_bytes_per_prefill_chunk",
+               objective="max_sum_benefit_then_min_bytes_then_min_bitmap",
+               score=score)
+    if gs != 1:
+        out["group_size"] = gs
+    if sk is not None:
+        out["layer_skew"] = sk
+    return out
+
+
+def compile_adaptive_policy(cfg, placement=None, *, l2_bytes=512 * 1024,
+                            latency_goal="balanced"):
+    """Synthesize a compiler-generated per-epoch adaptive execution table.
+
+    Based on P1/P2 hardware characterization:
+      - Row index: Prefill chunk bucket (0: M<=16, 1: M<=32, 2: M<=64)
+      - Col index: Decode batch bucket  (0: B==1,  1: B==2,  2: B>=3)
+      - Entry value: minimum mean active KV length S_kv required for Cross-Request
+        interleaving to beat Serial (0 = always cross; 1000000 = always serial).
+    """
+    layers = cfg["num_hidden_layers"]
+    d = cfg["hidden_size"]
+    f = cfg["intermediate_size"]
+    kv = cfg["num_key_value_heads"] * cfg["head_dim"]
+    layer_wt_bytes = 2 * d * (2 * d + 2 * kv + 3 * f)
+    total_wt_bytes = layers * layer_wt_bytes
+    exceeds_l2 = total_wt_bytes > l2_bytes
+
+    pol = placement["policy"] if placement else "full"
+    gs = placement.get("group_size", 1) if placement else 1
+    default_skew = (gs if (pol in ("staggered", "selective") and layers > gs) else 0)
+    skew = placement.get("layer_skew", default_skew) if placement else 0
+    # True channel isolation eliminates DDR rank blocking during paired execution.
+    channel_isolated = (pol == "full") or (
+        pol in ("staggered", "selective") and skew > 0 and (skew % gs == 0) and ((skew // gs) % 2 == 1)
+    )
+
+    if not exceeds_l2:
+        # L2-resident models suffer minimal dirty writeback thrashing -> cross wins everywhere.
+        min_kv = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    elif channel_isolated:
+        # Channel-disjoint execution removes DDR blocking; coarse groups (G>=2 or L/2)
+        # cut L2 dirty-eviction handoffs vs G=1 alternation.
+        base = 16 if (pol == "full" or gs >= 2) else 64
+        min_kv = [
+            [base * 2, base, max(0, base - 16)],   # M<=16 (highest T_dec/T_pre)
+            [base * 3, base * 2, base],            # M<=32
+            [base * 4, base * 3, base * 2],        # M<=64
+        ]
+    else:
+        # Calibrated from P1 18-point gem5 O3 sweep: on out-of-L2 4-ch Shared / same-layer
+        # grouped, DDR rank blocking (+2.5k..31.8k pkts) + L2 writebacks (+1.5k..17.8k) exceed
+        # T_preOvlp for all S<=128 -> serialize unless very long KV context (S>=512 at M=16,B>=3).
+        min_kv = [
+            [1000000, 1000000, 512],    # M<=16
+            [1000000, 1000000, 1024],   # M<=32
+            [1000000, 1000000, 1000000],# M<=64
+        ]
+
+    if latency_goal == "ttft":
+        # Protect Prefill TTFT aggressively from DDR/L2 contention.
+        min_kv = [[v * 2 + 64 if v > 0 else 64 for v in row] for row in min_kv]
+    elif latency_goal == "tpot":
+        # Prioritize Decode TPOT overlap whenever channel isolation is available.
+        min_kv = [[max(0, v // 2) for v in row] for row in min_kv]
+
+    return dict(
+        policy=pol,
+        group_size=gs,
+        layer_skew=skew,
+        exceeds_l2=exceeds_l2,
+        channel_isolated=channel_isolated,
+        latency_goal=latency_goal,
+        min_kv_for_cross=min_kv,
+    )

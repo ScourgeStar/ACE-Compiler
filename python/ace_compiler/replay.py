@@ -72,7 +72,7 @@ def read_arrivals(path, cfg, tokenizer=None):
 def _encode(path, requests, layout, serial):
     with path.open("xb") as f:
         f.write(struct.pack("<7IQ", 0x41434554, 1, layout["slots"], len(requests),
-                            layout["capacity"], serial, layout["decode_batch"],
+                            layout["capacity"], int(serial), layout["decode_batch"],
                             layout["window_bytes"]))
         for r in requests:
             prompt, eos, cancel = r["prompt"], r["eos_token"], r["cancel_ns"]
@@ -190,9 +190,19 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
             require(event["chunk"] == 0, "spurious prompt rows")
         steps += len(batch)
         peak = max(peak, len(batch))
-        if p and batch and not serial:
-            paired += 1
-            paired_decodes += len(batch)
+        mode_code = int(serial)
+        if p and batch:
+            do_serial = (mode_code == 1)
+            if mode_code == 2:
+                ap = plan.get("adaptive_policy")
+                if ap:
+                    mb = 0 if event["chunk"] <= 16 else (1 if event["chunk"] <= 32 else 2)
+                    bb = 0 if len(batch) <= 1 else (1 if len(batch) == 2 else 2)
+                    mean_kv = sum(prefilled[i] + generated[i] for i in batch) // len(batch)
+                    do_serial = mean_kv < ap["min_kv_for_cross"][mb][bb]
+            if not do_serial:
+                paired += 1
+                paired_decodes += len(batch)
         for rid in samples:
             r, o, j = inputs[rid], outputs[rid], generated[rid]
             require(j < len(o["token_ids"]) and o["token_ns"][j] == end,
@@ -234,7 +244,7 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
            memory_gib=None, pim_detail=False, stable_argv=False,
            pim_quantum_divisor=2, pim_cacheable_io=False, num_cores=1):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
-    require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial"),
+    require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial", "adaptive"),
             "invalid execution mode")
     require(not pim_detail or engine == "gem5", "detailed PIM timing requires gem5")
     require(type(max_ticks) is int and 0 < max_ticks < 2**64, "invalid simulation tick limit")
@@ -263,10 +273,11 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     write(out / "requests.json", requests)
     case = out / f"{engine}-{policy}"
     case.mkdir()
-    _encode(case / "batch.bin", requests, layout, policy == "serial")
+    mode_code = {"cross": 0, "serial": 1, "adaptive": 2}[policy]
+    _encode(case / "batch.bin", requests, layout, mode_code)
     execution = launch(bundle, case, engine, policy, simulator, layout, max_ticks, replay=True)
     results, events = _decode(case / "actual.bin", requests, execution, layout, cfg, tokenizer)
-    _audit(requests, results, events, execution, plan, layout, policy == "serial", engine == "host")
+    _audit(requests, results, events, execution, plan, layout, mode_code, engine == "host")
     report = dict(model=cfg["model_name"], source=manifest["source"], abi=manifest["abi"],
                   stream_version=manifest["stream_version"], policy=policy, engine=engine,
                   clock="gem5" if engine == "gem5" else "CLOCK_MONOTONIC",

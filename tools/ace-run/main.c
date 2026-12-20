@@ -3,6 +3,9 @@
 #ifdef ACE_TAIL_KERNELS
 #include "tail_kernels.h"
 #endif
+#if ACE_CPU_ACE_DECODE && !defined(ACE_HOST_REFERENCE)
+#include "decode_ace_m16.h"
+#endif
 #include "metadata.h"
 #include "plan.h"
 
@@ -25,7 +28,7 @@ static int read_batch(FILE *in, const ace_program_t *program, ace_batch_t *batch
     const uint32_t slots = header[2], count = header[3], capacity = header[4];
     if (!count || count > 65536 || !slots || slots > count ||
         !capacity || capacity % 2 || capacity > INT32_MAX ||
-        capacity - 1 > program->max_positions || header[5] > 1 || header[6] > 1)
+        capacity - 1 > program->max_positions || header[5] > 1 || header[6] > 2)
         return -1;
 
     /* Zero selects the legacy 64 MiB mapping. Version 2 carries an explicit
@@ -103,7 +106,6 @@ static int write_outputs(FILE *out, const ace_program_t *program,
 
 static int report(const ace_batch_t *batch, const ace_result_t *r) {
     uint32_t peak_decode_batch = 0;
-    size_t paired_decode_steps = 0;
     for (size_t i = 0; i < r->epochs; ++i) {
         const ace_queue_plan_t *e = r->events + i;
         if ((e->prefill != ACE_QUEUE_NONE && e->prefill >= batch->count) ||
@@ -112,9 +114,6 @@ static int report(const ace_batch_t *batch, const ace_result_t *r) {
         for (uint32_t j = 0; j < e->decode_count; ++j)
             if (e->decodes[j] >= batch->count) return -1;
         if (e->decode_count > peak_decode_batch) peak_decode_batch = e->decode_count;
-        /* Serial execution keeps the same plans but has no overlap. */
-        if (!batch->serial && e->prefill != ACE_QUEUE_NONE)
-            paired_decode_steps += e->decode_count;
     }
     printf("ACE_RUN_JSON {\"epochs\":%zu,\"chunks\":%zu,\"decode_steps\":%zu,"
            "\"paired_steps\":%zu,\"peak_decode_batch\":%" PRIu32
@@ -122,7 +121,7 @@ static int report(const ace_batch_t *batch, const ace_result_t *r) {
            ",\"graph_events\":%" PRIu64 ",\"arena_bytes\":%zu,\"commands\":%" PRIu64
            ",\"plan_callbacks\":%" PRIu64 ",\"publications\":%" PRIu64 ",\"slots\":[",
            r->epochs, r->chunks, r->decode_steps, r->paired_steps, peak_decode_batch,
-           paired_decode_steps, r->paired_in_flight_ticks, r->graph_events, r->arena_bytes,
+           r->paired_decode_steps, r->paired_in_flight_ticks, r->graph_events, r->arena_bytes,
            r->commands, r->plan_callbacks, r->publications);
     for (uint32_t i = 0; i < r->count; ++i)
         printf("%s%" PRIu32, i ? "," : "", r->outputs[i].slot);
@@ -167,9 +166,17 @@ int main(int argc, char **argv) {
         .kernels_m16=model_m16_get_kernel_table(),
         .kernels_m32=model_m32_get_kernel_table(),
 #endif
+#if ACE_CPU_ACE_DECODE && !defined(ACE_HOST_REFERENCE)
+        .dec_m16={
+            &model_dec16_q_proj, &model_dec16_k_proj, &model_dec16_v_proj,
+            &model_dec16_o_proj, &model_dec16_gate_proj, &model_dec16_up_proj,
+            &model_dec16_down_proj
+        },
+#endif
         .vocab_size=ACE_VOCAB_SIZE, .max_positions=ACE_MAX_POSITIONS, .tied=ACE_TIED,
         .prefill_mask=ACE_PLAN_PREFILL_CHANNEL_MASK, .pim_mask=ACE_PLAN_PIM_CHANNEL_MASK,
         .pipeline_mode=ACE_PLAN_PIPELINE_MODE, .staged=ACE_PLAN_EPOCH_STAGED_KV,
+        .adaptive_min_kv=ace_adaptive_min_kv,
         .commands=ace_program_commands, .command_count=ACE_PLAN_DECODE_COMMANDS_PER_LAYER,
         .graph=&ace_program_graph
     };

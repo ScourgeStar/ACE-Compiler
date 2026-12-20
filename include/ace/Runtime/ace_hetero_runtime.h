@@ -223,6 +223,18 @@ float ace_dot_fp32_bf16_panel_avx10(const float *q_fp32, const uint16_t *k_panel
 void ace_axpy_bf16_panel_avx10(float *acc_fp32, float weight, const uint16_t *v_panel,
                                unsigned capacity, unsigned row, unsigned col,
                                unsigned dh);
+/* Strong AVX-512F batched single-pass CPU Decode kernels (weight/KV read once per batch/group) */
+void ace_cpu_batched_panel_gemv_avx10(uint32_t m_eff, const uint16_t *x,
+                                      const uint16_t *weights, unsigned stride,
+                                      unsigned k, unsigned n, float *y);
+void ace_cpu_batched_gqa_qk_avx10(uint32_t g, const uint16_t *q_bf16,
+                                  const uint16_t *k_panel, unsigned stride,
+                                  unsigned dh, unsigned rows, unsigned col,
+                                  float *y_out);
+void ace_cpu_batched_gqa_pv_avx10(uint32_t g, const uint16_t *prob_bf16,
+                                  const uint16_t *v_panel, unsigned stride,
+                                  unsigned rows, unsigned dh, unsigned col,
+                                  float *y_out);
 
 /* Functional Decode step reading directly from PIM-native VNNI-2 K/V cache (for Gate 1 SDE) */
 void ace_sw_decode_layer_pim_ref(const ace_model_config_t *cfg,

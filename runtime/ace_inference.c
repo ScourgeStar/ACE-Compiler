@@ -39,6 +39,10 @@ typedef struct {
     size_t ring_x_batch_cap;
     float **ring_y_attn;
     unsigned ring_y_attn_cap;
+#if ACE_CPU_ACE_DECODE && !defined(ACE_HOST_REFERENCE)
+    uint16_t *dec_ace_x;
+    float *dec_ace_y;
+#endif
 #endif
     size_t replica_bytes;
 } session_t;
@@ -158,8 +162,14 @@ static int validate_shape(session_t *s) {
 #endif
     s->arena_size = base_vec + s->l*(matrices + b->slots*history);
 #if ACE_COLORED_LAYERS
+#ifndef ACE_GROUP_SIZE
+#define ACE_GROUP_SIZE 1
+#endif
+#ifndef ACE_GROUP0_LAYERS
+#define ACE_GROUP0_LAYERS ((s->l + 1u) / 2u)
+#endif
     s->cursor[0] = base_vec;
-    s->end[0] = s->cursor[0] + ((s->l+1)/2)*(matrices + b->slots*history);
+    s->end[0] = s->cursor[0] + (size_t)ACE_GROUP0_LAYERS * (matrices + b->slots*history);
     s->cursor[1] = (s->end[0]+4095) & ~(size_t)4095;
     s->arena_size += s->cursor[1] - s->end[0];
     s->end[1] = s->arena_size;
@@ -225,7 +235,7 @@ static float *vector(FILE *file, unsigned n) {
  * allocates tensors in its own physical channel pair, including KV. */
 static void *layer_alloc(session_t *s, unsigned layer, size_t bytes) {
 #if ACE_COLORED_LAYERS
-    unsigned g = layer & 1;
+    unsigned g = (layer / ACE_GROUP_SIZE) & 1u;
     size_t off = s->cursor[g];
     if (off > s->end[g] || bytes > s->end[g]-off || (bytes|off)%64) abort();
     s->cursor[g] += bytes;
@@ -362,6 +372,12 @@ static int setup(session_t *s) {
         s->ring_y_attn_cap = lanes * hkv;
         s->ring_y_attn = calloc(s->ring_y_attn_cap, sizeof(*s->ring_y_attn));
         REQUIRE(s->ring_x_batch && s->ring_y_attn);
+#if ACE_CPU_ACE_DECODE && !defined(ACE_HOST_REFERENCE)
+        size_t max_w = s->f > s->d ? s->f : s->d;
+        s->dec_ace_x = allocate(16u * max_w, sizeof(uint16_t));
+        s->dec_ace_y = allocate(16u * max_w, sizeof(float));
+        REQUIRE(s->dec_ace_x && s->dec_ace_y);
+#endif
     }
 #endif
     size_t pairs = (size_t)s->batch->slots*s->l, bytes = (size_t)s->stride*s->kv*2;
@@ -517,6 +533,11 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
     batch.y_attn_cap = s->ring_y_attn_cap;
     batch.x_batch = s->ring_x_batch;
     batch.x_batch_cap = s->ring_x_batch_cap;
+    batch.dec_m16 = program->dec_m16;
+#if ACE_CPU_ACE_DECODE && !defined(ACE_HOST_REFERENCE)
+    batch.dec_ace_x = s->dec_ace_x;
+    batch.dec_ace_y = s->dec_ace_y;
+#endif
 #endif
     for (unsigned j = 0; j < count; ++j) {
         unsigned b = decoders[j];
@@ -529,13 +550,17 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
                 items[b].prefilled,items[b].prefilled+items[b].produced-1,1,items[b].produced));
     }
     s->result->decode_steps += count;
-    if (a != NONE && count) ++s->result->paired_steps;
+    if (a != NONE && count) {
+        ++s->result->paired_steps;
+        s->result->paired_decode_steps += count;
+    }
     /* On paired epochs, optional one-layer skew issues D0 alone, then
      * P[l-1] with D[l], then P[last] alone. Each request retains its own
      * graph order, layer ownership, and alternating activation buffers. */
     unsigned skew = 0;
 #if ACE_LAYER_SKEW
-    skew = a != NONE && count && s->l > 1;
+    if (a != NONE && count && s->l > (unsigned)ACE_LAYER_SKEW)
+        skew = (unsigned)ACE_LAYER_SKEW;
 #endif
     for (unsigned l = 0; l < s->l+skew; ++l) {
         const int has_prefill = a != NONE && l >= skew;
@@ -563,9 +588,15 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
             ace_prefill_prefix_t *p = prefix_for(s,a,pl);
             p->state = &batch;
             p->advance = batch.count ? ace_advance_decode_batch : NULL;
+#if ACE_ASYNC_RING
+            if (batch.count) ace_ring_prefill_window(1);
+#endif
             ace_run_transformer_layer_chunk(&pre_cfg, pre_kt,
                 s->layers+pl, &s->pre_ws, &s->scratch, pl, items[a].prefilled,
                 s->pre[pl%2], s->pre[1-pl%2], NULL, p, rows);
+#if ACE_ASYNC_RING
+            if (batch.count) ace_ring_prefill_window(0);
+#endif
             p->advance = NULL;
             p->state = NULL;
         } else {
@@ -592,9 +623,26 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
     return 0;
 }
 
+static int adaptive_should_serialize(const session_t *s, const ace_queue_plan_t *plan) {
+    if (!s->program->adaptive_min_kv) return 0;
+    unsigned m_bkt = (plan->chunk <= 16u) ? 0u : (plan->chunk <= 32u ? 1u : 2u);
+    unsigned b_bkt = (plan->decode_count <= 1u) ? 0u : (plan->decode_count == 2u ? 1u : 2u);
+    uint64_t sum_kv = 0;
+    for (unsigned j = 0; j < plan->decode_count; ++j) {
+        const ace_queue_item_t *it = s->queue.items + plan->decodes[j];
+        sum_kv += it->prefilled + it->produced;
+    }
+    uint64_t mean_kv = plan->decode_count ? (sum_kv / plan->decode_count) : 0;
+    uint32_t min_kv = s->program->adaptive_min_kv[m_bkt][b_bkt];
+    return mean_kv < min_kv;
+}
+
 static int advance(session_t *s, const ace_queue_plan_t *plan) {
     uint32_t first = NONE, a = plan->prefill, n = plan->decode_count;
-    if (s->batch->serial && a != NONE && n) {
+    int do_serial = (s->batch->serial == 1);
+    if (s->batch->serial == 2 && a != NONE && n)
+        do_serial = adaptive_should_serialize(s, plan);
+    if (do_serial && a != NONE && n) {
         REQUIRE(execute_stages(s,NONE,plan->decodes,n,0,&first) == 0);
         REQUIRE(execute_stages(s,a,NULL,0,plan->chunk,&first) == 0);
     } else {
@@ -614,6 +662,7 @@ static int finish(session_t *s) {
     r->commands = s->device.completed;
 #if ACE_ASYNC_RING
     REQUIRE(!r->decode_steps || r->commands > 0);
+    r->paired_in_flight_ticks = ace_ring_read_prefill_overlap_ticks();
 #else
     REQUIRE(r->commands == r->decode_steps*s->l*s->program->command_count);
 #endif
@@ -678,6 +727,9 @@ static void close_session(session_t *s) {
     free(s->scores); free(s->prob); free(s->normalized);
 #if ACE_ASYNC_RING
     free(s->ring_x_batch); free(s->ring_y_attn);
+#if ACE_CPU_ACE_DECODE && !defined(ACE_HOST_REFERENCE)
+    free(s->dec_ace_x); free(s->dec_ace_y);
+#endif
 #endif
     ace_workspace_destroy(&s->pre_ws);
     for (unsigned j = 0; s->dec_ws && j < s->queue.decode_capacity; ++j)

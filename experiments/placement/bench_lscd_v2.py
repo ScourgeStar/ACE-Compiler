@@ -56,17 +56,12 @@ def make_mixed_tail_requests():
     return reqs
 
 
-def make_balanced_overlap_requests():
-    """4 long-context requests (S=128..140) followed by 4 tail-prompt requests (M=16)
-    so Prefill M=16 latency closely matches concurrent B_dec=4 PIM Decode latency."""
-    specs = [
-        (128, 12), (128, 12), (128, 12), (128, 12),
-        (16, 5), (16, 5), (16, 5), (16, 5),
-    ]
+def make_bal16_requests():
+    """6 Decode-balanced requests (prompt=16, gen=14) pairing M=16 tail Prefill with B_dec=4."""
     reqs = []
-    for i, (plen, gen) in enumerate(specs):
-        prompt = [((i * 41 + j * 17 + 3) % 240) + 1 for j in range(plen)]
-        reqs.append(dict(id=200 + i, prompt=prompt, max_new_tokens=gen, arrival_ns=0))
+    for i in range(6):
+        prompt = [((i * 41 + j * 17 + 3) % 240) + 1 for j in range(16)]
+        reqs.append(dict(id=200 + i, prompt=prompt, max_new_tokens=14, arrival_ns=0))
     return reqs
 
 
@@ -82,6 +77,7 @@ def extract_row(name, rep, mode):
     ref_wait = sum(c["WaitRefreshTicks"] for c in dev["channels"]) / 1e6
     act_us = rc.get("pimActiveWindowTicks", 0) / 1e6
     ovlp_us = rc.get("pimTrueOverlapTicks", 0) / 1e6
+    pre_ovlp_us = rc.get("pimPrefillOverlapTicks", 0) / 1e6
     return dict(
         case=name, mode=mode, roi_us=roi_us,
         ttft_us=rep["metrics"]["ttft_ns"]["mean"] / 1000.0,
@@ -89,11 +85,14 @@ def extract_row(name, rep, mode):
         tps=rep["metrics"]["output_tokens_per_s"],
         host_blocked=host_blk,
         row_conflicts=row_conf,
+        l2_writebacks=int(summary["roi_metrics"].get("l2_writebacks", 0)),
         pim_matrix_kb=m_bytes / 1024.0,
         pim_ref_wait_us=ref_wait,
         active_us=act_us,
         overlap_us=ovlp_us,
         overlap_pct=(100.0 * ovlp_us / act_us) if act_us > 0 else 0.0,
+        prefill_overlap_us=pre_ovlp_us,
+        prefill_overlap_pct=(100.0 * pre_ovlp_us / act_us) if act_us > 0 else 0.0,
         wait_us=rc.get("pimHostWaitTicks", 0) / 1e6,
         matrix_ops=dev["matrix_ops"],
         commands=rep["execution"]["commands"],
@@ -117,7 +116,8 @@ def run_suite(out: Path, sim: Path, jobs: int):
     write(out / "tiny_arr.json", tiny_arr)
 
     tiny_cases = [
-        ("tiny_cpu_v2_tail",       dict(placement="cpu",       fast_runtime=True,  tail_tiles=True),  dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
+        ("tiny_cpu_avx512",        dict(placement="cpu",       fast_runtime=True,  tail_tiles=True),  dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
+        ("tiny_cpu_ace_m16",       dict(placement="cpu_ace",   fast_runtime=True,  tail_tiles=True),  dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
         ("tiny_legacy_shared",     dict(placement="shared",    fast_runtime=False, tail_tiles=False), dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
         ("tiny_legacy_staggered",  dict(placement="staggered", fast_runtime=False, tail_tiles=False), dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
         ("tiny_v2_shared",         dict(placement="shared",    fast_runtime=True,  tail_tiles=False), dict(pim_quantum_divisor=8, pim_cacheable_io=True)),
@@ -134,12 +134,12 @@ def run_suite(out: Path, sim: Path, jobs: int):
     real_batch = [dict(id=r["id"], prompt=r["prompt"], max_new_tokens=r["max_new_tokens"]) for r in real_arr]
     write(out / "real_batch.json", real_batch)
 
-    bal_arr = make_balanced_overlap_requests()
-    write(out / "bal_arr.json", bal_arr)
+    bal16_arr = make_bal16_requests()
+    write(out / "bal16_arr.json", bal16_arr)
 
     real_cases = [
-        ("real_cpu_only",          dict(placement="cpu",       fast_runtime=False, tail_tiles=False), dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
-        ("real_cpu_v2_tail",       dict(placement="cpu",       fast_runtime=True,  tail_tiles=True),  dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
+        ("real_cpu_avx512",        dict(placement="cpu",       fast_runtime=True,  tail_tiles=True),  dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
+        ("real_cpu_ace_m16",       dict(placement="cpu_ace",   fast_runtime=True,  tail_tiles=True),  dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
         ("real_legacy_full_2x2",   dict(placement="full",      fast_runtime=False, tail_tiles=False), dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
         ("real_legacy_shared",     dict(placement="shared",    fast_runtime=False, tail_tiles=False), dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
         ("real_legacy_staggered",  dict(placement="staggered", fast_runtime=False, tail_tiles=False), dict(pim_quantum_divisor=2, pim_cacheable_io=False)),
@@ -180,22 +180,20 @@ def run_suite(out: Path, sim: Path, jobs: int):
     print(f"PASS GATE real_8L_v2_tail_lscd: max_abs_logits={gate_r['reference']['max_abs_logits']:.2e} "
           f"max_abs_kv={gate_r['reference']['max_abs_kv']:.2e} greedy=100%", flush=True)
 
-    # Schedule all timed gem5 O3 replays (stable_argv=False avoids tmp/cwd churn)
+    # Schedule all timed gem5 O3 replays with stable_argv=True (fixed-path experimental hygiene)
     tasks = []
     for name, _, rkw in tiny_cases:
         for mode in ("serial", "cross"):
             tasks.append(("tiny", name, mode, out / name / "model", out / "tiny_arr.json", 3, 2, rkw))
     for name, _, rkw in real_cases:
-        if name == "real_cpu_only":
-            continue  # Unoptimized scalar CPU baseline >400ms; fair AVX10+Tail CPU baseline is real_cpu_v2_tail
         for mode in ("serial", "cross"):
             tasks.append(("real_8l", name, mode, out / name / "model", out / "real_arr.json", 5, 4, rkw))
     for name, _, rkw in real_cases:
-        if name in ("real_cpu_v2_tail", "real_v2_full_2x2", "real_v2_shared",
-                    "real_v2_staggered_lscd", "real_v2_selective_l0"):
+        if name in ("real_cpu_avx512", "real_cpu_ace_m16", "real_v2_full_2x2",
+                    "real_v2_shared", "real_v2_staggered_lscd", "real_v2_selective_l0"):
             for mode in ("serial", "cross"):
-                tasks.append(("balanced", name.replace("real_", "bal_"), mode,
-                              out / name / "model", out / "bal_arr.json", 5, 4, rkw))
+                tasks.append(("bal16", name.replace("real_", "bal16_"), mode,
+                              out / name / "model", out / "bal16_arr.json", 5, 4, rkw))
 
     def worker(t):
         import shutil
@@ -210,28 +208,28 @@ def run_suite(out: Path, sim: Path, jobs: int):
             shutil.rmtree(dest)
         rep = replay(model_dir, arr, dest, engine="gem5", slots=slots,
                      decode_batch=db, policy=mode, memory_gib=2, pim_detail=True,
-                     stable_argv=False, max_ticks=TICKS, simulator=sim, **rkw)
+                     stable_argv=True, max_ticks=TICKS, simulator=sim, **rkw)
         rep["_dir"] = str(dest)
         return grp, extract_row(name, rep, mode)
 
-    rows = {"tiny": [], "real_8l": [], "balanced": []}
+    rows = {"tiny": [], "real_8l": [], "bal16": []}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for grp, row in pool.map(worker, tasks):
             rows[grp].append(row)
             print(f"DONE [{grp:8s}] {row['case']:24s} {row['mode']:6s} roi={row['roi_us']:9.2f}us "
-                  f"act={row['active_us']:7.2f}us ovlp={row['overlap_us']:7.2f}us({row['overlap_pct']:4.1f}%) "
+                  f"act={row['active_us']:7.2f}us pre_ovlp={row['prefill_overlap_us']:7.2f}us({row['prefill_overlap_pct']:4.1f}%) "
                   f"blk={row['host_blocked']:5d} mops={row['matrix_ops']:7d} ttft={row['ttft_us']:7.1f}us tpot={row['tpot_us']:6.1f}us",
                   flush=True)
 
     write(out / "summary_v2.json", rows)
-    for grp in ("tiny", "real_8l", "balanced"):
+    for grp in ("tiny", "real_8l", "bal16"):
         print(f"\n=== {grp.upper()} SUMMARY ===")
         print(f"{'Case':24s} {'Mode':6s} {'ROI(us)':>10s} {'TTFT(us)':>9s} {'TPOT(us)':>8s} "
-              f"{'Act(us)':>8s} {'Ovlp(us)':>8s} {'Ovlp%':>6s} {'Blk':>6s} {'RowC':>6s} {'MatKB':>8s} {'WtRatio':>7s}")
+              f"{'Act(us)':>8s} {'PreOvlp':>8s} {'Pre%':>6s} {'Blk':>6s} {'RowC':>6s} {'MatKB':>8s} {'WtRatio':>7s}")
         for r in rows[grp]:
             wt_ratio = 1.0 + (r["replica_bytes"] / r["proj_bytes"] if r["proj_bytes"] else 0.0)
             print(f"{r['case']:24s} {r['mode']:6s} {r['roi_us']:10.2f} {r['ttft_us']:9.1f} "
-                  f"{r['tpot_us']:8.1f} {r['active_us']:8.2f} {r['overlap_us']:8.2f} {r['overlap_pct']:5.1f}% "
+                  f"{r['tpot_us']:8.1f} {r['active_us']:8.2f} {r['prefill_overlap_us']:8.2f} {r['prefill_overlap_pct']:5.1f}% "
                   f"{r['host_blocked']:6d} {r['row_conflicts']:6d} {r['pim_matrix_kb']:8.1f} {wt_ratio:6.3f}x")
 
 

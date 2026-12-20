@@ -69,6 +69,7 @@ DETAIL_COUNTERS = (
 RING_COUNTERS = (
     "pimRingCommands", "pimMultiVecOps", "pimCoherenceTicks",
     "pimActiveWindowTicks", "pimHostWaitTicks", "pimTrueOverlapTicks",
+    "pimPrefillOverlapTicks",
 )
 
 
@@ -389,6 +390,8 @@ def parse_stats_block(stats_path: Path, n_ch: int = 4, block_idx: int = 1) -> di
         "committed_insts": g(r"^board\.processor\.cores\.core\.commitStats0\.numInsts\s+([0-9eE.+-]+)"),
         "l1d_hit_rate": (100.0 * l1h / (l1h + l1m)) if (l1h + l1m) > 0 else 0.0,
         "l2_hit_rate": (100.0 * l2h / (l2h + l2m)) if (l2h + l2m) > 0 else 0.0,
+        "l2_misses": l2m,
+        "l2_writebacks": g(r"^board\.cache_hierarchy\.l2cache\.writebacks::total\s+([0-9eE.+-]+)"),
         "dram_read_bytes_total": s(r"^board\.memory\.mem_ctrl\d*\.dram\.bytesRead::total\s+([0-9eE.+-]+)"),
         "dram_write_bytes_total": s(r"^board\.memory\.mem_ctrl\d*\.dram\.bytesWritten::total\s+([0-9eE.+-]+)"),
         "dram_read_bytes_per_ch": per_ch(r"bytesRead::total"),

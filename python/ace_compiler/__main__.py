@@ -43,9 +43,15 @@ def main():
     plan = actions.add_parser("memory-plan", help="check CPU and PIM capacity without compiling weights")
     plan.add_argument("--config", type=Path, required=True)
     plan.add_argument("--verify", action="store_true", help="budget for logit and KV capture")
+    plan.add_argument("--fast-runtime", action="store_true",
+                      help="include Depth-64 async ring vector buffers in capacity planning")
     for command in (compile_model, plan):
-        command.add_argument("--placement", choices=("cpu", "full", "shared", "grouped", "staggered", "selective"),
+        command.add_argument("--placement", choices=("cpu", "cpu_ace", "full", "shared", "grouped", "staggered", "selective"),
                              help="use one CPU prefix and compile an explicit weight placement")
+        command.add_argument("--group-size", default="1",
+                             help="layers per channel group (1, 2, 4, ..., or 'half' for L/2)")
+        command.add_argument("--layer-skew", type=int,
+                             help="explicit cross-layer stagger distance in [0, L)")
         command.add_argument("--replica-budget-bytes", type=int, help="persistent CPU projection budget")
         command.add_argument("--benefits", type=Path, help="JSON nonnegative scores, seven per layer")
     for command in (execute, timed, plan):
@@ -53,7 +59,7 @@ def main():
     for command in (execute, timed, live):
         command.add_argument("--bundle", required=True, type=Path)
         command.add_argument("--out", required=True, type=Path, help="new results directory")
-        command.add_argument("--policy", choices=("cross", "serial"), default="cross")
+        command.add_argument("--policy", choices=("cross", "serial", "adaptive"), default="cross")
         command.add_argument("--engine", choices=("host", "sde") if command == live else ("host", "sde", "gem5"),
                              default="sde" if command == execute else "host")
     for command in (execute, timed, plan, live):
@@ -78,21 +84,25 @@ def main():
             if a.placement != "selective" and (a.replica_budget_bytes is not None or a.benefits):
                 parser.error("replica budget and benefits require --placement selective")
             benefits = read(a.benefits) if a.benefits else None
+            gs = "half" if a.group_size == "half" else int(a.group_size)
         if a.action == "build":
             if not a.config and not a.model:
                 parser.error("build requires --model or --config (synthetic weights)")
             response = build(a.config, a.model, a.out, a.ace_opt, placement=a.placement,
                              replica_budget_bytes=a.replica_budget_bytes, benefits=benefits,
-                             fast_runtime=a.fast_runtime, tail_tiles=a.tail_tiles)
+                             fast_runtime=a.fast_runtime, tail_tiles=a.tail_tiles,
+                             group_size=gs, layer_skew=a.layer_skew)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             requests = read_requests(a.requests, cfg, a.tokenizer)
             args = (cfg, requests, a.slots, a.verify, a.decode_batch, a.memory_gib)
             if a.placement == "selective" and a.replica_budget_bytes is None:
-                response = fit_replicas(*args, benefits=benefits)
+                response = fit_replicas(*args, benefits=benefits, fast_runtime=a.fast_runtime)
             else:
-                p = plan_placement(cfg, a.placement, a.replica_budget_bytes, benefits) if a.placement else None
-                response = prepare_batch(*args, placement=p)
+                p = (plan_placement(cfg, a.placement, a.replica_budget_bytes, benefits,
+                                    group_size=gs, layer_skew=a.layer_skew)
+                     if a.placement else None)
+                response = prepare_batch(*args, placement=p, fast_runtime=a.fast_runtime)
         elif a.action == "graph":
             from .graph import expand_graph, execution_from_result
             from .pipeline import compile_kernels
