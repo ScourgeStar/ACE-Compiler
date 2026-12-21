@@ -29,8 +29,26 @@ def project(x, w, name, prefill):
     return linear(x, w[name], prefill, w.get(name + "_bias"))
 
 
+def output_projection(x, weight, prefill, residual, tp):
+    """Logical row-major K splits. No packed layout or runtime code is shared."""
+    if not prefill or tp == 1:
+        return linear(x, weight, prefill, residual)
+    width = len(weight) // tp
+    if tp not in (2, 4) or width * tp != len(weight) or width % 2:
+        raise ValueError("invalid BF16 pair split")
+    result = np.zeros_like(residual)
+    # Read rows individually to retain the bounded-memory checkpoint reader.
+    for start in range(0, len(weight), width):
+        local = np.zeros_like(residual)
+        for k in range(start, start + width, 2):
+            local += x[:, k:k+1] * weight[k] + x[:, k+1:k+2] * weight[k+1]
+        result += local
+    return result + residual
+
+
 class Reference:
-    def __init__(self, cfg, weights):
+    def __init__(self, cfg, weights, tensor_parallel=1):
+        self.tp = tensor_parallel
         family = cfg["model_type"]
         if family not in ("llama", "qwen2") or cfg.get("num_local_experts", 1) != 1:
             raise ValueError("expected a dense llama or qwen2 config")
@@ -124,12 +142,12 @@ class Reference:
                 cache[layer, 0, start:end] = bf16(k.reshape(len(x), self.kv))
                 cache[layer, 1, start:end] = bf16(project(z, w, "v", prefill))
                 attn = self.attention(q, cache[layer], start, prefill)
-                x = linear(attn, w["o"], prefill, x)
+                x = output_projection(attn, w["o"], prefill, x, self.tp)
                 z = self.rms(x, w["ffn_norm"])
                 gate = linear(z, w["gate"], prefill)
                 up = linear(z, w["up"], prefill)
                 exp = np.exp(-gate.astype(np.float64)).astype(np.float32)
-                x = linear(bf16((gate / (1.0 + exp)) * up), w["down"], prefill, x)
+                x = output_projection(bf16((gate / (1.0 + exp)) * up), w["down"], prefill, x, self.tp)
             logits[step] = linear(self.rms(x[-1:], self.final_norm), self.head.T)[0]
             tokens[step] = logits[step].argmax()
             start = end
@@ -180,12 +198,20 @@ def main():
     parser.add_argument("--weights", required=True, type=Path)
     parser.add_argument("--actual", required=True, type=Path)
     parser.add_argument("--atol", type=float, default=1e-2)
+    parser.add_argument("--tensor-parallel", type=int, choices=(1, 2, 4), default=1)
     args = parser.parse_args()
     try:
         if not math.isfinite(args.atol) or args.atol < 0:
             raise ValueError("--atol must be finite and nonnegative")
         cfg = json.loads(args.config.read_text(encoding="utf-8"))
-        result = check(Reference(cfg, args.weights), args.actual, args.atol)
+        model = Reference(cfg, args.weights, args.tensor_parallel)
+        result = check(model, args.actual, args.atol)
+        if args.tensor_parallel > 1:
+            result["tensor_parallel"] = args.tensor_parallel
+            model.tp = 1
+            # The unsplit baseline seeds the residual and accumulates all K
+            # pairs in one pass. Report its drift independently of correctness.
+            result["unsplit_reference"] = check(model, args.actual, args.atol)
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
         result = dict(passed=False, error=str(exc))
     print(json.dumps(result, sort_keys=True, allow_nan=False))

@@ -11,13 +11,15 @@ On `ssh 13950hx`, `~/workspace/gem5` integrates these three patches cleanly on b
 3. `0003-configs-add-ACE-v1.15-SE-O3-Atomic-ROI-evaluation-sc.patch`
    - Adds `configs/ace/se_o3.py` supporting `WORKBEGIN` / `WORKEND` ROI statistics reset/dump and configurable `MatrixOP` latency/throughput sweeps.
 
-### Reproducing all sixteen patches from clean gem5
+### Reproducing all seventeen patches from clean gem5
 
-Use a new worktree in a sibling directory. Run the following from the ACE-Compiler root. The first three patches supply the CPU baseline. Patches 0004–0009 complete the original simulator. Patches 0010–0016 are plain diffs applied in order. A checkout that already has patches 0001–0009 at commit `601bdb9efe7e` only needs the last seven.
+Use a new worktree in a sibling directory. Run the following from the ACE-Compiler root. The first three patches supply the CPU baseline. Patches 0004–0009 complete the original simulator. Patches 0010–0017 are plain diffs applied in order. A checkout that already has patches 0001–0009 at commit `601bdb9efe7e` only needs the last eight.
 
 [Patch 0015](0015-mem-allow-shared-panel-weights-and-reserve-SE-window.patch) adds opcode 4 for immutable BF16 VNNI2 weights, channel mask 3, a relocatable operand window and reservation of its physical pages from the SE allocator. The legacy default base remains half of physical memory. The [placement study](../../experiments/placement/README.md) uses a separate simulator tree and checks both channel groups, panel indexing and address bounds.
 
 [Patch 0016](0016-mem-pim-subquantum-async-ring-gqa-cacheable.patch) adds refresh-aligned sub-quantum packing (`DRAMInterface.pim_quantum_divisor`), per-rank completion callbacks, a Depth-64 asynchronous command ring (`0xA0..0xD0`), multi-vector batched linear (`m_eff=1..64`) and GQA multi-vector attention (`op=5, 6`), cacheable-IO coherence accounting (`pim_cacheable_io`, `pim_clwb_lat_per_line`), and exact picosecond overlap stats (`pimActiveWindowTicks`, `pimHostWaitTicks`, `pimTrueOverlapTicks`, plus Prefill-window markers `0xD8..0xE8` and pure cross-request `pimPrefillOverlapTicks`). Verify with `python3 -B tests/framework/check_pim_ring.py` and `python3 -B -m unittest tests/framework/test_p0_fixes.py`.
+
+[Patch 0017](0017-mem-ignore-software-prefetch-acks-on-functional-reads.patch) excludes queued software prefetch acknowledgements when servicing functional reads. A miss can acknowledge a prefetch hint before the line is filled. Its response has the HasData flag but can overwrite a correct PIM operand with an uninitialized byte. The patch leaves normal data responses, writes and timing arbitration intact. Rebuild gem5 and run `python3 -B -m unittest tests.framework.test_p0_fixes.P0FixesTest.test_4_ring_depth_64_backpressure_gem5`. Two fixed guest executables that previously differed from SDE in 538 and 1,235 bytes respectively matched all 55,540 bytes after the fix, with identical ROI durations and memory counters for each before/after pair.
 
 ```bash
 set -e

@@ -1,0 +1,16 @@
+diff --git a/src/mem/packet_queue.cc b/src/mem/packet_queue.cc
+index d4a8cc33a3..050ff3e66c 100644
+--- a/src/mem/packet_queue.cc
++++ b/src/mem/packet_queue.cc
+@@ -94,5 +94,8 @@ PacketQueue::trySatisfyFunctional(PacketPtr pkt)
+     while (!found && i != transmitList.end()) {
+-        // If the buffered packet contains data, and it overlaps the
+-        // current packet, then update data
+-        found = pkt->trySatisfyFunctional(i->pkt);
++        // On a software-prefetch miss Cache::handleTimingReqMiss
++        // acknowledges the hint before the fill arrives. A SoftPFResp
++        // carries HasData but its payload need not contain memory data.
++        // Do not let it overwrite a functional read from the cache line.
++        if (!pkt->isRead() || i->pkt->cmd != MemCmd::SoftPFResp)
++            found = pkt->trySatisfyFunctional(i->pkt);
+         ++i;

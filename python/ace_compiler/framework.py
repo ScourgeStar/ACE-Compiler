@@ -13,6 +13,8 @@ import tempfile
 
 from .pipeline import compile_decode_ace_kernels, compile_kernels, compile_tail_kernels
 from .placement import plan_placement
+from .prefill import check_backend, execution_grid, grid_layout, set_attention_order, tensor_plan
+from .tensor_kernels import compile_tensor_kernels
 from .requests import read_requests, decode_tokens
 from .weights import normalize_config, prepare_weights
 
@@ -102,9 +104,11 @@ def memory_layout(cfg, slots, capacity, placement=None, *, fast_runtime=False, d
 
 def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_bytes=None,
           benefits=None, fast_runtime=False, tail_tiles=False, group_size=1, layer_skew=None,
-          skip_weights=False):
+          skip_weights=False, tensor_parallel=1):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
+    tensor = tensor_plan(cfg, tensor_parallel)
+    require(not (skip_weights and model), "timing-only builds require a config without a checkpoint")
     require(placement or (replica_budget_bytes is None and benefits is None), "select a placement first")
     require(placement != "cpu_ace" or fast_runtime, "cpu_ace placement requires --fast-runtime")
     weights = (plan_placement(cfg, placement, replica_budget_bytes, benefits,
@@ -116,6 +120,9 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     out.mkdir(parents=True)
     write(out / "config.json", cfg)
     plan = compile_kernels(cfg, out, ace_opt.resolve(), weights)
+    if tensor:
+        plan["tensor"] = tensor
+        write(out / "plan.json", plan)
     if skip_weights:
         (out / "weights.bin").write_bytes(b"ACEZWT00")
     else:
@@ -149,7 +156,11 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
             ROOT / "runtime/ace_nn_ops_avx10.c", "-o", avx_obj], check=True)
         accel_flags.append("-DACE_ENABLE_AVX10_OPS=1")
         accel_objs.append(avx_obj)
-    if tail_tiles:
+    if tensor:
+        accel_flags.append(f"-DACE_TENSOR_PARALLEL={tensor_parallel}")
+        accel_objs.append(ROOT / "runtime/ace_tensor.c")
+        accel_objs.extend(compile_tensor_kernels(cfg, out, ace_opt.resolve(), plan, tensor_parallel))
+    elif tail_tiles:
         tail_objs = compile_tail_kernels(cfg, out, ace_opt.resolve(), plan)
         accel_flags.append("-DACE_TAIL_KERNELS=1")
         accel_objs.extend(tail_objs)
@@ -166,8 +177,14 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
                     ace_opt_sha256=digest(ace_opt), sha256={p: digest(out / p) for p in CURRENT})
     if fast_runtime:
         manifest["fast_runtime"] = True
-    if tail_tiles:
+    if tensor:
+        manifest["tensor_parallel"] = tensor_parallel
+    if skip_weights:
+        manifest.update(source="zero-timing", timing_only=True)
+    if tail_tiles or tensor:
         manifest["tail_tiles"] = True
+    if tail_tiles and not tensor:
+        manifest["attention_order_version"] = 1
     write(out / "manifest.json", manifest)
     return dict(bundle=str(out), source=manifest["source"], model=cfg["model_name"],
                 commands_per_layer=plan["decode_commands_per_layer"])
@@ -180,6 +197,9 @@ def open_bundle(bundle):
         require(manifest["sha256"].get(name) == digest(bundle / name),
                 f"model bundle mismatch: {name}")
     cfg, plan = read(bundle / "config.json"), read(bundle / "plan.json")
+    tensor = tensor_plan(cfg, manifest.get("tensor_parallel", 1))
+    require(plan.get("tensor") == tensor and (not tensor or manifest.get("tail_tiles") is True),
+            "inconsistent compiled tensor plan")
     if "placement" in plan:
         p = plan["placement"]
         require(plan_placement(cfg, p["policy"], p["replica_budget_bytes"], p["benefits"],
@@ -194,7 +214,8 @@ def open_bundle(bundle):
 
 
 def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2,
-                  placement=None, fast_runtime=False, prefill_slice_layers=0):
+                  placement=None, fast_runtime=False, prefill_slice_layers=0,
+                  tensor_parallel=1, prefill_threads=1):
     require(1 <= len(requests) <= 65536 and type(slots) is int and slots > 0,
             "invalid number of requests or slots")
     require(type(decode_batch) is int and decode_batch > 0 and abi in (1, 2),
@@ -209,6 +230,9 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
     layout = memory_layout(cfg, eff_slots, rows + rows % 2, placement,
                            fast_runtime=fast_runtime, decode_batch=min(decode_batch, eff_slots))
     lanes = min(decode_batch, layout["slots"])
+    layout.update(grid_layout(cfg, layout["capacity"], tensor_parallel, prefill_threads))
+    if tensor_parallel > 1:
+        layout["tail_tiles"] = True
     if abi == 1:
         require(layout["arena_bytes"] <= 64 << 20 and lanes == 1 and memory_gib in (None, 2),
                 "legacy bundle requires a 64 MiB window and one decoder, rebuild for ABI 2")
@@ -223,6 +247,7 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
     host = 2*d*v*(2-int(cfg["tie_word_embeddings"])) + layout.get("replica_bytes", layout["projection_bytes"])
     host += layout.get("prefix_bytes", layout["kv_bytes"]) + 2*d*max(d, f) + (64+lanes)*(32*d+12*f+8*h)
     host += 64*8*h*l + 16*d*l + 10*layout["capacity"] + 512*layout["slots"]*l
+    host += layout.get("prefill_workspace_bytes", 0)
     if fast_runtime:
         hq, hkv = cfg["num_attention_heads"], cfg["num_key_value_heads"]
         rx = max(lanes, hq // hkv) * max(d, f, layout["capacity"])
@@ -263,17 +288,21 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
 
 
 def fit_replicas(cfg, requests, slots, capture, decode_batch, memory_gib, benefits=None, *,
-                 fast_runtime=False, prefill_slice_layers=0):
+                 fast_runtime=False, prefill_slice_layers=0, tensor_parallel=1, prefill_threads=1,
+                 group_size=1, layer_skew=None):
     """Fit persistent replicas after reserving both KV regions and CPU workspace."""
     require(memory_gib in GUEST_GIB, "automatic selective placement requires --memory-gib")
-    zero = plan_placement(cfg, "selective", 0)
+    zero = plan_placement(cfg, "selective", 0, group_size=group_size, layer_skew=layer_skew)
     args = (cfg, requests, slots, capture, decode_batch, memory_gib)
     fixed = prepare_batch(*args, placement=zero, fast_runtime=fast_runtime,
+                          tensor_parallel=tensor_parallel, prefill_threads=prefill_threads,
                           prefill_slice_layers=prefill_slice_layers)
     residual = fixed["host_budget_bytes"] - fixed["host_estimate_bytes"]
     budget = min(zero["projection_bytes"], residual)
-    plan = plan_placement(cfg, "selective", budget, benefits)
+    plan = plan_placement(cfg, "selective", budget, benefits,
+                          group_size=group_size, layer_skew=layer_skew)
     layout = prepare_batch(*args, placement=plan, fast_runtime=fast_runtime,
+                           tensor_parallel=tensor_parallel, prefill_threads=prefill_threads,
                            prefill_slice_layers=prefill_slice_layers)
     layout.update(replica_budget_bytes=budget, unallocated_host_bytes=residual-plan["replica_bytes"])
     return layout
@@ -308,6 +337,8 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
         args[0:0] = ["--prefill-threads", str(layout["prefill_threads"])]
     if layout.get("prefill_slice_layers"):
         args[0:0] = ["--prefill-slice-layers", str(layout["prefill_slice_layers"])]
+    if layout.get("attention_order"):
+        args[0:0] = ["--attention-order", layout["attention_order"]]
     if engine == "host":
         command = [bundle / "ace-host", *args]
     elif engine == "sde":
@@ -353,7 +384,10 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
             command[command.index(bundle / "ace-gem5")] = guest
         proc = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT)
     if proc.returncode:
-        raise RuntimeError(f"{engine} failed, see {log}: {log.read_text(errors='replace')[-800:]}")
+        data = log.read_text(errors="replace")
+        # Preserve gem5's panic even when tests clean up their temporary logs.
+        context = data.partition("--- BEGIN LIBC BACKTRACE ---")[0]
+        raise RuntimeError(f"{engine} failed, see {log}: {context[-1500:]}")
     stream = (directory / "gem5/guest.bin") if engine == "gem5" else log
     rows = [line.removeprefix("ACE_RUN_JSON ") for line in stream.read_text().splitlines()
             if line.startswith("ACE_RUN_JSON ")]
@@ -562,6 +596,9 @@ def check_device(directory, cfg, results, requests, execution, layout):
     require(summary["addressed_pim"] and summary["placement"] == layout.get("memory_map", "isolated_ch") and
             summary["dram"] == "ddr5_4ch", "wrong device or memory configuration")
     check_mapping(sim, summary, layout)
+    require(summary.get("num_cores", 1) == layout.get("num_cores", 1)
+            and summary.get("private_l2", False) == layout.get("private_l2", False),
+            "unexpected core count or L2 configuration")
     blocks = (sim / "stats.txt").read_text().split("---------- Begin Simulation Statistics ----------")
     require(len(blocks) > 1, "missing simulation statistics")
     roi = blocks[1].split("---------- End Simulation Statistics", 1)[0]
@@ -581,15 +618,27 @@ def check_device(directory, cfg, results, requests, execution, layout):
     # Layer-weighted padded row counts include cancelled partial prompts.
     ranges = execution.get("layer_ranges")
     row_layers = 0
+    per_core = [0] * layout.get("num_cores", 1)
+    check_grid = layout.get("tensor_parallel", 1) > 1 and layout.get("placement") != "cpu_ace"
     for i, (_, p, _, v) in enumerate(execution["events"]):
         if p:
             begin, end = ranges[i] if ranges else (0, layers)
-            m = (16 if v <= 16 else 32 if v <= 32 else 64) if layout.get("tail_tiles") else 64
+            dispatch = execution_grid(layout, v, end-begin)
+            m = dispatch["padded_rows"]
             row_layers += m * (end - begin)
+            if check_grid:
+                active = dispatch["active_threads"]
+                require(active <= len(per_core), "tensor grid exceeds simulated cores")
+                for core in range(active):
+                    per_core[core] += m * (end-begin) * matrices // (512 * active)
     if layout.get("placement") == "cpu_ace":
         batches = execution.get("decode_batches") or []
         row_layers += layers * sum(((len(b) + 15) // 16) * 16 for b in batches if b)
     require(matrix_ops == row_layers*matrices//512, "ACE work mismatch")
+    if check_grid:
+        observed = [values.get(f"board.processor.cores{i}.core.commitStats0.committedInstType::MatrixOP", 0)
+                    for i in range(len(per_core))]
+        require(observed == per_core, "per-core tensor work differs from compiled grid")
     counters = [{name: values[f"board.memory.mem_ctrl{i}.dram.pim{name}"]
                  for name in ("MacOps", "MatrixBytes", "OpsSubmitted", "ChunksCompleted",
                               "QuantaCompleted", "MaxQuantumTicks", "RefreshDeadlineMisses",
@@ -600,6 +649,7 @@ def check_device(directory, cfg, results, requests, execution, layout):
         require(not any(any(c.values()) for c in counters) and not execution.get("paired_in_flight_ticks")
                 and not any(summary.get("detail_counters", {}).values()), "CPU submitted hardware work")
         return dict(matrix_ops=matrix_ops, pim_macs=0, cpu_decode_macs=macs, rank_jobs=0,
+                    **({"matrix_ops_per_core": observed} if check_grid else {}),
                     roi_begin_tick=summary["roi_begin_tick"], roi_end_tick=summary["roi_end_tick"],
                     channels=counters, detail_counters=summary.get("detail_counters", {}))
     shared = layout.get("memory_map") == "shared_ddr"
@@ -619,6 +669,8 @@ def check_device(directory, cfg, results, requests, execution, layout):
     device = dict(matrix_ops=matrix_ops, pim_macs=macs, rank_jobs=jobs,
                   roi_begin_tick=summary["roi_begin_tick"], roi_end_tick=summary["roi_end_tick"],
                   channels=counters)
+    if check_grid:
+        device["matrix_ops_per_core"] = observed
     if summary.get("ring_counters"):
         rc = summary["ring_counters"]
         if "pimPrefillOverlapTicks" in rc:
@@ -657,24 +709,25 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         verify=False, tokenizer=None, simulator=GEM5, decode_batch=1, memory_gib=None,
         max_ticks=MAX_TICKS, pim_detail=False, pim_quantum_divisor=2,
         pim_cacheable_io=False, num_cores=1, private_l2=False,
-        prefill_threads=1, decode_thread=False, fast_zero_weights=False, prefill_slice_layers=0):
+        prefill_threads=1, decode_thread=False, fast_zero_weights=False, prefill_slice_layers=0,
+        attention_order="fused"):
     """Run new requests without rebuilding the kernels or changing the bundle."""
     require(engine in ("sde", "gem5", "host") and policy in ("cross", "serial", "adaptive"), "invalid execution mode")
     require(0 < max_ticks < 2**64, "invalid simulation tick limit")
     require(not pim_detail or engine == "gem5", "detailed PIM requires gem5")
-    require(prefill_threads in (1, 2, 4), "prefill_threads must be 1, 2, or 4")
     bundle, out = bundle.resolve(), out.resolve()
     cfg, plan, manifest = open_bundle(bundle)
+    tp = check_backend(manifest, engine, fast_zero_weights, verify)
     require(not prefill_slice_layers or manifest.get("prefill_slice_version") == 1,
             "rebuild the bundle for sliced Prefill")
     requests = read_requests(requests_path, cfg, tokenizer)
     fast_rt = bool(manifest.get("fast_runtime"))
     layout = prepare_batch(cfg, requests, slots, verify, decode_batch, memory_gib, manifest["abi"],
-                           plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers)
+                           tensor_parallel=tp, prefill_threads=prefill_threads,
+                           placement=plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers)
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
-    if prefill_threads > 1:
-        layout["prefill_threads"] = prefill_threads
+    set_attention_order(layout, manifest, engine, attention_order)
     if decode_thread:
         layout["decode_thread"] = True
     if fast_zero_weights:
@@ -699,6 +752,8 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
                   rope=manifest.get("rope", "fp32-libm"),
                   bundle_sha256=digest(bundle / "manifest.json"), requests_sha256=digest(out / "requests.json"),
                   policy=policy, engine=engine, memory=layout, verified=False)
+    if fast_zero_weights:
+        report.update(source="zero-timing", timing_only=True)
     require(engine != "host" or "graph_version" in manifest, "host needs a current bundle")
     reference_engine = "host" if engine == "host" else "sde"
     runs = [(reference_engine, policy)]
@@ -724,7 +779,7 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
             if verify:
                 command = [sys.executable, "-B", ROOT / "tests/framework/oracle.py",
                            "--config", bundle / "config.json", "--weights", bundle / "weights.bin",
-                           "--actual", actual]
+                           "--actual", actual, "--tensor-parallel", str(tp)]
                 checked = subprocess.run(command, stdout=subprocess.PIPE, text=True)
                 (out / "oracle.json").write_text(checked.stdout, encoding="utf-8")
                 require(checked.returncode == 0, f"independent model check failed, see {out/'oracle.json'}")
@@ -732,6 +787,10 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
                 require(oracle["passed"], "independent reference mismatch")
                 report["reference"] = {key: oracle[key] for key in
                                        ("atol", "max_abs_logits", "max_abs_kv", "greedy_match")}
+                if tp > 1:
+                    report["reference"]["tensor_parallel"] = tp
+                    report["unsplit_reference"] = {key: oracle["unsplit_reference"][key] for key in
+                                                   ("atol", "max_abs_logits", "max_abs_kv", "greedy_match", "passed")}
         else:
             require(digest(actual) == reference, f"{backend}/{mode} disagrees with the reference run")
         if backend == engine and mode == policy:

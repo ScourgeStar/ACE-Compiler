@@ -1,5 +1,8 @@
 #include "ace/Runtime/ace_inference.h"
 #include "model_kernels.h"
+#ifdef ACE_TENSOR_PARALLEL
+#include "tensor_kernels.h"
+#endif
 #ifdef ACE_TAIL_KERNELS
 #include "tail_kernels.h"
 #endif
@@ -158,12 +161,21 @@ int main(int argc, char **argv) {
     uint32_t slice_layers = 0;
     while (argi < argc) {
         if (!strcmp(argv[argi], "--prefill-threads") && argi + 1 < argc) {
-            unsigned pt = (unsigned)strtoul(argv[argi + 1], NULL, 10);
-            if (pt != 1 && pt != 2 && pt != 4) {
-                fprintf(stderr, "ace-run: --prefill-threads must be 1, 2, or 4\n");
+            char *end;
+            errno = 0;
+            unsigned long pt = strtoul(argv[argi + 1], &end, 10);
+            if (errno || *end || (pt != 1 && pt != 2 && pt != 4 && pt != 8)) {
+                fprintf(stderr, "ace-run: invalid Prefill thread count\n");
                 return EXIT_FAILURE;
             }
             ace_prefill_threads = pt;
+            argi += 2;
+        } else if (!strcmp(argv[argi], "--attention-order") && argi + 1 < argc) {
+            const char *order = argv[argi+1];
+            if (!strcmp(order, "zigzag")) ace_attention_order = ACE_ATTN_ZIGZAG;
+            else if (!strcmp(order, "contiguous")) ace_attention_order = ACE_ATTN_CONTIGUOUS;
+            else if (!strcmp(order, "fused")) ace_attention_order = ACE_ATTN_FUSED;
+            else return EXIT_FAILURE;
             argi += 2;
         } else if (!strcmp(argv[argi], "--prefill-slice-layers") && argi + 1 < argc) {
             const char *arg = argv[argi+1];
@@ -189,7 +201,7 @@ int main(int argc, char **argv) {
     int replay = rem == 4 && !strcmp(rargv[0], "--replay");
     int live = rem == 2 && !strcmp(rargv[0], "--live");
     if (!live && !replay && (rem != 3 || !strcmp(rargv[0], rargv[2]) || !strcmp(rargv[1], rargv[2]))) {
-        fprintf(stderr, "Usage: ace-run [--prefill-slice-layers K] [--prefill-threads 1|2|4] [--decode-thread] WEIGHTS REQUESTS OUTPUT\n");
+        fprintf(stderr, "Usage: ace-run [--prefill-slice-layers K] [--prefill-threads 1|2|4|8] [--attention-order fused|contiguous|zigzag] [--decode-thread] WEIGHTS REQUESTS OUTPUT\n");
         return EXIT_FAILURE;
     }
     if (*(const unsigned char *)&one != 1) {
@@ -198,6 +210,9 @@ int main(int argc, char **argv) {
     }
     const ace_program_t program = {
         .cfg=model_get_model_config(), .kernels=model_get_kernel_table(),
+#ifdef ACE_TENSOR_PARALLEL
+        .tensor_m16=&ace_tensor_m16, .tensor_m32=&ace_tensor_m32, .tensor_m64=&ace_tensor_m64,
+#endif
 #if defined(ACE_TAIL_KERNELS) && !defined(ACE_HOST_REFERENCE)
         .kernels_m16=model_m16_get_kernel_table(),
         .kernels_m32=model_m32_get_kernel_table(),

@@ -1,0 +1,164 @@
+#include "ace/Runtime/ace_tensor.h"
+#include "ace/Runtime/ace_addressed_pim.h"
+
+#include <stdlib.h>
+
+#ifdef ACE_EXECUTION_GRAPH
+#include "ace/Runtime/ace_graph.h"
+#define TP_EVENT(op) do { \
+    if (tid == 0 && job->ws->graph && ace_graph_node(job->ws->graph, ACE_G_P_##op)) abort(); \
+} while (0)
+#else
+#define TP_EVENT(op) ((void)0)
+#endif
+
+static void check_grid(const ace_tensor_job_t *job, unsigned tid) {
+    const ace_model_config_t *c = job->cfg;
+    const ace_prefill_prefix_t *p = job->prefix;
+    const int tp = job->tp, groups = job->groups;
+    if ((tp != 2 && tp != 4) || (groups != 1 && groups != 2 && groups != 4) ||
+        tid >= (unsigned)(tp * groups) || c->chunk_m % (16 * groups) ||
+        (c->chunk_m != 16 && c->chunk_m != 32 && c->chunk_m != 64) ||
+        c->num_kv_heads <= 0 || c->num_kv_heads % tp ||
+        c->num_q_heads < c->num_kv_heads || c->num_q_heads % c->num_kv_heads ||
+        c->head_dim <= 0 || c->head_dim % 2 ||
+        c->num_q_heads * c->head_dim != c->hidden_size ||
+        c->hidden_size % (32 * tp) || c->intermediate_size % (32 * tp) ||
+        (c->num_kv_heads * c->head_dim) % (32 * tp) ||
+        !job->partial || !p || !p->k || !p->v || p->capacity % 2 ||
+        job->valid <= 0 || job->valid > c->chunk_m || job->pos_offset < 0 ||
+        p->rows != job->pos_offset || job->pos_offset > p->capacity - job->valid)
+        abort();
+}
+
+/* Each worker owns complete rows during both reductions and RMSNorm.
+ * Rank order is fixed, independent of the order in which cores finish. */
+static void reduce_and_norm(const ace_tensor_job_t *job, int phase, unsigned tid) {
+    const ace_model_config_t *c = job->cfg;
+    const int rows = c->chunk_m / (job->groups * job->tp);
+    const size_t count = (size_t)rows * c->hidden_size;
+    const size_t start = tid * count;
+    const size_t stride = (size_t)c->chunk_m * c->hidden_size;
+    const float *input = job->h_in;
+    const float *gamma = job->weights->rms_attn_w;
+    if (phase != ACE_TP_NORM) {
+        const int down = phase == ACE_TP_REDUCE_DOWN;
+        const float *residual = down ? job->ws->h_mid_fp32 : job->h_in;
+        float *output = down ? job->h_out : job->ws->h_mid_fp32;
+        for (size_t i = start; i < start + count; ++i) {
+            float sum = job->partial[i];
+            for (int rank = 1; rank < job->tp; ++rank)
+                sum += job->partial[(size_t)rank * stride + i];
+            output[i] = sum + residual[i];
+        }
+        if (down) {
+            TP_EVENT(DOWN);
+            return;
+        }
+        TP_EVENT(O);
+        input = output;
+        gamma = job->weights->rms_ffn_w;
+    }
+    uint16_t *x = job->ws->x_norm_bf16 + start;
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_rmsnorm_fp32_to_bf16_avx10(input + start, gamma, x, rows, c->hidden_size, c->rms_norm_eps);
+#else
+    ace_rmsnorm_fp32_to_bf16(input + start, gamma, x, rows, c->hidden_size, c->rms_norm_eps);
+#endif
+    if (phase == ACE_TP_NORM) TP_EVENT(RMS);
+    else TP_EVENT(FFN_NORM);
+}
+
+/* Every rank owns a disjoint set of complete GQA groups. The activation
+ * buffers are contiguous [row group, rank, local M, local width] views.
+ * The published cache retains its original capacity and panel32 layout. */
+static void attention(const ace_tensor_job_t *job, int phase, unsigned tid, int rank,
+                      int r0, float *partial, uint16_t *k_local, uint16_t *v_local,
+                      float *scores) {
+    ace_model_config_t c = *job->cfg;
+    c.chunk_m /= job->groups;
+    c.num_q_heads /= job->tp;
+    c.num_kv_heads /= job->tp;
+    const int q = c.num_q_heads * c.head_dim;
+    const int kv = c.num_kv_heads * c.head_dim;
+    const size_t base = (size_t)tid * c.chunk_m;
+    const int pos = job->pos_offset + r0;
+    int valid = job->valid - r0;
+    if (valid < 0) valid = 0;
+    if (valid > c.chunk_m) valid = c.chunk_m;
+
+    ace_layer_workspace_t ws = *job->ws;
+    ws.x_norm_bf16 += (size_t)r0 * c.hidden_size;
+    ws.q_fp32 += base * q;
+    ws.k_fp32 += base * kv;
+    ws.v_scratch_fp32 += base * kv;
+    ws.attn_fp32 += base * q;
+    ws.attn_bf16 += base * q;
+    ace_prefill_prefix_t prefix = *job->prefix;
+    const size_t cache_offset = ace_panel32_index(prefix.capacity, 0, rank * kv);
+    prefix.k += cache_offset;
+    prefix.v += cache_offset;
+
+    if (phase == ACE_TP_QKV) {
+        ace_layer_weights_t w = *job->weights;
+        w.w_q_vnni += (size_t)rank * q * c.hidden_size;
+        w.w_k_vnni += (size_t)rank * kv * c.hidden_size;
+        w.w_v_vnni += (size_t)rank * kv * c.hidden_size;
+        if (c.has_qkv_bias) {
+            w.b_q += rank * q;
+            w.b_k += rank * kv;
+            w.b_v += rank * kv;
+        }
+        ace_slice_qkv(&c, &job->kernels->projections, &w, &ws, &prefix, pos, valid,
+                      k_local, v_local, tid == 0);
+        /* Only another row group can own earlier rows of these heads. */
+        if (job->groups > 1) return;
+    }
+    ace_slice_attention(&c, &ws, &prefix, pos, valid, scores, tid == 0);
+    const uint16_t *wo = job->weights->w_o_vnni + ace_panel32_index(c.hidden_size, rank * q, 0);
+    job->kernels->o_partial(ws.attn_bf16, ws.attn_bf16, partial, wo);
+}
+
+static void ffn(const ace_tensor_job_t *job, unsigned tid, int rank, int r0, float *partial) {
+    const ace_model_config_t *c = job->cfg;
+    const ace_layer_kernel_table_t *kt = &job->kernels->projections;
+    const int rows = c->chunk_m / job->groups;
+    const int width = c->intermediate_size / job->tp;
+    const size_t base = (size_t)tid * rows * width;
+    const size_t col_offset = (size_t)rank * width * c->hidden_size;
+    const uint16_t *x = job->ws->x_norm_bf16 + (size_t)r0 * c->hidden_size;
+    float *gate = job->ws->gate_fp32 + base;
+    float *up = job->ws->up_fp32 + base;
+    uint16_t *swiglu = job->ws->swiglu_bf16 + base;
+    kt->gate_proj(x, x, gate, job->weights->w_gate_vnni + col_offset);
+    TP_EVENT(GATE);
+    kt->up_proj(x, x, up, job->weights->w_up_vnni + col_offset);
+    TP_EVENT(UP);
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_swiglu_fp32_to_bf16_avx10(gate, up, swiglu, rows, width);
+#else
+    ace_swiglu_fp32_to_bf16(gate, up, swiglu, rows, width);
+#endif
+    TP_EVENT(SWIGLU);
+    const size_t k_offset = ace_panel32_index(c->intermediate_size, rank * width, 0);
+    job->kernels->down_partial(swiglu, swiglu, partial, job->weights->w_down_vnni + k_offset);
+}
+
+void ace_tensor_phase(const ace_tensor_job_t *job, int phase, unsigned tid,
+                      uint16_t *k_local, uint16_t *v_local, float *scores) {
+    if (phase == ACE_TP_NORM) check_grid(job, tid);
+    if (phase == ACE_TP_NORM || phase == ACE_TP_REDUCE_O || phase == ACE_TP_REDUCE_DOWN) {
+        reduce_and_norm(job, phase, tid);
+        return;
+    }
+    const int rank = (int)tid % job->tp;
+    const int r0 = ((int)tid / job->tp) * (job->cfg->chunk_m / job->groups);
+    const size_t start = ((size_t)rank * job->cfg->chunk_m + r0) * job->cfg->hidden_size;
+    float *partial = job->partial + start;
+    if (phase == ACE_TP_QKV || (phase == ACE_TP_ATTN_O && job->groups > 1))
+        attention(job, phase, tid, rank, r0, partial, k_local, v_local, scores);
+    else if (phase == ACE_TP_FFN)
+        ffn(job, tid, rank, r0, partial);
+    else
+        abort();
+}

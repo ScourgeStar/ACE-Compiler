@@ -179,9 +179,16 @@ def expand_execution(plan, requests, report):
     """
     from itertools import zip_longest
     from .framework import audit_execution, require, serial_epoch
+    from .prefill import execution_grid
     from .replay import _audit
 
     outputs, stats, layout = report["requests"], report["execution"], report["memory"]
+    if "tensor" in plan:
+        tp = plan["tensor"]["degree"]
+        require(layout.get("tensor_parallel") == tp and layout.get("tail_tiles")
+                and layout.get("partial_bytes") == plan["tensor"]["partial_bytes"]
+                and layout.get("prefill_threads") in (tp, 2*tp, 4*tp)
+                and layout["prefill_threads"] <= 8, "inconsistent tensor execution grid")
     mode_code = {"cross": 0, "serial": 1, "adaptive": 2}[report["policy"]]
     host = report["engine"] == "host"
     ids = [r["id"] for r in requests]
@@ -210,6 +217,8 @@ def expand_execution(plan, requests, report):
         for decoder in batch:
             dec[decoder].append(epoch)
         record = dict(epoch=epoch, prefill=rid, rows=size, decodes=batch)
+        if rid and layout.get("prefill_threads", 1) > 1:
+            record["prefill_dispatch"] = execution_grid(layout, size, end-begin)
         if ranges is not None:
             record.update(layer_begin=begin, layer_end=end)
         if "placement" in plan:

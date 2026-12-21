@@ -1,5 +1,6 @@
 #include "ace/Runtime/ace_hetero_runtime.h"
 #include "ace/Runtime/ace_addressed_pim.h"
+#include "ace/Runtime/ace_tensor.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -322,16 +323,10 @@ void ace_prefill_slice_phase_a(const ace_model_config_t *sub_cfg,
                                int emit_events) {
     const int M = sub_cfg->chunk_m;
     const int D = sub_cfg->hidden_size;
-    const int Hq = sub_cfg->num_q_heads;
-    const int Hkv = sub_cfg->num_kv_heads;
-    const int dh = sub_cfg->head_dim;
-    const int kv_dim = Hkv * dh;
+    const int kv_dim = sub_cfg->num_kv_heads * sub_cfg->head_dim;
 
     const float *h_in_s = h_in_fp32 + (size_t)r0 * D;
     uint16_t *x_norm_s = ws->x_norm_bf16 + (size_t)r0 * D;
-    float *q_s = ws->q_fp32 + (size_t)r0 * D;
-    float *k_s = ws->k_fp32 + (size_t)r0 * kv_dim;
-    float *v_scr_s = ws->v_scratch_fp32 + (size_t)r0 * kv_dim;
 
 #ifdef ACE_ENABLE_AVX10_OPS
     ace_rmsnorm_fp32_to_bf16_avx10(h_in_s, w->rms_attn_w, x_norm_s, M, D, sub_cfg->rms_norm_eps);
@@ -339,6 +334,29 @@ void ace_prefill_slice_phase_a(const ace_model_config_t *sub_cfg,
     ace_rmsnorm_fp32_to_bf16(h_in_s, w->rms_attn_w, x_norm_s, M, D, sub_cfg->rms_norm_eps);
 #endif
     if (emit_events) PREFILL_EVENT(RMS);
+
+    ace_layer_workspace_t slice = *ws;
+    slice.x_norm_bf16 = x_norm_s;
+    slice.q_fp32 += (size_t)r0 * D;
+    slice.k_fp32 += (size_t)r0 * kv_dim;
+    slice.v_scratch_fp32 += (size_t)r0 * kv_dim;
+    ace_slice_qkv(sub_cfg, sub_kt, w, &slice, prefix, pos_offset + r0,
+                  local_valid, k_local, v_local, emit_events);
+}
+
+void ace_slice_qkv(const ace_model_config_t *sub_cfg, const ace_layer_kernel_table_t *sub_kt,
+                   const ace_layer_weights_t *w, ace_layer_workspace_t *ws,
+                   ace_prefill_prefix_t *prefix, int pos_offset, int local_valid,
+                   uint16_t *k_local, uint16_t *v_local, int emit_events) {
+    const int M = sub_cfg->chunk_m;
+    const int Hq = sub_cfg->num_q_heads;
+    const int Hkv = sub_cfg->num_kv_heads;
+    const int dh = sub_cfg->head_dim;
+    const int kv_dim = Hkv * dh;
+    uint16_t *x_norm_s = ws->x_norm_bf16;
+    float *q_s = ws->q_fp32;
+    float *k_s = ws->k_fp32;
+    float *v_scr_s = ws->v_scratch_fp32;
 
     if (sub_cfg->has_qkv_bias && sub_kt->q_proj_bias)
         sub_kt->q_proj_bias(x_norm_s, x_norm_s, q_s, w->w_q_vnni, w->b_q);
@@ -358,8 +376,8 @@ void ace_prefill_slice_phase_a(const ace_model_config_t *sub_cfg,
         sub_kt->v_proj_nobias(x_norm_s, x_norm_s, v_scr_s, w->w_v_vnni, v_local);
     if (emit_events) PREFILL_EVENT(V);
 
-    ace_rope_inplace_fp32(q_s, M, Hq, dh, pos_offset + r0, sub_cfg->rope_theta);
-    ace_rope_inplace_fp32(k_s, M, Hkv, dh, pos_offset + r0, sub_cfg->rope_theta);
+    ace_rope_inplace_fp32(q_s, M, Hq, dh, pos_offset, sub_cfg->rope_theta);
+    ace_rope_inplace_fp32(k_s, M, Hkv, dh, pos_offset, sub_cfg->rope_theta);
     if (emit_events) PREFILL_EVENT(ROPE);
 
 #ifdef ACE_ENABLE_AVX10_OPS
@@ -371,7 +389,7 @@ void ace_prefill_slice_phase_a(const ace_model_config_t *sub_cfg,
 
     /* Publish disjoint row-pairs directly into prefix->k and prefix->v before barrier. */
     for (int i = 0; i < local_valid; ++i) {
-        int t = pos_offset + r0 + i;
+        int t = pos_offset + i;
         for (int n = 0; n < kv_dim; ++n) {
             size_t src = ace_panel32_index(M, i, n);
             size_t dst = ace_panel32_index(prefix->capacity, t, n);
@@ -379,6 +397,108 @@ void ace_prefill_slice_phase_a(const ace_model_config_t *sub_cfg,
             prefix->v[dst] = v_local[src];
         }
     }
+}
+
+static void attention_row(const ace_model_config_t *sub_cfg, ace_layer_workspace_t *ws,
+                          const ace_prefill_prefix_t *prefix, int pos_offset, int i,
+                          float scale, float *scores) {
+    const int Hq = sub_cfg->num_q_heads;
+    const int Hkv = sub_cfg->num_kv_heads;
+    const int dh = sub_cfg->head_dim;
+    const float *q_s = ws->q_fp32;
+    float *attn_f_s = ws->attn_fp32;
+    uint16_t *attn_b_s = ws->attn_bf16;
+    int t = pos_offset + i;
+    for (int h = 0; h < Hq; ++h) {
+        int col = (h / (Hq / Hkv)) * dh;
+        int q = (i * Hq + h) * dh;
+        float peak = -INFINITY;
+        for (int j = 0; j <= t; ++j) {
+#ifdef ACE_ENABLE_AVX10_OPS
+            float dot = ace_dot_fp32_bf16_panel_avx10(q_s + q, prefix->k,
+                                                      (unsigned)prefix->capacity,
+                                                      (unsigned)j, (unsigned)col,
+                                                      (unsigned)dh);
+#else
+            float dot = 0.0f;
+            for (int a = 0; a < dh; ++a) {
+                size_t ix = ace_panel32_index(prefix->capacity, j, col + a);
+                dot += q_s[q + a] * ace_bf16_to_fp32(prefix->k[ix]);
+            }
+#endif
+            scores[j] = dot * scale;
+            if (scores[j] > peak) peak = scores[j];
+        }
+        float denom = 0.0f;
+        for (int j = 0; j <= t; ++j) {
+            scores[j] = expf(scores[j] - peak);
+            denom += scores[j];
+        }
+        float inv = 1.0f / denom;
+#ifdef ACE_ENABLE_AVX10_OPS
+        memset(attn_f_s + q, 0, (size_t)dh * sizeof(float));
+        for (int j = 0; j <= t; ++j)
+            ace_axpy_bf16_panel_avx10(attn_f_s + q, scores[j] * inv, prefix->v,
+                                      (unsigned)prefix->capacity, (unsigned)j,
+                                      (unsigned)col, (unsigned)dh);
+        for (int a = 0; a < dh; ++a)
+            attn_b_s[q + a] = ace_fp32_to_bf16_rne(attn_f_s[q + a]);
+#else
+        for (int a = 0; a < dh; ++a) {
+            float sum = 0.0f;
+            for (int j = 0; j <= t; ++j) {
+                size_t ix = ace_panel32_index(prefix->capacity, j, col + a);
+                sum += (scores[j] * inv) * ace_bf16_to_fp32(prefix->v[ix]);
+            }
+            attn_f_s[q + a] = sum;
+            attn_b_s[q + a] = ace_fp32_to_bf16_rne(sum);
+        }
+#endif
+    }
+}
+
+void ace_slice_attention(const ace_model_config_t *sub_cfg, ace_layer_workspace_t *ws,
+                         const ace_prefill_prefix_t *prefix, int pos_offset,
+                         int local_valid, float *scores, int emit_events) {
+    const int M = sub_cfg->chunk_m;
+    const int width = sub_cfg->num_q_heads * sub_cfg->head_dim;
+    const float scale = 1.0f / sqrtf((float)sub_cfg->head_dim);
+    memset(ws->attn_bf16, 0, (size_t)M * width * sizeof(uint16_t));
+    for (int i = 0; i < local_valid; ++i)
+        attention_row(sub_cfg, ws, prefix, pos_offset, i, scale, scores);
+    if (emit_events) PREFILL_EVENT(ATTN);
+}
+
+void ace_msplit_attention(const ace_model_config_t *sub_cfg, ace_layer_workspace_t *ws,
+                          const ace_prefill_prefix_t *prefix, int pos_offset, int valid,
+                          int workers, int tid, float *scores, int zigzag) {
+    const int M = sub_cfg->chunk_m;
+    const int width = sub_cfg->num_q_heads * sub_cfg->head_dim;
+    if (tid < 0 || tid >= workers || valid < 0 || valid > M * workers ||
+        pos_offset < 0 || pos_offset > prefix->capacity - valid) abort();
+    const int begin = tid * M, end = begin + M;
+    const float scale = 1.0f / sqrtf((float)sub_cfg->head_dim);
+    /* Each padding row belongs to its original contiguous owner. Never
+     * clear a valid row here: paired rows can belong to another worker. */
+    const int pad = valid > begin ? valid : begin;
+    if (pad < end) {
+        size_t offset = (size_t)pad * width;
+        size_t count = (size_t)(end - pad) * width;
+        memset(ws->attn_bf16 + offset, 0, count * sizeof(uint16_t));
+        memset(ws->attn_fp32 + offset, 0, count * sizeof(float));
+    }
+    if (zigzag) {
+        for (int i = tid; i < (valid + 1) / 2; i += workers) {
+            int other = valid - 1 - i;
+            attention_row(sub_cfg, ws, prefix, pos_offset, i, scale, scores);
+            if (other != i)
+                attention_row(sub_cfg, ws, prefix, pos_offset, other, scale, scores);
+        }
+    } else {
+        for (int i = begin; i < end && i < valid; ++i)
+            attention_row(sub_cfg, ws, prefix, pos_offset, i, scale, scores);
+    }
+    if (tid == 0) PREFILL_EVENT(ATTN);
 }
 
 void ace_prefill_slice_phase_b(const ace_model_config_t *sub_cfg,
@@ -389,76 +509,38 @@ void ace_prefill_slice_phase_b(const ace_model_config_t *sub_cfg,
                                int pos_offset, int r0, int local_valid,
                                const float *h_in_fp32, float *h_out_fp32,
                                float *scores, int emit_events) {
+    size_t base = (size_t)r0 * sub_cfg->hidden_size;
+    ace_layer_workspace_t slice = *ws;
+    slice.q_fp32 += base;
+    slice.attn_fp32 += base;
+    slice.attn_bf16 += base;
+    ace_slice_attention(sub_cfg, &slice, prefix, pos_offset + r0,
+                        local_valid, scores, emit_events);
+    ace_msplit_finish(sub_cfg, sub_kt, w, ws, prefix, pos_offset, r0, local_valid,
+                      h_in_fp32, h_out_fp32, scores, emit_events);
+}
+
+void ace_msplit_finish(const ace_model_config_t *sub_cfg,
+                       const ace_layer_kernel_table_t *sub_kt,
+                       const ace_layer_weights_t *w, ace_layer_workspace_t *ws,
+                       ace_prefill_prefix_t *prefix, int pos_offset, int r0,
+                       int local_valid, const float *h_in_fp32, float *h_out_fp32,
+                       float *scores, int emit_events) {
+    (void)prefix;
+    (void)pos_offset;
+    (void)local_valid;
+    (void)scores;
     const int M = sub_cfg->chunk_m;
     const int D = sub_cfg->hidden_size;
-    const int Hq = sub_cfg->num_q_heads;
-    const int Hkv = sub_cfg->num_kv_heads;
-    const int dh = sub_cfg->head_dim;
     const int I = sub_cfg->intermediate_size;
-    const float scale = 1.0f / sqrtf((float)dh);
-
     const float *h_in_s = h_in_fp32 + (size_t)r0 * D;
     float *h_out_s = h_out_fp32 + (size_t)r0 * D;
-    float *q_s = ws->q_fp32 + (size_t)r0 * D;
-    float *attn_f_s = ws->attn_fp32 + (size_t)r0 * D;
     uint16_t *attn_b_s = ws->attn_bf16 + (size_t)r0 * D;
     float *h_mid_s = ws->h_mid_fp32 + (size_t)r0 * D;
     uint16_t *x_norm_s = ws->x_norm_bf16 + (size_t)r0 * D;
     float *gate_s = ws->gate_fp32 + (size_t)r0 * I;
     float *up_s = ws->up_fp32 + (size_t)r0 * I;
     uint16_t *swiglu_s = ws->swiglu_bf16 + (size_t)r0 * I;
-
-    memset(attn_b_s, 0, (size_t)M * D * sizeof(uint16_t));
-    for (int i = 0; i < local_valid; ++i) {
-        int t = pos_offset + r0 + i;
-        for (int h = 0; h < Hq; ++h) {
-            int col = (h / (Hq / Hkv)) * dh;
-            int q = (i * Hq + h) * dh;
-            float peak = -INFINITY;
-            for (int j = 0; j <= t; ++j) {
-#ifdef ACE_ENABLE_AVX10_OPS
-                float dot = ace_dot_fp32_bf16_panel_avx10(q_s + q, prefix->k,
-                                                          (unsigned)prefix->capacity,
-                                                          (unsigned)j, (unsigned)col,
-                                                          (unsigned)dh);
-#else
-                float dot = 0.0f;
-                for (int a = 0; a < dh; ++a) {
-                    size_t ix = ace_panel32_index(prefix->capacity, j, col + a);
-                    dot += q_s[q + a] * ace_bf16_to_fp32(prefix->k[ix]);
-                }
-#endif
-                scores[j] = dot * scale;
-                if (scores[j] > peak) peak = scores[j];
-            }
-            float denom = 0.0f;
-            for (int j = 0; j <= t; ++j) {
-                scores[j] = expf(scores[j] - peak);
-                denom += scores[j];
-            }
-            float inv = 1.0f / denom;
-#ifdef ACE_ENABLE_AVX10_OPS
-            memset(attn_f_s + q, 0, (size_t)dh * sizeof(float));
-            for (int j = 0; j <= t; ++j)
-                ace_axpy_bf16_panel_avx10(attn_f_s + q, scores[j] * inv, prefix->v,
-                                          (unsigned)prefix->capacity, (unsigned)j,
-                                          (unsigned)col, (unsigned)dh);
-            for (int a = 0; a < dh; ++a)
-                attn_b_s[q + a] = ace_fp32_to_bf16_rne(attn_f_s[q + a]);
-#else
-            for (int a = 0; a < dh; ++a) {
-                float sum = 0.0f;
-                for (int j = 0; j <= t; ++j) {
-                    size_t ix = ace_panel32_index(prefix->capacity, j, col + a);
-                    sum += (scores[j] * inv) * ace_bf16_to_fp32(prefix->v[ix]);
-                }
-                attn_f_s[q + a] = sum;
-                attn_b_s[q + a] = ace_fp32_to_bf16_rne(sum);
-            }
-#endif
-        }
-    }
-    if (emit_events) PREFILL_EVENT(ATTN);
 
     sub_kt->o_proj_res(attn_b_s, attn_b_s, h_mid_s, w->w_o_vnni, h_in_s);
     if (emit_events) PREFILL_EVENT(O);

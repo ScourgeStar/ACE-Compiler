@@ -12,6 +12,7 @@ import threading
 import time
 
 from .framework import digest, open_bundle, prepare_batch, require, write
+from .prefill import check_backend, set_attention_order
 from .replay import _audit, metrics
 from .requests import normalize_requests, decode_tokens
 
@@ -21,6 +22,12 @@ class Worker:
 
     def __init__(self, bundle, engine, layout, serial, log):
         cmd = [bundle / f"ace-{engine}"]
+        if layout.get("prefill_threads", 1) > 1:
+            cmd.extend(["--prefill-threads", str(layout["prefill_threads"])])
+        if layout.get("decode_thread"):
+            cmd.append("--decode-thread")
+        if layout.get("attention_order"):
+            cmd.extend(["--attention-order", layout["attention_order"]])
         if layout.get("prefill_slice_layers"):
             cmd.extend(["--prefill-slice-layers", str(layout["prefill_slice_layers"])])
         cmd.extend(["--live", bundle / "weights.bin"])
@@ -75,12 +82,13 @@ class Session:
 
     def __init__(self, bundle, out, *, engine="host", policy="cross", slots=2, capacity=None,
                  decode_batch=1, max_pending=256, memory_gib=None, tokenizer=None,
-                 prefill_slice_layers=0):
+                 prefill_slice_layers=0, prefill_threads=1, decode_thread=False, attention_order="fused"):
         require(engine in ("sde", "host") and policy in ("serial", "cross", "adaptive"), "bad live policy or engine")
         require(type(slots) is int and 0 < slots <= 65536 and
                 type(max_pending) is int and max_pending > 0, "invalid slot or backlog limit")
         bundle, self.out = Path(bundle).resolve(), Path(out).resolve()
         self.cfg, self.plan, self.manifest = open_bundle(bundle)
+        tp = check_backend(self.manifest, engine)
         require(self.manifest.get("stream_version") == 1, "rebuild the bundle for serving")
         require(not prefill_slice_layers or self.manifest.get("prefill_slice_version") == 1,
                 "rebuild the bundle for sliced Prefill")
@@ -94,9 +102,13 @@ class Session:
         fast_rt = bool(self.manifest.get("fast_runtime"))
         self.layout = prepare_batch(self.cfg, budget, slots, False, decode_batch, memory_gib,
                                     placement=self.plan.get("placement"), fast_runtime=fast_rt,
+                                    tensor_parallel=tp, prefill_threads=prefill_threads,
                                     prefill_slice_layers=prefill_slice_layers)
+        if decode_thread:
+            self.layout["decode_thread"] = True
         if self.manifest.get("tail_tiles"):
             self.layout["tail_tiles"] = True
+        set_attention_order(self.layout, self.manifest, engine, attention_order)
         self.out.mkdir(parents=True)
         self.cv = threading.Condition()
         self.waiting, self.cancels = deque(), deque()

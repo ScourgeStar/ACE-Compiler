@@ -8,10 +8,12 @@
 
 - **MLIR `ace` Dialect & LLVM `acev1` Codegen (`include/ace/`, `lib/`)**: Compiles HuggingFace Transformer configs into multi-tile BF16 ACE Prefill GEMM kernels (`TOP2BF16PS` + AVX10 vectorized packing + fused `TCVTROWPS2BF16L/H + VORPS` KV epilogues + instruction scheduling and software prefetching) alongside heterogeneous execution plans.
 - **Unified Heterogeneous Runtime (`runtime/`, `tools/ace-run/`)**: Real BF16 model bundle execution (`config.json`, `weights.bin`, `plan.json`, `ace-host`, `ace-sde`, `ace-gem5`) with addressed DDR DIMM-PIM GEMV/Attention (`ace_addressed_pim.c`), dynamic request queue (`ace_queue.c`), cooperative Prefill/Decode scheduler (`ace_inference.c`, `ace_decode_progress.c`), and AVX10.2 Non-GEMM kernels (`ace_nn_ops_avx10.c`).
-- **Cycle-accurate simulation and calibration** use gem5 v26.0 X86 O3, ACE v1.15 and functional addressed DDR5 DIMM-PIM (patches 0001–0016). The tests compare SDE and gem5 outputs byte for byte and check numerical error against NumPy.
+- **Cycle-accurate simulation and calibration** use gem5 v26.0 X86 O3, ACE v1.15 and functional addressed DDR5 DIMM-PIM (patches 0001–0017). The tests compare SDE and gem5 outputs byte for byte and check numerical error against NumPy.
 
 ## Documentation
 
+- [Tensor and GQA Prefill grids, numerical checks and performance handoff](docs/TENSOR_PREFILL.md)
+- [Placement, cadence and row-order comparison driver](experiments/placement/TP_MATRIX.md)
 - [Resumable Prefill and multiple Decode batches per chunk (P4)](docs/PREFILL_CADENCE.md)
 
 - [Framework User & Developer Guide](docs/FRAMEWORK_GUIDE.md)

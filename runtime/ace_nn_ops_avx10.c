@@ -26,8 +26,7 @@
  *                    -mno-avx512dq -mno-avx512bw -fno-tree-vectorize
  * ============================================================================ */
 
-/* Exact 16-wide FP32 exp(x) via Cody-Waite range reduction + degree-6 polynomial.
- * Relative error < 1.2e-7 across [-87.33, +88.37] (< 1 ULP in FP32, exact in BF16). */
+/* Vector approximation. A small FP32 error can change BF16 midpoint rounding. */
 static inline __m512 ace_exp_ps_zmm(__m512 x) {
     const __m512 v_lo    = _mm512_set1_ps(-87.33654475f);
     const __m512 v_hi    = _mm512_set1_ps(88.37626266f);
@@ -85,6 +84,40 @@ static inline float ace_hsum_zmm(__m512 v) {
     return (s0 + s1) + (s2 + s3);
 }
 
+/* Keep the rare scalar repair out of the AVX register allocation and use
+ * SSE scalar conversions supported by the O3 guest. */
+__attribute__((noinline, target("no-avx")))
+static void repair_swiglu(uint16_t *out, const float *gate, const float *up,
+                          const uint64_t *flags) {
+    for (int j = 0; j < 16; ++j) {
+        if (!(flags[j/2] & (UINT64_C(1) << (31 + 32*(j%2))))) continue;
+        float silu = gate[j] / (1.0f + (float)exp(-(double)gate[j]));
+        out[j] = ace_fp32_to_bf16_rne(silu * up[j]);
+    }
+}
+
+/* Re-evaluate only lanes near a BF16 midpoint, or outside the polynomial
+ * interval. This keeps the scalar rounding contract at ambiguous boundaries. */
+static inline void store_swiglu(uint16_t *out, const float *gate, const float *up,
+                               __m512 g, __m512 value) {
+    ace_store_cvtneps2bf16(out, value);
+    /* The O3 decoder supports packed integer arithmetic, without AVX-512
+     * compare masks. Translate [0x7ff8,0x8008] into [0,16] modulo 65536.
+     * Negative lane flags mark a midpoint or a gate <= -88 (0xc2b00000). */
+    __m512i shifted = _mm512_add_epi32(_mm512_castps_si512(value), _mm512_set1_epi32(0x8008));
+    __m512i low = _mm512_and_si512(shifted, _mm512_set1_epi32(0xffff));
+    __m512i near = _mm512_sub_epi32(low, _mm512_set1_epi32(17));
+    __m512i bits = _mm512_castps_si512(g);
+    __m512i large = _mm512_and_si512(bits, _mm512_sub_epi32(_mm512_set1_epi32(0xc2afffff), bits));
+    _Alignas(64) uint64_t flags[8];
+    _mm512_store_si512(flags, _mm512_or_si512(near, large));
+    __asm__ volatile("" : "+m"(flags)); /* avoid unsupported VEXTRACTI128 */
+    uint64_t any = 0;
+    for (int i = 0; i < 8; ++i) any |= flags[i];
+    if (any & UINT64_C(0x8000000080000000))
+        repair_swiglu(out, gate, up, flags);
+}
+
 /* 1. AVX-512 / AVX10.2 Vectorized SwiGLU: out_bf16[i] = bf16(g / (1 + exp(-g)) * u) */
 void ace_swiglu_fp32_to_bf16_avx10(const float *gate, const float *up,
                                    uint16_t *out_bf16, int M, int inter) {
@@ -109,15 +142,15 @@ void ace_swiglu_fp32_to_bf16_avx10(const float *gate, const float *up,
         __m512 r0 = _mm512_mul_ps(_mm512_div_ps(g0, _mm512_add_ps(v_one, e0)), u0);
         __m512 r1 = _mm512_mul_ps(_mm512_div_ps(g1, _mm512_add_ps(v_one, e1)), u1);
 
-        ace_store_cvtneps2bf16(out_bf16 + i, r0);
-        ace_store_cvtneps2bf16(out_bf16 + i + 16u, r1);
+        store_swiglu(out_bf16 + i, gate + i, up + i, g0, r0);
+        store_swiglu(out_bf16 + i + 16, gate + i + 16, up + i + 16, g1, r1);
     }
     for (; i + 16u <= total; i += 16u) {
         __m512 g0 = _mm512_loadu_ps(gate + i);
         __m512 u0 = _mm512_loadu_ps(up + i);
         __m512 e0 = ace_exp_ps_zmm(_mm512_sub_ps(v_zero, g0));
         __m512 r0 = _mm512_mul_ps(_mm512_div_ps(g0, _mm512_add_ps(v_one, e0)), u0);
-        ace_store_cvtneps2bf16(out_bf16 + i, r0);
+        store_swiglu(out_bf16 + i, gate + i, up + i, g0, r0);
     }
     for (; i < total; ++i) {
         float g = gate[i];

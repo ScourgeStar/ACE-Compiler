@@ -4,6 +4,9 @@
 #include "ace/Runtime/ace_addressed_pim.h"
 #include "ace/Runtime/ace_queue.h"
 #include "ace/Runtime/ace_graph.h"
+#ifdef ACE_TENSOR_PARALLEL
+#include "ace/Runtime/ace_tensor.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +27,9 @@ typedef struct {
     /* Per-run cadence, independent of the compiled weight placement and skew.
      * Zero or num_layers keeps one Decode opportunity per complete chunk. */
     uint32_t prefill_slice_layers;
+#ifdef ACE_TENSOR_PARALLEL
+    const ace_tensor_kernels_t *tensor_m16, *tensor_m32, *tensor_m64;
+#endif
 } ace_program_t;
 
 /* Keep all prompt arrays alive until ace_execute returns. */
@@ -58,6 +64,8 @@ typedef struct {
 
 /* Optional P3 multi-core & large-model timing controls (default: 1 Prefill core, 0 Decode core, real weights). */
 extern unsigned ace_prefill_threads;
+enum ace_attention_order { ACE_ATTN_FUSED, ACE_ATTN_CONTIGUOUS, ACE_ATTN_ZIGZAG };
+extern enum ace_attention_order ace_attention_order;
 extern int ace_decode_thread;
 extern int ace_fast_zero_weights;
 

@@ -6,6 +6,7 @@ from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, check_device, check_slic
                         graph_events, launch, open_bundle, prepare_batch, read, require,
                         serial_epoch, write)
 from .requests import decode_tokens, normalize_requests
+from .prefill import check_backend, set_attention_order
 
 
 _NO_SLOT = (1 << 32) - 1
@@ -253,26 +254,26 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
            memory_gib=None, pim_detail=False, stable_argv=False,
            pim_quantum_divisor=2, pim_cacheable_io=False, num_cores=1,
            private_l2=False, prefill_threads=1, decode_thread=False,
-           fast_zero_weights=False, prefill_slice_layers=0):
+           fast_zero_weights=False, prefill_slice_layers=0, attention_order="fused"):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
     require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial", "adaptive"),
             "invalid execution mode")
     require(not pim_detail or engine == "gem5", "detailed PIM timing requires gem5")
     require(type(max_ticks) is int and 0 < max_ticks < 2**64, "invalid simulation tick limit")
-    require(prefill_threads in (1, 2, 4), "prefill_threads must be 1, 2, or 4")
     bundle, out = Path(bundle).resolve(), Path(out).resolve()
     cfg, plan, manifest = open_bundle(bundle)
+    tp = check_backend(manifest, engine, fast_zero_weights)
     require(not prefill_slice_layers or manifest.get("prefill_slice_version") == 1,
             "rebuild the bundle for sliced Prefill")
     require(manifest.get("stream_version") == 1, "rebuild the bundle for timed replay")
     requests = read_arrivals(requests_path, cfg, tokenizer)
     fast_rt = bool(manifest.get("fast_runtime"))
     layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"],
-                           plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers)
+                           plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers,
+                           tensor_parallel=tp, prefill_threads=prefill_threads)
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
-    if prefill_threads > 1:
-        layout["prefill_threads"] = prefill_threads
+    set_attention_order(layout, manifest, engine, attention_order)
     if decode_thread:
         layout["decode_thread"] = True
     if fast_zero_weights:
@@ -308,6 +309,8 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
                   bundle_sha256=digest(bundle / "manifest.json"),
                   requests_sha256=digest(out / "requests.json"),
                   output_sha256=digest(case / "actual.bin"))
+    if fast_zero_weights:
+        report.update(source="zero-timing", timing_only=True)
     if engine == "gem5":
         # A cancelled partial prompt consumed ACE work but never published KV.
         emitted = [(r, o) for r, o in zip(requests, results) if o["token_ids"]]

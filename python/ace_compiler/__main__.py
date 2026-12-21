@@ -18,6 +18,8 @@ def main():
     compile_model = actions.add_parser("build", help="compile one model into a reusable directory")
     compile_model.add_argument("--config", type=Path, help="JSON model description")
     compile_model.add_argument("--model", type=Path, help="local BF16 model directory")
+    compile_model.add_argument("--timing-only", action="store_true",
+                               help="compile from config without exporting weights, requires --fast-zero-weights")
     compile_model.add_argument("--ace-opt", type=Path, default=OPT)
     compile_model.add_argument("--out", type=Path, required=True, help="new bundle directory")
     compile_model.add_argument("--fast-runtime", action="store_true",
@@ -46,6 +48,8 @@ def main():
     plan.add_argument("--fast-runtime", action="store_true",
                       help="include Depth-64 async ring vector buffers in capacity planning")
     for command in (compile_model, plan):
+        command.add_argument("--tensor-parallel", type=int, choices=(1, 2, 4), default=1,
+                             help="Prefill tensor shards per row group, requires whole GQA groups")
         command.add_argument("--placement", choices=("cpu", "cpu_ace", "full", "shared", "grouped", "staggered", "selective"),
                              help="use one CPU prefix and compile an explicit weight placement")
         command.add_argument("--group-size", default="1",
@@ -63,13 +67,21 @@ def main():
         command.add_argument("--engine", choices=("host", "sde") if command == live else ("host", "sde", "gem5"),
                              default="sde" if command == execute else "host")
     for command in (execute, timed, plan, live):
+        command.add_argument("--prefill-threads", type=int, choices=(1, 2, 4, 8), default=1,
+                             help="total Prefill workers, including the calling thread")
         command.add_argument("--prefill-slice-layers", type=int, default=0,
                              help="Prefill layers per Decode opportunity (0 = full chunk)")
         command.add_argument("--slots", type=int, default=2)
         command.add_argument("--decode-batch", type=int, default=1, help="maximum ready decoders per epoch")
         command.add_argument("--memory-gib", type=int, choices=GUEST_GIB, help="total guest memory")
         command.add_argument("--tokenizer", type=Path, help="optional local tokenizer.json")
+    for command in (execute, timed, live):
+        command.add_argument("--decode-thread", action="store_true", help="dedicated Decode dispatcher")
+        command.add_argument("--attention-order", choices=("fused", "contiguous", "zigzag"), default="fused",
+                             help="M-split attention ablation with a separate join for contiguous and zigzag")
     for command in (execute, timed):
+        command.add_argument("--fast-zero-weights", action="store_true",
+                             help="use a zero projection fixture for timing only, incompatible with --verify")
         command.add_argument("--simulator", type=Path, default=GEM5)
         command.add_argument("--max-ticks", type=int, default=MAX_TICKS, help="gem5 limit per simulation interval")
         command.add_argument("--pim-detail", action="store_true", help="enable bank, reduction and KV timing")
@@ -78,8 +90,6 @@ def main():
         command.add_argument("--pim-cacheable-io", action="store_true",
                              help="enable cacheable x/y/KV I/O with CLWB/CLINV latency")
         command.add_argument("--num-cores", type=int, default=1, help="X86 O3 ACE core count")
-        command.add_argument("--prefill-threads", type=int, choices=(1, 2, 4), default=1)
-        command.add_argument("--decode-thread", action="store_true", help="dedicated Decode dispatcher")
         command.add_argument("--private-l2", action="store_true", help="private L2 per simulated core")
     execute.add_argument("--verify", action="store_true",
                          help="compare logits, token IDs and all valid KV against NumPy and the other policy")
@@ -94,22 +104,24 @@ def main():
             if not a.config and not a.model:
                 parser.error("build requires --model or --config (synthetic weights)")
             response = build(a.config, a.model, a.out, a.ace_opt, placement=a.placement,
+                             skip_weights=a.timing_only,
                              replica_budget_bytes=a.replica_budget_bytes, benefits=benefits,
                              fast_runtime=a.fast_runtime, tail_tiles=a.tail_tiles,
-                             group_size=gs, layer_skew=a.layer_skew)
+                             group_size=gs, layer_skew=a.layer_skew, tensor_parallel=a.tensor_parallel)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             requests = read_requests(a.requests, cfg, a.tokenizer)
             args = (cfg, requests, a.slots, a.verify, a.decode_batch, a.memory_gib)
+            dispatch = dict(fast_runtime=a.fast_runtime, prefill_slice_layers=a.prefill_slice_layers,
+                            prefill_threads=a.prefill_threads, tensor_parallel=a.tensor_parallel)
             if a.placement == "selective" and a.replica_budget_bytes is None:
-                response = fit_replicas(*args, benefits=benefits, fast_runtime=a.fast_runtime,
-                                        prefill_slice_layers=a.prefill_slice_layers)
+                response = fit_replicas(*args, benefits=benefits, group_size=gs,
+                                        layer_skew=a.layer_skew, **dispatch)
             else:
                 p = (plan_placement(cfg, a.placement, a.replica_budget_bytes, benefits,
                                     group_size=gs, layer_skew=a.layer_skew)
                      if a.placement else None)
-                response = prepare_batch(*args, placement=p, fast_runtime=a.fast_runtime,
-                                         prefill_slice_layers=a.prefill_slice_layers)
+                response = prepare_batch(*args, placement=p, **dispatch)
         elif a.action == "graph":
             from .graph import expand_graph, execution_from_result
             from .pipeline import compile_kernels
@@ -137,9 +149,13 @@ def main():
             response = serve(a.bundle, a.out, port=a.port, slots=a.slots, capacity=a.capacity,
                              engine=a.engine, tokenizer=a.tokenizer, decode_batch=a.decode_batch,
                              max_pending=a.max_pending, memory_gib=a.memory_gib, policy=a.policy,
+                             prefill_threads=a.prefill_threads, decode_thread=a.decode_thread,
+                             attention_order=a.attention_order,
                              prefill_slice_layers=a.prefill_slice_layers)
         else:
             options = dict(slots=a.slots, policy=a.policy, decode_batch=a.decode_batch,
+                           fast_zero_weights=a.fast_zero_weights,
+                           attention_order=a.attention_order,
                            prefill_slice_layers=a.prefill_slice_layers, prefill_threads=a.prefill_threads,
                            private_l2=a.private_l2, decode_thread=a.decode_thread,
                            memory_gib=a.memory_gib, max_ticks=a.max_ticks, pim_detail=a.pim_detail,

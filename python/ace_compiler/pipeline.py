@@ -114,8 +114,9 @@ def _parse_plan(cfg, text, placement=None):
                 chunk_m=chunk, layers=cfg["num_hidden_layers"], graph=read_graph(cfg, text, chunk))
 
 
-def _verify_callbacks(text, schedule=_SCHEDULE):
-    functions = re.findall(r"^define void @model_(\w+)_proj\((.*?)^\}", text, re.M | re.S)
+def _verify_callbacks(text, schedule=_SCHEDULE, prefix="model"):
+    functions = re.findall(r"^define void @" + re.escape(prefix) + r"_(\w+)_proj\((.*?)^\}",
+                           text, re.M | re.S)
     if sorted(name for name, _ in functions) != ["down", "gate", "k", "o", "q", "up", "v"]:
         raise ValueError("LLVM IR is missing a projection or has a duplicate")
     if (text.count("call void @ace_runtime_apply_schedule_plan(") != 7 or
@@ -128,7 +129,7 @@ def _verify_callbacks(text, schedule=_SCHEDULE):
                 f"i32 1, i32 {int(name == 'v')}, i64 0, i64 0, i64 0")
         plans = re.findall(r"call void @ace_runtime_apply_schedule_plan\(([^)]*)\)", body)
         if plans != [args] or body.count("call void @ace_runtime_record_access_profile(") != 1:
-            raise ValueError(f"invalid LLVM schedule or profile callback in model_{name}_proj")
+            raise ValueError(f"invalid LLVM schedule or profile callback in {prefix}_{name}_proj")
 
 
 def _header(plan):
@@ -210,7 +211,8 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None) -> dict
     return plan
 
 
-def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False, is_kv_proj=False):
+def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
+                    is_kv_proj=False, panel_k=None):
     mb = m // 16
     nb = 2
     n_panels = n // 32
@@ -218,13 +220,23 @@ def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False, 
     k_blk = min(k, 512)
     if k_blk % 2:
         k_blk = k
+    layout = ""
+    if panel_k is not None:
+        # K-split weights are a view into the same VNNI2 buffer as Decode.
+        # The pointer selects the first K pair, the full panel pitch selects N.
+        if panel_k < k or panel_k % 32 or k % 32:
+            raise ValueError("K-split requires 32-aligned local and physical K")
+        layout = f", strided<[{panel_k * 32}, 64, 32, 1]>"
+        # Tile blocking falls back to allocating the entire A panel on the
+        # stack for non-divisors. Keep its working set bounded for 896/4736.
+        k_blk = next(b for b in range(k_blk, 0, -32) if k % b == 0)
     pre_m = plan["prefill_channel_mask"]
     pim_m = plan["pim_channel_mask"]
     args = [
         f"%A: memref<{m}x{k}xbf16>",
         f"%B_unused: memref<{k}x{n}xbf16>",
         f"%C: memref<{m}x{n}xf32>",
-        f"%W_vnni: memref<{n_panels}x{k_pairs}x{nb}x32xbf16> {{ace.weights_vnni2}}",
+        f"%W_vnni: memref<{n_panels}x{k_pairs}x{nb}x32xbf16{layout}> {{ace.weights_vnni2}}",
     ]
     if has_bias:
         args.append(f"%Bias: memref<{n}xf32> {{ace.bias}}")
@@ -308,6 +320,30 @@ def _tail_header(cfg, tail_ms):
     return "\n".join(lines)
 
 
+def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix):
+    """Lower one seven-projection Prefill variant using the bundle's schedule."""
+    mlir = build / f"{stem}.mlir"
+    opt = build / f"{stem}.opt.mlir"
+    llvm = build / f"{stem}.llvm.mlir"
+    ll = build / f"{stem}.ll"
+    obj = build / f"{stem}.o"
+    mlir.write_text("module {\n" + "\n".join(funcs) + "}\n", encoding="utf-8")
+    subprocess.run([
+        ace_opt, mlir,
+        "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion",
+        "--ace-schedule-prefetch",
+        "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
+        "-o", opt], check=True)
+    subprocess.run([ace_opt, opt, "--convert-ace-to-llvm", "-o", llvm], check=True)
+    subprocess.run([os.environ["ACE_MLIR_TRANSLATE"], "--mlir-to-llvmir", llvm, "-o", ll], check=True)
+    _verify_callbacks(ll.read_text(encoding="utf-8"), plan, prefix)
+    subprocess.run([
+        os.environ["ACE_LLC"], "-O=3", "-mtriple=x86_64-unknown-linux-gnu",
+        "-mattr=+acev1,+avx10.2", "-verify-machineinstrs", "-filetype=obj",
+        ll, "-o", obj], check=True)
+    return obj
+
+
 def compile_tail_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                          tail_ms=(16, 32)) -> list[Path]:
     """Compile shared-W_vnni (nb=2) tail Prefill kernels for M in {16, 32}."""
@@ -327,24 +363,7 @@ def compile_tail_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                 for name, k, n in (("q", d, d), ("k", d, kv), ("v", d, kv), ("o", d, d),
                                    ("gate", d, f), ("up", d, f), ("down", f, d))
             ]
-            mlir = build / f"tail_m{tm}.mlir"
-            opt = build / f"tail_m{tm}.opt.mlir"
-            llvm = build / f"tail_m{tm}.llvm.mlir"
-            ll = build / f"tail_m{tm}.ll"
-            obj = build / f"tail_m{tm}.o"
-            mlir.write_text("module {\n" + "\n".join(funcs) + "}\n", encoding="utf-8")
-            subprocess.run([
-                ace_opt, mlir,
-                "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion",
-                "--ace-schedule-prefetch",
-                "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
-                "-o", opt], check=True)
-            subprocess.run([ace_opt, opt, "--convert-ace-to-llvm", "-o", llvm], check=True)
-            subprocess.run([os.environ["ACE_MLIR_TRANSLATE"], "--mlir-to-llvmir", llvm, "-o", ll], check=True)
-            subprocess.run([
-                os.environ["ACE_LLC"], "-O=3", "-mtriple=x86_64-unknown-linux-gnu",
-                "-mattr=+acev1,+avx10.2", "-verify-machineinstrs", "-filetype=obj",
-                ll, "-o", obj], check=True)
+            obj = _compile_prefill_variant(build, f"tail_m{tm}", funcs, ace_opt, plan, pfx)
             dst = out / obj.name
             obj.replace(dst)
             objs.append(dst)

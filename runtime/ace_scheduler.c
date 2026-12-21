@@ -41,7 +41,7 @@ void ace_runtime_kv_publish(void *kv_ptr, int32_t layer_id, int32_t head_begin,
                             int32_t head_count, int32_t tok_begin,
                             int32_t tok_count, int32_t layout_kind) {
     (void)kv_ptr; (void)head_begin; (void)head_count; (void)layout_kind;
-    g_sched_ctx.kv_publish_callbacks++;
+    if (!ace_tls_subworker) g_sched_ctx.kv_publish_callbacks++;
 #ifdef ACE_ADDRESSED_PIM
     /* Only the V projection is complete. K, prefix and request generation
      * become visible together via ace_addressed_publish after the copy. */
