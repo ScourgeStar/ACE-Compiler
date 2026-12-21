@@ -1,31 +1,31 @@
 """Step 3 & Step 4 Direct gem5.fast O3 Benchmark:
-  Part A: 8-Layer Out-of-L2 (8.0 MiB = 16x L2) Tensor Grid (4x1 vs 1x4 vs 2x4) x
+  Part A: 8-Layer Out-of-L2 (9.0 MiB = 18x L2) Tensor Grid (4x1 vs 1x4 vs 2x4) x
           Prefill Slice Cadence (K in {0, 1, 2, 4}) x Placement (shared, g2, ghalf, selective, full)
-          measuring real Step 3 pool-disjoint maximal-window overlap and recalibrated adaptive policy.
-  Part B: Held-Out Multi-Window Azure Code & Conv O3 Replay (3 distinct arrival windows per trace)
+          measuring real Step 3 pool-disjoint opposite-pool overlap and recalibrated adaptive policy.
+  Part B: Scaled, disjoint Azure Code & Conv O3 Replay (3 distinct arrival windows per trace)
           audited via economics.py for TTFT, TPOT, SLO Goodput, Iso-Cost and Energy.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
-from datetime import datetime
-import json
+from datetime import datetime, timezone
 from pathlib import Path
 import re
-import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 sys.path.insert(0, str(ROOT / "experiments" / "placement"))
-from ace_compiler.framework import GEM5, build, read, write
+from ace_compiler.framework import GEM5, build, digest, read, write
+from ace_compiler.placement import plan_placement
+import p4_provenance as cache
 from ace_compiler.replay import replay
 import economics
 
-# 8-layer GQA-2x out-of-L2 model (8.0 MiB = 16x 512 KiB L2) supporting TP=1, 2, 4 cleanly!
+# 8-layer GQA-2x out-of-L2 model (9.0 MiB = 18x 512 KiB L2) supporting TP=1, 2, 4 cleanly!
 MODEL_8L_TP4 = {
     "model_type": "qwen2",
-    "model_name": "Qwen2.5-8L-TP4-8MiB",
+    "model_name": "Qwen2.5-8L-TP4-9MiB",
     "hidden_size": 256,
     "num_attention_heads": 8,
     "num_key_value_heads": 4,
@@ -58,7 +58,7 @@ def _parse_ts(ts_str: str) -> float:
     if "." in s:
         head, frac = s.split(".", 1)
         s = f"{head}.{frac[:6]}"
-    return datetime.fromisoformat(s).timestamp()
+    return datetime.fromisoformat(s).replace(tzinfo=timezone.utc).timestamp()
 
 
 def extract_multi_windows(csv_path: Path, *, kind: str, n_reqs: int = 8):
@@ -67,18 +67,22 @@ def extract_multi_windows(csv_path: Path, *, kind: str, n_reqs: int = 8):
     with csv_path.open("r", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             raw.append((_parse_ts(row["TIMESTAMP"]), int(row["ContextTokens"]), int(row["GeneratedTokens"])))
-            if len(raw) >= 1200:
-                break
-    # Select 3 distinct non-overlapping windows from thirds of the trace (held-out vs P3 single window)
-    starts = [50, 480, 920]
+    # The original P3 and P4 bursts, plus the 200-row analytic replays,
+    # all used the first 1200 rows. Hold out that entire calibration prefix.
+    skip = 1200
+    if n_reqs < 2 or len(raw) - skip < 3 * n_reqs:
+        raise ValueError("insufficient unseen rows for three disjoint windows")
     windows = []
-    for wi, st in enumerate(starts):
-        # Find tightest sub-window within [st, st+200)
-        best_i, best_span = st, 1e18
-        for i in range(st, min(len(raw) - n_reqs, st + 180)):
-            sp = raw[i + n_reqs - 1][0] - raw[i][0]
-            if sp > 0.05 and sp < best_span:
-                best_span, best_i = sp, i
+    source_hash = digest(csv_path)
+    for wi in range(3):
+        start = skip + (len(raw) - skip) * wi // 3
+        end = skip + (len(raw) - skip) * (wi + 1) // 3
+        candidates = ((raw[i+n_reqs-1][0] - raw[i][0], i)
+                      for i in range(start, end - n_reqs + 1))
+        best = min((item for item in candidates if item[0] > 0.05), default=None)
+        if best is None:
+            raise ValueError(f"no valid burst in [{start}, {end})")
+        _, best_i = best
         win = raw[best_i : best_i + n_reqs]
         t0 = win[0][0]
         span = max(win[-1][0] - t0, 1e-3)
@@ -102,7 +106,11 @@ def extract_multi_windows(csv_path: Path, *, kind: str, n_reqs: int = 8):
                 "arrival_ns": arr_ns,
             })
         windows.append((f"{kind}_w{wi}", reqs, {
-            "source_csv": csv_path.name, "window_start_idx": best_i, "raw_span_s": span,
+            "source_csv": csv_path.name, "source_sha256": source_hash,
+            "window_start_idx": best_i, "window_stop_idx": best_i + n_reqs,
+            "selection": "minimum span above 50 ms in each third after row 1199",
+            "raw_span_s": span, "scaled_span_ns": target_span_ns,
+            "requests_hash": cache.fingerprint(reqs),
             "prompts": [len(r["prompt"]) for r in reqs], "gens": [r["max_new_tokens"] for r in reqs],
         }))
     return windows
@@ -117,6 +125,7 @@ def parse_extra(stats_path: Path):
     bus = [float(v) for v in re.findall(r"^board\.memory\.mem_ctrl\d+\.dram\.busUtil\s+(\S+)", roi, re.M)]
     qlat = [float(v) for v in re.findall(r"^board\.memory\.mem_ctrl\d+\.dram\.avgQLat\s+(\S+)", roi, re.M)]
     return {
+        **cache.timing_counters(roi),
         "bus_util_pct": (sum(bus) / len(bus)) if bus else 0.0,
         "avg_q_lat_ns": (sum(qlat) / len(qlat) / 1000.0) if qlat else 0.0,
     }
@@ -126,9 +135,12 @@ def run_one(args):
     (root, tag, suite, bdir, bname, grid, nc, pt, dt, aord, k, policy,
      req_path, ttft_slo, tpot_slo, slots, db) = args
     out = root / "runs" / tag
-    if not (out / "result.json").is_file():
-        if out.exists():
-            shutil.rmtree(out)
+    inputs = dict(bundle=digest(bdir / "receipt.json"), elf=digest(bdir / "ace-gem5"),
+                  requests=digest(req_path), grid=grid, cores=nc, threads=pt, decode_thread=dt,
+                  attention=aord, k=k, policy=policy, ttft=ttft_slo, tpot=tpot_slo, slots=slots, batch=db)
+    files = ["result.json", *(f"gem5-{policy}/gem5/{name}" for name in ("summary.json", "stats.txt", "config.ini"))]
+    reused = cache.reuse(out, inputs, files)
+    if not reused:
         replay(
             bdir, req_path, out, engine="gem5", slots=slots, decode_batch=db,
             policy=policy, pim_detail=True, stable_argv=True,
@@ -152,7 +164,20 @@ def run_one(args):
     ex = report["execution"]
     act = rc.get("pimActiveWindowTicks", 0) / 1e6
     pov = rc.get("pimPrefillOverlapTicks", 0) / 1e6
+    if (report["policy"] != policy or raw["num_cores"] != nc or not raw["private_l2"]
+            or raw["roi_us"] <= 0 or not extra):
+        raise ValueError(f"unexpected policy, cores or ROI for {tag}")
+    placement = read(bdir / "plan.json")["placement"]
+    if not reused:
+        cache.finish(out, inputs, files)
     return {
+        "receipt_sha256": digest(out / "receipt.json"),
+        "max_quantum_ns": extra["max_quantum_ns"],
+        "refresh_deadline_misses": extra["refresh_deadline_misses"],
+        "kv_visibility_ticks": raw["detail_counters"]["pimKvVisibilityTicks"],
+        "request_sha256": inputs["requests"], "elf_sha256": inputs["elf"],
+        "replica_bytes": placement["replica_bytes"], "projection_bytes": placement["projection_bytes"],
+        "replica_masks": placement["masks"], "ttft_slo_ns": ttft_slo, "tpot_slo_ns": tpot_slo,
         "tag": tag, "suite": suite, "bundle": bname, "grid": grid, "num_cores": nc,
         "attn_order": aord, "slice_k": k, "policy": policy,
         "elapsed_ms": ex["elapsed_ns"] / 1e6,
@@ -183,28 +208,28 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--fresh", action="store_true", help="build and replay in a new directory")
+    ap.add_argument("--only", help="regular expression matching full case tags")
+    ap.add_argument("--list", action="store_true", help="list selected cases without building or replaying")
     args = ap.parse_args()
-    root = args.out.resolve()
-    root.mkdir(parents=True, exist_ok=True)
+    traces_dir = ROOT / "experiments" / "traces"
+    paths = [traces_dir / f"AzureLLMInferenceTrace_{kind}.csv" for kind in ("code", "conv")]
+    root = args.out if args.list else cache.experiment(
+        args.out, "cadence", __file__, [*paths, Path(economics.__file__).resolve(),
+                                        ROOT / "experiments/calibration/roi.py"], fresh=args.fresh)
     cfg_path = root / "model_8l_tp4.json"
-    write(cfg_path, MODEL_8L_TP4)
+    projection = plan_placement(MODEL_8L_TP4, "shared")["projection_bytes"]
 
     bundle_specs = [
         ("shared_t1",   dict(placement="shared", tensor_parallel=1)),
         ("shared_t4",   dict(placement="shared", tensor_parallel=4)),
         ("g2_t4",       dict(placement="staggered", group_size=2, layer_skew=2, tensor_parallel=4)),
         ("ghalf_t4",    dict(placement="staggered", group_size="half", layer_skew=4, tensor_parallel=4)),
-        ("sel125_t4",   dict(placement="selective", replica_budget_bytes=1048576, group_size="half", layer_skew=4, tensor_parallel=4)),
+        ("sel125_t4",   dict(placement="selective", replica_budget_bytes=projection // 8, group_size="half", layer_skew=4, tensor_parallel=4)),
         ("full_t4",     dict(placement="full", tensor_parallel=4)),
-        ("cpu_avx512",  dict(placement="cpu", tensor_parallel=1)),
         ("cpu_ace16",   dict(placement="cpu_ace", tensor_parallel=1)),
     ]
-    bundles = {}
-    for bname, kw in bundle_specs:
-        bdir = root / f"bundle_{bname}"
-        if not (bdir / "manifest.json").is_file():
-            build(cfg_path, None, bdir, fast_runtime=True, tail_tiles=True, **kw)
-        bundles[bname] = bdir
+    bundles = {name: root / f"bundle_{name}" for name, _ in bundle_specs}
 
     # Workload A: Controlled steady-state cadence workload (5 concurrent requests: 2 short prompts
     # that enter Decode immediately + 3 long 128-token prompts exercising multi-batch Decode cadence)
@@ -216,7 +241,7 @@ def main():
         dict(id=5, prompt=[(i * 19 + 5) % 256 for i in range(128)], max_new_tokens=6, arrival_ns=0),
     ]
     cad_path = root / "cadence_workload.json"
-    write(cad_path, cad_reqs)
+    workloads = {cad_path: cad_reqs}
 
     tasks = []
 
@@ -239,22 +264,39 @@ def main():
             add(f"cad_1x4_{bname}_k{k}_ser", "cadence", bname, "1x4", 5, 4, True, "fused", k, "serial", cad_path, 40_000_000, 3_000_000)
             add(f"cad_1x4_{bname}_k{k}_crs", "cadence", bname, "1x4", 5, 4, True, "fused", k, "cross",  cad_path, 40_000_000, 3_000_000)
 
-    # --- Part B: Held-Out Multi-Window Azure Code & Conv (3 windows each = 6 windows) ---
-    traces_dir = ROOT / "experiments" / "traces"
+    # --- Part B: Scaled, disjoint Azure Code & Conv (3 windows each = 6 windows) ---
     meta = {}
     for kind, ttft_slo, tpot_slo in (("code", 35_000_000, 2_200_000), ("conv", 22_000_000, 1_500_000)):
         wins = extract_multi_windows(traces_dir / f"AzureLLMInferenceTrace_{kind}.csv", kind=kind, n_reqs=8)
         for wname, reqs, wmeta in wins:
             meta[wname] = wmeta
             wpath = root / f"{wname}.json"
-            write(wpath, reqs)
+            workloads[wpath] = reqs
             # Compare CPU-ACE16 (4P), 4x1 K=0, 1x4 K=0, 1x4 K=2 (cross & adaptive), ghalf K=2
             add(f"{wname}_cpu_ace16",      wname, "cpu_ace16", "4x1", 4, 4, False, "fused", 0, "cross",    wpath, ttft_slo, tpot_slo, slots=6, db=4)
             add(f"{wname}_4x1_k0_crs",     wname, "shared_t1", "4x1", 5, 4, True,  "fused", 0, "cross",    wpath, ttft_slo, tpot_slo, slots=6, db=4)
             add(f"{wname}_1x4_k0_crs",     wname, "shared_t4", "1x4", 5, 4, True,  "fused", 0, "cross",    wpath, ttft_slo, tpot_slo, slots=6, db=4)
             add(f"{wname}_1x4_k2_ser",     wname, "shared_t4", "1x4", 5, 4, True,  "fused", 2, "serial",   wpath, ttft_slo, tpot_slo, slots=6, db=4)
+            add(f"{wname}_1x4_k2_crs",     wname, "shared_t4", "1x4", 5, 4, True,  "fused", 2, "cross",    wpath, ttft_slo, tpot_slo, slots=6, db=4)
             add(f"{wname}_1x4_k2_adp",     wname, "shared_t4", "1x4", 5, 4, True,  "fused", 2, "adaptive", wpath, ttft_slo, tpot_slo, slots=6, db=4)
             add(f"{wname}_ghalf_k2_crs",   wname, "ghalf_t4",  "1x4", 5, 4, True,  "fused", 2, "cross",    wpath, ttft_slo, tpot_slo, slots=6, db=4)
+
+    tasks = cache.select(tasks, args.only)
+    if args.list:
+        print(*(task[1] for task in tasks), sep="\n")
+        return
+    write(cfg_path, MODEL_8L_TP4)
+    for path, rows in workloads.items():
+        write(path, rows)
+    for bname, kw in bundle_specs:
+        bdir = bundles[bname]
+        if not any(task[3] == bdir for task in tasks):
+            continue
+        inputs = dict(provenance=digest(root / "provenance.json"), config=digest(cfg_path), build=kw)
+        files = ["manifest.json", "config.json", "plan.json", "ace-gem5", "ace-sde", "ace-host", "weights.bin"]
+        if not cache.reuse(bdir, inputs, files):
+            build(cfg_path, None, bdir, fast_runtime=True, tail_tiles=True, **kw)
+            cache.finish(bdir, inputs, files)
 
     print(f"Launching {len(tasks)} P4 Cadence & Multi-Window Azure gem5 O3 runs (--jobs {args.jobs})", flush=True)
     results = []
@@ -272,8 +314,8 @@ def main():
             )
 
     results.sort(key=lambda x: x["tag"])
-    out_json = root / "p4_cadence_azure_summary.json"
-    out_json.write_text(json.dumps({"meta": meta, "runs": results}, indent=2) + "\n")
+    out_json = cache.result_path(root, "p4_cadence_azure_summary", tasks)
+    write(out_json, dict(provenance=read(root / "provenance.json"), meta=meta, runs=results))
     print(f"Saved {out_json}", flush=True)
 
 

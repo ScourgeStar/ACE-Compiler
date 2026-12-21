@@ -13,7 +13,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-from ace_compiler.framework import GUEST_GIB, digest, prepare_batch, read, write
+from ace_compiler.deployment import slot_capacity
+from ace_compiler.framework import digest, read, write
 from ace_compiler.placement import plan_placement
 from ace_compiler.weights import normalize_config
 
@@ -64,10 +65,6 @@ def load_azure_trace(csv_path: Path, max_reqs: int = 1000, max_ctx: int = KV_ROW
 def qwen7b_slot_capacity(cfg, policy: str, mem_gib: int, max_seq: int = KV_ROWS,
                          decode_batch: int = 4, *, prefill_slice_layers: int = 0):
     """Find the maximum concurrent slot count under the runtime's BF16 plan."""
-    if mem_gib not in GUEST_GIB and mem_gib != 24:
-        raise ValueError("unsupported analytical memory size")
-    if type(max_seq) is not int or not 1 <= max_seq <= cfg["max_position_embeddings"]:
-        raise ValueError("invalid maximum sequence length")
     if policy == "selective_12.5":
         full = plan_placement(cfg, "full")
         plan = plan_placement(cfg, "selective", full["projection_bytes"] // 8,
@@ -79,42 +76,8 @@ def qwen7b_slot_capacity(cfg, policy: str, mem_gib: int, max_seq: int = KV_ROWS,
     else:
         plan = plan_placement(cfg, policy)
 
-    gen = min(max_seq, PLAN_GENERATE)
-    request = {"prompt": range(max_seq - gen + 1), "max_new_tokens": gen}
-    kv_bytes = (4 * cfg["num_hidden_layers"] * cfg["num_key_value_heads"]
-                * cfg["head_dim"] * (max_seq + max_seq % 2))
-    # For 24 GiB, obtain the same byte counts with the next supported guest
-    # size and recheck the planner's two pool boundaries at 24 GiB.
-    probe_gib = next(gib for gib in GUEST_GIB if gib >= mem_gib)
-
-    def fits(n):
-        try:
-            layout = prepare_batch(cfg, [request] * n, n, False, decode_batch, probe_gib,
-                                   placement=plan, fast_runtime=True, prefill_slice_layers=prefill_slice_layers)
-        except ValueError as exc:
-            if str(exc).startswith(("guest memory budget exceeded", "addressed PIM needs ")):
-                return False
-            raise
-        if probe_gib == mem_gib:
-            return True
-        total = mem_gib << 30
-        host = layout["host_estimate_bytes"]
-        window = layout["window_bytes"]
-        if layout["window_base"] is None:  # CPU estimates include the window
-            return host <= total
-        if layout["memory_map"] == "shared_ddr":
-            return host + window <= total
-        base = total // 2 - layout.get("split_bytes", 0)
-        return host <= base and base + window <= total
-
-    lo, hi = 0, min(65536, (mem_gib << 30) // kv_bytes) + 1
-    while hi > lo + 1:
-        n = (lo + hi) // 2
-        if fits(n):
-            lo = n
-        else:
-            hi = n
-    return lo
+    return slot_capacity(cfg, plan, mem_gib, max_seq, decode_batch=decode_batch,
+                         generation=PLAN_GENERATE, prefill_slice_layers=prefill_slice_layers)
 
 
 def extract_calibration(qwen7b_summary_path: Path):
@@ -236,11 +199,13 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
                    pim_ch_mult: int = 1,
                    offered_rps: float = 0.03,
                    ttft_slo_s: float = 45.0, tpot_slo_s: float = 0.500,
-                   prefill_slice_layers: int = 0, events=None):
+                   prefill_slice_layers: int = 0, events=None, cost_model=None):
     """Project arrival replay with one Decode opportunity per Prefill slice.
 
     A zero slice width means one opportunity per complete chunk. If supplied,
     events collects the per-epoch schedule with 1-based request IDs.
+    An optional cost_model substitutes timing and traffic only. P3 and P4
+    then use exactly the same admission, scheduling and token accounting.
     """
     if type(prefill_slice_layers) is not int or not 0 <= prefill_slice_layers <= LAYERS_7B:
         raise ValueError("prefill_slice_layers must be in [0, 28]")
@@ -345,27 +310,40 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
             counts["prefill_chunks"] += layer_begin == 0
             layer_end = min(LAYERS_7B, layer_begin + width)
             fraction = (layer_end - layer_begin) / LAYERS_7B
-            t_pre = chunk_time(prefill_chunk) * fraction
-            total_host_gb += chunk_host_gb(prefill_chunk) * fraction
+            if cost_model is None:
+                t_pre = chunk_time(prefill_chunk) * fraction
+                total_host_gb += chunk_host_gb(prefill_chunk) * fraction
+            else:
+                seconds, host_gb = cost_model.prefill(prefill_chunk, prefill_req["prefilled"])
+                t_pre = seconds * fraction
+                total_host_gb += host_gb * fraction
 
         t_dec = 0.0
         if dec_batch:
-            t_dec = decode_time(dec_batch)
-            total_host_gb += sys_cfg["dram_rd_gb_per_dec4"]
-            total_pim_gb += sys_cfg["pim_burst_gb_per_dec4"]
+            if cost_model is None:
+                t_dec = decode_time(dec_batch)
+                total_host_gb += sys_cfg["dram_rd_gb_per_dec4"]
+                total_pim_gb += sys_cfg["pim_burst_gb_per_dec4"]
+            else:
+                kv_sum = sum(r["prefilled"] + r["produced"] for r in dec_batch)
+                t_dec, host_gb, pim_gb = cost_model.decode(len(dec_batch), kv_sum)
+                total_host_gb += host_gb
+                total_pim_gb += pim_gb
             total_macs += MACS_PER_DEC_TOK * len(dec_batch)
 
-        # A staggered slice starting beyond the last legal D[pl+skew]
-        # partner is executed serially. Remaining overlap is still estimated.
-        skew = sys_cfg.get("layer_skew", 0)
-        if (prefill_req is not None and dec_batch and sys_cfg.get("policy") == "cross"
-                and layer_begin + skew < LAYERS_7B):
-            counts["paired_batches"] += 1
-            ovlp = sys_cfg.get("emp_ovlp_frac", 0.0)
-            saved = min(t_pre, t_dec) * ovlp if ovlp >= 0 else (t_dec * ovlp)
-            dt = t_pre + t_dec - saved
-        else:
-            dt = t_pre + t_dec
+        saved = 0.0
+        if prefill_req is not None and dec_batch and sys_cfg.get("policy") == "cross":
+            if cost_model is not None:
+                paired, saved = cost_model.overlap(
+                    layer_begin, layer_end, t_pre, t_dec, prefill_chunk, prefill_req["prefilled"],
+                    len(dec_batch), kv_sum)
+                counts["paired_batches"] += int(paired)
+            elif layer_begin + sys_cfg.get("layer_skew", 0) < LAYERS_7B:
+                # Legacy P3: only slices with a D[pl+skew] partner may overlap.
+                counts["paired_batches"] += 1
+                ovlp = sys_cfg.get("emp_ovlp_frac", 0.0)
+                saved = min(t_pre, t_dec) * ovlp if ovlp >= 0 else (t_dec * ovlp)
+        dt = t_pre + t_dec - saved
 
         if events is not None:
             events.append(dict(epoch=len(events), start_s=now, end_s=now+dt,
@@ -412,7 +390,7 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
             good_toks += r["gen"]
 
     # P3 scenario coefficients for static power and estimated dynamic energy.
-    cpu_w = 42.0 if sys_cfg["cores"] == 4 else 48.0
+    cpu_w = {4: 42.0, 9: 68.0}.get(sys_cfg["cores"], 48.0)
     dram_w = dram_w_per_gib * mem_gib
     pim_w = pim_w_per_ch * sys_cfg["pim_channels"] * pim_ch_mult
     dyn_j = (total_host_gb * 1e9 * 24e-12) + (total_pim_gb * 1e9 * 4.5e-12) + (total_macs * 0.4e-12)

@@ -1,0 +1,43 @@
+{
+  "model": "Qwen/Qwen2.5-7B",
+  "revision": "d149729398750b98c0af14eb82c78cfe92750796",
+  "scope": "greedy token IDs and finish reasons for two short requests",
+  "engine": "sde",
+  "placement": "shared",
+  "grid": "1x4",
+  "slice_layers": 4,
+  "source": "checkpoint",
+  "reference_sha256": "f30c41c2bf82ca9c1608db059be87b7aa1a11633d11559dbcc1e59d797a1a377",
+  "weights_sha256": "36ec41ac952f60f62dc83c0bed9fd7d280c453e856556afc92acfafb1fa4221d",
+  "compiler_sha256": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+  "sde_elf_sha256": "3a52b3df7c634886636a7e204aeda1d2c774982b56044bc11659b7c4ecad6111",
+  "bundle_sha256": "38d9df064c666699d47d2b380a6339ef599f8606088c6e422d64f32e1d7a4ea1",
+  "requests_sha256": "b4d37829afb600941c3910d17ca3fc09e523f239a9aabb292d67559c34419ef3",
+  "output_sha256": "6d08286c099ec4ea8bb48d5b6eba00c692e19539a3dfe7d5c8083273cc7d7f5d",
+  "greedy_match": true,
+  "tokens": [
+    {
+      "id": 101,
+      "token_ids": [
+        19,
+        11
+      ]
+    },
+    {
+      "id": 102,
+      "token_ids": [
+        103272
+      ]
+    }
+  ],
+  "execution": {
+    "epochs": 14,
+    "prefill_layers": 56,
+    "decode_steps": 1,
+    "paired_steps": 1,
+    "commands": 420,
+    "publications": 56,
+    "dispatch_windows": 1,
+    "dispatch_checksum": 13166335894430319233
+  }
+}

@@ -1,6 +1,6 @@
-"""Step 1 & 2 Real Qwen2.5-7B 2-Layer Tensor-Parallel Grid & Optimization Profiler.
+"""Step 1 & 2 Zero-timing Qwen2.5-7B 2-Layer Tensor-Parallel Grid & Optimization Profiler.
 
-Benchmarks authentic 2-layer Qwen2.5-7B (H=3584, D_ff=18944, 28Q/4KV, d_h=128,
+Benchmarks synthetic timing inputs with 2-layer Qwen2.5-7B (H=3584, D_ff=18944, 28Q/4KV, d_h=128,
 889 MiB projection weights = 1,778x 512 KiB private L2) across:
   - 4x1 (fused, contiguous, zigzag)
   - 2x2 (TP=2, 2 row groups)
@@ -15,13 +15,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-from ace_compiler.framework import GEM5, SE, WIDE_DOORBELL, build, read, write
+sys.path.insert(0, str(ROOT / "experiments/placement"))
+from ace_compiler.framework import GEM5, SE, WIDE_DOORBELL, build, digest, read, write
+import p4_provenance as cache
 
 QWEN7B_2L_CFG = {
     "model_type": "qwen2",
@@ -53,34 +54,19 @@ MEM_GIB = 4
 MEM_BYTES = MEM_GIB << 30
 
 
-def build_drivers(root: Path, cfg_path: Path, force_relink: bool = False):
+def build_drivers(root, cfg_path, names):
     driver_src = Path(__file__).resolve().parent / "qwen7b_tp_driver.c"
-    rt_files = [
-        ROOT / "runtime/ace_tensor.c",
-        ROOT / "runtime/ace_transformer_layer.c",
-        ROOT / "runtime/ace_nn_ops_avx10.c",
-    ]
-    newest_src = max([driver_src.stat().st_mtime, *(p.stat().st_mtime for p in rt_files)])
-    bins = {}
     for name, kw in BUNDLES:
+        if name not in names:
+            continue
         b = root / f"bundle_{name}"
         tp = kw["tensor_parallel"]
-        if not (b / "manifest.json").is_file():
-            build(cfg_path, None, b, fast_runtime=True, tail_tiles=True,
-                  skip_weights=True, **kw)
-        # Recompile ace_nn_ops_avx10.o if runtime/ace_nn_ops_avx10.c changed!
-        avx_obj = b / "ace_nn_ops_avx10.o"
-        avx_src = ROOT / "runtime/ace_nn_ops_avx10.c"
-        if force_relink or not avx_obj.is_file() or avx_obj.stat().st_mtime < avx_src.stat().st_mtime:
-            subprocess.run([
-                "gcc", "-O3", "-std=c11", "-ffp-contract=off",
-                "-mavx512f", "-mno-avx512bw", "-mno-avx512vl", "-mno-avx512dq",
-                *(f"-ffixed-xmm{i}" for i in range(16, 32)),
-                "-fno-tree-vectorize", "-I", ROOT / "include", "-c",
-                avx_src, "-o", avx_obj,
-            ], check=True)
         elf = b / "qwen7b-tp-gem5"
-        if force_relink or not elf.is_file() or elf.stat().st_mtime < newest_src:
+        inputs = dict(provenance=digest(root / "provenance.json"), config=digest(cfg_path), build=kw)
+        files = ["manifest.json", "config.json", "plan.json", elf.name]
+        if not cache.reuse(b, inputs, files):
+            build(cfg_path, None, b, fast_runtime=True, tail_tiles=True, skip_weights=True, **kw)
+            avx_obj = b / "ace_nn_ops_avx10.o"
             modules = ["addressed_pim", "transformer_layer", "scheduler",
                        "decode_progress", "nn_ops", "kv_pool", "doorbell"]
             if tp > 1:
@@ -104,8 +90,7 @@ def build_drivers(root: Path, cfg_path: Path, force_relink: bool = False):
                 *objs, "-lm", "-o", elf,
             ]
             subprocess.run(cmd, check=True)
-        bins[name] = (b, elf, kw["placement"], tp)
-    return bins
+            cache.finish(b, inputs, files)
 
 
 def parse_extra_stats(stats_path: Path):
@@ -121,6 +106,7 @@ def parse_extra_stats(stats_path: Path):
         "bus_util_pct_mean": (sum(bus) / len(bus)) if bus else 0.0,
         "avg_q_lat_ns": (sum(qlat) / len(qlat) / 1000.0) if qlat else 0.0,
         "per_core_matrix_ops": mops,
+        **cache.timing_counters(roi),
     }
 
 
@@ -131,15 +117,20 @@ def parse_tp_json(log_path: Path):
     return {}
 
 
-def run_case(args):
+def run_case(args, *, read_only=False):
     root, tag, bname, place, tp, elf, mode, m, b_dec, s_kv, pos_off, nc, pt, dt, aord, dbat = args
     outdir = root / "runs" / tag
     summary_p = outdir / "summary.json"
     log = outdir / "run.log"
-    if not summary_p.is_file():
-        if outdir.exists():
-            shutil.rmtree(outdir)
-        outdir.mkdir(parents=True, exist_ok=True)
+    guest_args = list(map(str, (mode, m, b_dec, s_kv, pos_off, pt, dt, aord, dbat, WIN_BYTES)))
+    inputs = dict(bundle=digest(elf.parent / "receipt.json"), elf=digest(elf),
+                  guest_args=guest_args, placement=place, cores=nc)
+    files = ["summary.json", "stats.txt", "guest.bin", "config.ini"]
+    reused = cache.reuse(outdir, inputs, files)
+    if not reused:
+        if read_only:
+            raise ValueError(f"missing completed run {tag}")
+        outdir.mkdir(parents=True)
         mem_map = "shared_ddr" if place == "shared" else "isolated_ch"
         mapping = [
             "--addressed-pim", "--dram", "ddr5_4ch", "--placement", mem_map,
@@ -155,8 +146,7 @@ def run_case(args):
             mapping.extend(["--pim-window-base", str((MEM_BYTES // 2) - (WIN_BYTES // 2))])
         cmd = [
             str(GEM5), "-d", str(outdir), str(SE), *mapping,
-            str(elf), mode, str(m), str(b_dec), str(s_kv), str(pos_off),
-            str(pt), str(dt), aord, str(dbat), str(WIN_BYTES),
+            str(elf), *guest_args,
         ]
         with log.open("w") as f:
             proc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT)
@@ -167,7 +157,16 @@ def run_case(args):
     rm = raw.get("roi_metrics", {})
     dc = raw.get("detail_counters", {})
     extra = parse_extra_stats(outdir / "stats.txt")
-    tp_j = parse_tp_json(outdir / "guest.bin") if (outdir / "guest.bin").is_file() else parse_tp_json(log)
+    tp_j = parse_tp_json(outdir / "guest.bin")
+    expected = dict(mode=mode, m=m, b=b_dec, s_kv=s_kv, pos_offset=pos_off, p_threads=pt,
+                    d_thread=dt, attn_order=aord, dec_batches=dbat)
+    if (any(tp_j.get(k) != v for k, v in expected.items()) or raw["guest_args"] != guest_args
+            or raw["num_cores"] != nc or not raw["private_l2"] or raw["dram"] != "ddr5_4ch"
+            or raw["roi_us"] <= 0 or raw["roi_us"] != (raw["roi_end_tick"] - raw["roi_begin_tick"]) / 1e6
+            or not extra):
+        raise ValueError(f"bad guest, ROI or simulator metadata for {tag}")
+    if not reused:
+        cache.finish(outdir, inputs, files)
     act = rc.get("pimActiveWindowTicks", 0) / 1e6
     pov = rc.get("pimPrefillOverlapTicks", 0) / 1e6
     pcyc = rm.get("per_core_cycles", [])[:pt]
@@ -178,6 +177,12 @@ def run_case(args):
         "bundle": bname,
         "placement": place,
         "grid": f"{pt // tp}x{tp}",
+        "active_grid": None if mode == "decode" else f"{min(pt // tp, m // 16)}x{tp}",
+        "receipt_sha256": digest(outdir / "receipt.json"),
+        "elf_sha256": inputs["elf"],
+        "max_quantum_ns": extra["max_quantum_ns"],
+        "refresh_deadline_misses": extra["refresh_deadline_misses"],
+        "kv_visibility_ticks": dc["pimKvVisibilityTicks"],
         "tp": tp,
         "mode": mode,
         "m": m,
@@ -213,24 +218,36 @@ def run_case(args):
     }
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--suite", choices=("baseline", "opt", "all"), default="baseline")
-    ap.add_argument("--jobs", type=int, default=4)
-    ap.add_argument("--relink", action="store_true")
-    args = ap.parse_args()
-    root = args.out.resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    cfg_path = root / "qwen2.5_7b_2l.json"
-    write(cfg_path, QWEN7B_2L_CFG)
-    bins = build_drivers(root, cfg_path, force_relink=args.relink)
-
+def cases(root, matrix):
     tasks = []
+    bundles = dict(BUNDLES)
 
     def add(tag, bname, mode, m, b, s_kv, pos, nc, pt, dt, aord="fused", dbat=1):
-        _, elf, place, tp = bins[bname]
-        tasks.append((root, tag, bname, place, tp, elf, mode, m, b, s_kv, pos, nc, pt, dt, aord, dbat))
+        cfg = bundles[bname]
+        elf = root / f"bundle_{bname}" / "qwen7b-tp-gem5"
+        tasks.append((root, tag, bname, cfg["placement"], cfg["tensor_parallel"], elf,
+                      mode, m, b, s_kv, pos, nc, pt, dt, aord, dbat))
+
+    if matrix != "standard":
+        contexts = (128, 512, 1024, 2048, 4096) if matrix == "long" else (128, 512)
+        for m in (16, 32, 64):
+            add(f"cal_pre_1x1_m{m}_pos0", "shared_t1", "prefill", m, 4, 128, 0, 1, 1, 0)
+            for pt in (4, 8):
+                for pos in (0, *contexts[1:]):
+                    add(f"cal_pre_{pt//4}x4_m{m}_pos{pos}", "shared_t4", "prefill",
+                        m, 4, 128, pos, pt, pt, 0)
+        for b in (1, 2, 3, 4):
+            for kv in contexts:
+                for bundle in ("shared_t4", "full_t4"):
+                    add(f"cal_dec_{bundle}_b{b}_s{kv}", bundle, "decode", 64, b, kv, 0, 5, 4, 1)
+                for mode in ("serial", "cross"):
+                    for pt in (4, 8):
+                        for m in (16, 32, 64):
+                            # Preserve the original M64 tag for existing scripts.
+                            suffix = "" if m == 64 else f"_m{m}"
+                            add(f"cal_pair_{pt//4}x4{suffix}_b{b}_s{kv}_{mode}", "shared_t4",
+                                mode, m, b, kv, 0, pt + 1, pt, 1)
+        return tasks
 
     # 1. Pure Prefill Grid & Zig-Zag Comparison (M=64, shared_4ch)
     add("pre_4x1_fused",   "shared_t1", "prefill", 64, 4, 128,   0, 4, 4, 0, "fused",      1)
@@ -251,7 +268,39 @@ def main():
         for mode in ("serial", "cross"):
             add(f"pair_1x4_shared_db{dbat}_{mode}", "shared_t4", mode, 64, 4, 128, 0, 5, 4, 1, "fused", dbat)
 
-    print(f"Launching {len(tasks)} Real Qwen2.5-7B 2L TP gem5 O3 runs (--jobs {args.jobs})", flush=True)
+    return tasks
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--suite", choices=("baseline", "opt", "current"), default="current",
+                    help="label the current build. Historical baseline requires pinned sources and ace-opt")
+    ap.add_argument("--matrix", choices=("standard", "calibration", "long"), default="standard")
+    ap.add_argument("--only", help="regular expression matching full case tags")
+    ap.add_argument("--list", action="store_true", help="list selected tags without building or simulating")
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--fresh", "--relink", action="store_true", help="rebuild and rerun in a new directory")
+    args = ap.parse_args()
+    selected = cache.select(cases(args.out, args.matrix), args.only)
+    if args.list:
+        print(*(task[1] for task in selected), sep="\n")
+        return
+    root = cache.experiment(args.out, args.suite, __file__, [Path(__file__).resolve().with_name("qwen7b_tp_driver.c")],
+                            fresh=args.fresh)
+    cfg_path = root / f"qwen2.5_7b_2l_{args.matrix}.json"
+    cfg = dict(QWEN7B_2L_CFG)
+    if args.matrix == "long":
+        cfg["max_position_embeddings"] = 8192
+    if args.matrix != "standard":
+        root = root / args.matrix
+        root.mkdir(exist_ok=True)
+        write(root / "provenance.json", read(root.parent / "provenance.json"))
+    write(cfg_path, cfg)
+    tasks = cache.select(cases(root, args.matrix), args.only)
+    build_drivers(root, cfg_path, {t[2] for t in tasks})
+
+    print(f"Launching {len(tasks)} timing-only Qwen2.5-7B 2L TP gem5 O3 runs (--jobs {args.jobs})", flush=True)
     results = []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futs = [pool.submit(run_case, t) for t in tasks]
@@ -270,8 +319,8 @@ def main():
             )
 
     results.sort(key=lambda x: x["tag"])
-    out_json = root / f"p4_7b_tp_{args.suite}.json"
-    out_json.write_text(json.dumps(results, indent=2) + "\n")
+    out_json = cache.result_path(root, f"p4_7b_tp_{args.suite}", tasks)
+    write(out_json, results)
     print(f"Saved {out_json}", flush=True)
 
 

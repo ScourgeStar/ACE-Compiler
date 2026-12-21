@@ -12,6 +12,9 @@
 
 ## Documentation
 
+- [Joint deployment search, compilation and runtime dispatch](docs/JOINT_DEPLOYMENT.md)
+- [Validation, measured capacity tradeoffs and open experiments](experiments/placement/P4_JOINT_VALIDATION.md)
+- [Calibrated 28-layer service projections and assumptions](experiments/placement/P4_PROJECTION.md)
 - [Tensor and GQA Prefill grids, numerical checks and performance handoff](docs/TENSOR_PREFILL.md)
 - [Placement, cadence and row-order comparison driver](experiments/placement/TP_MATRIX.md)
 - [Resumable Prefill and multiple Decode batches per chunk (P4)](docs/PREFILL_CADENCE.md)
