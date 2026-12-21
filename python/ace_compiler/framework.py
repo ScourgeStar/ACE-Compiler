@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+from .dispatch import DispatchAudit, has_pool_partner, uses_pool_windows
 from .pipeline import compile_decode_ace_kernels, compile_kernels, compile_tail_kernels
 from .placement import plan_placement
 from .prefill import check_backend, execution_grid, grid_layout, set_attention_order, tensor_plan
@@ -65,6 +66,8 @@ def memory_layout(cfg, slots, capacity, placement=None, *, fast_runtime=False, d
         hq, hkv, dh = cfg["num_attention_heads"], cfg["num_key_value_heads"], cfg["head_dim"]
         g = hq // hkv
         lanes = max(1, min(decode_batch, slots))
+        require(lanes <= 64 and g <= 64,
+                "fast runtime requires Decode batch and GQA group width at most 64")
         rx = max(lanes, g) * vector
         qkv = ((lanes * d + 15) // 16) * 16 + 2 * (((lanes * h + 15) // 16) * 16)
         gu = 2 * (((lanes * f + 15) // 16) * 16)
@@ -104,9 +107,20 @@ def memory_layout(cfg, slots, capacity, placement=None, *, fast_runtime=False, d
 
 def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_bytes=None,
           benefits=None, fast_runtime=False, tail_tiles=False, group_size=1, layer_skew=None,
-          skip_weights=False, tensor_parallel=1):
+          skip_weights=False, tensor_parallel=1, deployment=None):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
+    if deployment is not None:
+        from .deployment import validate_deployment
+        require(placement is None and replica_budget_bytes is None and benefits is None
+                and group_size == 1 and layer_skew is None and tensor_parallel == 1,
+                "deployment owns weight placement and tensor parallelism")
+        deployment = validate_deployment(cfg, deployment)
+        pl = deployment["placement"]
+        placement, tensor_parallel = pl["policy"], deployment["tensor_parallel"]
+        group_size, layer_skew = pl.get("group_size", 1), pl.get("layer_skew")
+        replica_budget_bytes, benefits = pl["replica_budget_bytes"], pl["benefits"]
+        fast_runtime = tail_tiles = True
     tensor = tensor_plan(cfg, tensor_parallel)
     require(not (skip_weights and model), "timing-only builds require a config without a checkpoint")
     require(placement or (replica_budget_bytes is None and benefits is None), "select a placement first")
@@ -119,10 +133,11 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     out = out.resolve()
     out.mkdir(parents=True)
     write(out / "config.json", cfg)
-    plan = compile_kernels(cfg, out, ace_opt.resolve(), weights)
+    plan = compile_kernels(cfg, out, ace_opt.resolve(), weights, deployment=deployment)
     if tensor:
         plan["tensor"] = tensor
-        write(out / "plan.json", plan)
+    plan["dispatch_version"] = 1
+    write(out / "plan.json", plan)
     if skip_weights:
         (out / "weights.bin").write_bytes(b"ACEZWT00")
     else:
@@ -177,6 +192,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
                     ace_opt_sha256=digest(ace_opt), sha256={p: digest(out / p) for p in CURRENT})
     if fast_runtime:
         manifest["fast_runtime"] = True
+    if deployment is not None:
+        manifest["deployment_version"] = deployment["version"]
     if tensor:
         manifest["tensor_parallel"] = tensor_parallel
     if skip_weights:
@@ -206,6 +223,13 @@ def open_bundle(bundle):
                                group_size=p.get("group_size", 1),
                                layer_skew=p.get("layer_skew")) == p,
                 "cannot reproduce replica selection")
+    if "deployment" in plan or "deployment_version" in manifest:
+        d = plan.get("deployment", {})
+        require(d.get("version") == manifest.get("deployment_version") == 1
+                and d.get("placement") == plan.get("placement")
+                and d.get("adaptive_policy") == plan.get("adaptive_policy")
+                and d.get("tensor_parallel") == manifest.get("tensor_parallel", 1),
+                "compiled deployment mismatch")
     if "graph" in plan or "graph_version" in manifest:
         from .graph import _validate
         require(manifest.get("graph_version") == 1, "unrecognized graph ABI")
@@ -323,6 +347,10 @@ def encode(path, requests, layout, capture, serial):
 
 def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, replay=False):
     if engine == "gem5":
+        if policy == "adaptive" and layout.get("decode_thread"):
+            policy_plan = read(bundle / "plan.json").get("adaptive_policy", {})
+            require(policy_plan.get("private_l2", True) == layout.get("private_l2", False),
+                    "dedicated adaptive policy/cache mismatch; use the compiled cache topology")
         threads = layout.get("prefill_threads", 1) + int(layout.get("decode_thread", False))
         require(layout.get("num_cores", 1) >= threads,
                 "gem5 needs one CPU per Prefill thread plus the dedicated Decode thread")
@@ -437,11 +465,14 @@ def check_slice(plan, layout, rid, begin, observed):
     return end
 
 
-def serial_epoch(plan, mode, begin, rows, batch, kv_sum, *, decode_thread=False):
+def serial_epoch(plan, mode, begin, rows, batch, kv_sum, *, decode_thread=False, end=None):
     """Mirror the runtime's dispatch decision for auditing and DAG expansion."""
     if not batch or not rows or mode == 1:
         return True
-    if begin + plan.get("layer_skew", 0) >= plan["layers"]:
+    if plan.get("dispatch_version") and uses_pool_windows(plan, decode_thread):
+        if not has_pool_partner(plan, begin, end if end is not None else plan["layers"]):
+            return True
+    elif begin + plan.get("layer_skew", 0) >= plan["layers"]:
         return True
     ap = plan.get("adaptive_policy")
     if mode != 2 or not ap:
@@ -473,8 +504,9 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
     ranges = g.get("layer_ranges", [None] * len(batches))
     require(len(ranges) == len(batches), "incomplete Prefill layer ranges")
     cursor = admitted = current = begin = 0
+    dispatch = DispatchAudit(plan, layout)
     layers = plan["layers"]
-    for (epoch, p, d, valid), batch, observed in zip(g["events"], batches, ranges):
+    for ordinal, ((epoch, p, d, valid), batch, observed) in enumerate(zip(g["events"], batches, ranges)):
         due = last + 1
         if not active and admitted < len(requests):
             due = max(due, requests[admitted]["arrival_epoch"])
@@ -521,7 +553,8 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
         peak = max(peak, len(batch))
         if not serial_epoch(plan, int(serial), begin, valid, batch,
                             sum(pre[i] + count[i] - 1 for i in batch),
-                            decode_thread=bool(layout.get("decode_thread"))):
+                            decode_thread=bool(layout.get("decode_thread")), end=end):
+            dispatch.paired_epoch(ordinal, begin, end)
             pairs += 1
             paired_decodes += len(batch)
         begin = 0 if end == layers else end
@@ -529,6 +562,7 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
             if i and count[i] == lengths[i]:
                 del active[slots[i]]
     require(not active and count == lengths, "queue did not drain")
+    dispatch.check(g)
     if layout.get("fast_runtime"):
         hkv = len({cmd[3] for cmd in plan["decode_program"] if cmd[0] == 2})
         exp_cmds = layers * sum(7 + 2 * len(b) * hkv for b in batches if b)
@@ -590,6 +624,16 @@ def check_mapping(sim, summary, layout):
                 and int(ctrl["devices_per_rank"]) == 4 and int(ctrl["device_size"]) == dram//32
                 and int(ctrl["bank_groups_per_rank"]) == 8 and int(ctrl["banks_per_rank"]) == 32,
                 f"DDR geometry mismatch on channel {ch}")
+
+
+def _check_overlap(rc, execution, fast_rt):
+    # Only ACE_ASYNC_RING opens the Prefill markers and reads back this counter.
+    # Legacy guests sum last-lane in-flight intervals. Their marker stays zero.
+    expected = execution.get("paired_in_flight_ticks", 0) if fast_rt else 0
+    require(0 <= rc["pimPrefillOverlapTicks"] <= rc["pimTrueOverlapTicks"] <= rc["pimActiveWindowTicks"]
+            and expected == rc["pimPrefillOverlapTicks"]
+            and (fast_rt or rc.get("pimRingCommands", 0) == 0),
+            "ACE/PIM overlap counter invariant violated")
 
 
 def check_device(directory, cfg, results, requests, execution, layout):
@@ -677,9 +721,7 @@ def check_device(directory, cfg, results, requests, execution, layout):
     if summary.get("ring_counters"):
         rc = summary["ring_counters"]
         if "pimPrefillOverlapTicks" in rc:
-            require(rc["pimPrefillOverlapTicks"] <= rc["pimTrueOverlapTicks"] <= rc["pimActiveWindowTicks"]
-                    and execution.get("paired_in_flight_ticks", 0) == rc["pimPrefillOverlapTicks"],
-                    "ACE/PIM overlap counter invariant violated")
+            _check_overlap(rc, execution, fast_rt)
         device["ring_counters"] = rc
     require(summary.get("pim_detail", False) == layout.get("pim_detail", False),
             "unexpected PIM timing mode")

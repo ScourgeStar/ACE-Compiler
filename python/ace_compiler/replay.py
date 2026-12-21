@@ -2,6 +2,7 @@
 from pathlib import Path
 import struct
 
+from .dispatch import DispatchAudit
 from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, check_device, check_slice, digest,
                         graph_events, launch, open_bundle, prepare_batch, read, require,
                         serial_epoch, write)
@@ -138,6 +139,7 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
     elapsed = execution["elapsed_ns"]
     layers = plan["layers"]
     begin = executed = 0
+    dispatch = DispatchAudit(plan, layout)
     ranges = []
 
     # A final cancellation may drain every slot without dispatching another step.
@@ -207,7 +209,8 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
         peak = max(peak, len(batch))
         if not serial_epoch(plan, int(serial), begin, event["chunk"], batch,
                             sum(prefilled[i] + generated[i] for i in batch),
-                            decode_thread=bool(layout.get("decode_thread"))):
+                            decode_thread=bool(layout.get("decode_thread")), end=stop):
+            dispatch.paired_epoch(index, begin, stop)
             paired += 1
             paired_decodes += len(batch)
         begin = 0 if stop == layers else stop
@@ -226,6 +229,7 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
             all(generated[i] == len(o["token_ids"]) for i, o in outputs.items()),
             "incomplete replay or unaccounted tokens")
     published = sum(bool(n) for n in generated.values())
+    dispatch.check(execution)
     if layout.get("fast_runtime"):
         hkv = len({cmd[3] for cmd in plan["decode_program"] if cmd[0] == 2})
         exp_cmds = layers * sum(7 + 2 * len(e["decodes"]) * hkv for e in events if e["decodes"])

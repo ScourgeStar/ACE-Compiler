@@ -178,6 +178,7 @@ def expand_execution(plan, requests, report):
     reuse are edges. The scheduling barriers remain explicit in 'epochs'.
     """
     from itertools import zip_longest
+    from .dispatch import decode_mask, weight_mask, worker_windows
     from .framework import audit_execution, require, serial_epoch
     from .prefill import execution_grid
     from .replay import _audit
@@ -221,21 +222,35 @@ def expand_execution(plan, requests, report):
             record["prefill_dispatch"] = execution_grid(layout, size, end-begin)
         if ranges is not None:
             record.update(layer_begin=begin, layer_end=end)
-        if "placement" in plan:
-            # Derived execution order, not a hardware time interval.
+        if "placement" in plan or (plan.get("dispatch_version") and layout.get("decode_thread")):
+            # A launch barrier bounds a worker window. Flattening layers for
+            # display does not imply lockstep execution within that window.
             layers = list(range(plan["layers"]))
+            dedicated = bool(layout.get("decode_thread"))
             do_serial = serial_epoch(plan, mode_code, begin, size, batch,
                                      sum(pre_rows[d] + dec_steps[d] + 1 for d in batch),
-                                     decode_thread=bool(layout.get("decode_thread")))
+                                     decode_thread=dedicated, end=end)
             if do_serial:
                 order = ([(None, l) for l in layers] if batch else [])
                 order += [(l, None) for l in range(begin, end)]
+            elif dedicated and (plan.get("dispatch_version") or
+                                "min_kv_for_cross_dedicated" in plan.get("adaptive_policy", {})):
+                order = []
+                record["dispatch_windows"] = []
+                record["dispatch_verified"] = bool(plan.get("dispatch_version"))
+                for p, pe, d, de in worker_windows(plan, begin, end):
+                    record["dispatch_windows"].append(dict(
+                        prefill=[p, pe], decode=[d, de],
+                        prefill_masks=[weight_mask(plan, i) for i in range(p, pe)],
+                        pim_masks=[decode_mask(plan, i) for i in range(d, de)]))
+                    order.extend(zip_longest(range(p, pe), range(d, de)))
             else:
                 offset = begin + plan["layer_skew"] if plan["layer_skew"] else 0
                 order = list(zip_longest([None] * offset + list(range(begin, end)), layers))
+            replicas = plan["placement"]["masks"] if "placement" in plan else [127] * plan["layers"]
             record["layer_order"] = [
-                dict(prefill=p, decode=d, replica_mask=plan["placement"]["masks"][p] if p is not None else 0,
-                     pim_mask=plan["layer_channels"][d] if d is not None and layout["pim_channels"] else 0)
+                dict(prefill=p, decode=d, replica_mask=replicas[p] if p is not None else 0,
+                     pim_mask=decode_mask(plan, d) if d is not None else 0)
                 for p, d in order]
         if rid and end == plan["layers"]:
             pre_rows[rid] += size

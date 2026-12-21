@@ -21,6 +21,30 @@ def main():
     compile_model.add_argument("--timing-only", action="store_true",
                                help="compile from config without exporting weights, requires --fast-zero-weights")
     compile_model.add_argument("--ace-opt", type=Path, default=OPT)
+    compile_model.add_argument("--deployment", type=Path, help="bind a JSON plan created by recommend")
+    propose = actions.add_parser("recommend", help="search legal grid, memory, cadence and batch choices")
+    propose.add_argument("--config", type=Path, required=True, help="use the checkpoint config for --model")
+    propose.add_argument("--out", type=Path, required=True, help="new deployment JSON")
+    propose.add_argument("--cores", type=int, default=5)
+    propose.add_argument("--slots", type=int, default=2)
+    propose.add_argument("--memory-gib", type=int, choices=(*GUEST_GIB, 24), default=32)
+    propose.add_argument("--max-seq", type=int)
+    propose.add_argument("--generation", type=int, default=128)
+    propose.add_argument("--decode-batch", type=int, default=4, help="maximum batch to search")
+    propose.add_argument("--rows", type=int, default=64)
+    propose.add_argument("--kv", type=int)
+    propose.add_argument("--latency-goal", choices=("balanced", "ttft", "tpot"), default="balanced")
+    propose.add_argument("--ttft-slo-ms", type=float, help="single chunk planning target")
+    propose.add_argument("--tpot-slo-ms", type=float, help="token interval planning target")
+    propose.add_argument("--strict-channel-isolation", action="store_true")
+    propose.add_argument("--shared-l2", action="store_true")
+    propose.add_argument("--replica-budget-bytes", action="append", type=int, help="repeat for several budgets")
+    propose.add_argument("--benefits", type=Path, help="net avoided ns per projection and chunk")
+    propose.add_argument("--profile", type=Path, help="paired serial/cross observations for this model")
+    propose.add_argument("--shape-calibration", type=Path,
+                         help="use the 42 standalone Qwen2.5-7B timings for analytical ranking")
+    propose.add_argument("--measured-only", action="store_true", help="require paired timing for each candidate")
+    propose.add_argument("--verify", action="store_true", help="reserve logit and KV capture memory")
     compile_model.add_argument("--out", type=Path, required=True, help="new bundle directory")
     compile_model.add_argument("--fast-runtime", action="store_true",
                                help="enable Depth-64 async ring, batched/GQA multi-vector PIM, and AVX10.2 Non-GEMM")
@@ -93,8 +117,45 @@ def main():
         command.add_argument("--private-l2", action="store_true", help="private L2 per simulated core")
     execute.add_argument("--verify", action="store_true",
                          help="compare logits, token IDs and all valid KV against NumPy and the other policy")
+    # Distinguish omitted options from explicit conflicts when applying a deployment.
+    defaults = {}
+    for command in (execute, timed, live):
+        command.add_argument("--use-deployment", action="store_true", help="load the compiled runtime settings")
+        defaults[command.prog] = {name: command.get_default(name) for name in (
+            "engine", "policy", "slots", "memory_gib", "decode_batch", "decode_thread", "attention_order",
+            "prefill_threads", "prefill_slice_layers", "num_cores", "private_l2", "pim_detail",
+            "pim_cacheable_io", "pim_quantum_divisor")}
+        command.set_defaults(**dict.fromkeys(defaults[command.prog]))
     a = parser.parse_args()
     try:
+        if a.action == "recommend":
+            from .deployment import recommend, shape_costs
+            response = recommend(normalize_config(read(a.config)), mem_gib=a.memory_gib, cores=a.cores,
+                                 slots_required=a.slots, max_seq=a.max_seq, generation=a.generation,
+                                 decode_batch=a.decode_batch, rows=a.rows, kv=a.kv, capture=a.verify,
+                                 tpot_slo_ms=a.tpot_slo_ms, ttft_slo_ms=a.ttft_slo_ms,
+                                 strict_channel_isolation=a.strict_channel_isolation,
+                                 latency_goal=a.latency_goal, private_l2=not a.shared_l2,
+                                 measured_only=a.measured_only,
+                                 costs=shape_costs(read(a.shape_calibration)) if a.shape_calibration else None,
+                                 replica_budgets=a.replica_budget_bytes,
+                                 benefits=read(a.benefits) if a.benefits else None,
+                                 profile=read(a.profile) if a.profile else None)
+            with a.out.open("x", encoding="utf-8") as f:
+                json.dump(response, f, indent=2, allow_nan=False)
+            print(json.dumps(dict(path=str(a.out), selected=response["selected"],
+                                  candidates=len(response["candidates"]),
+                                  max_slots=response["estimated_max_slots"],
+                                  capacity_only=response["capacity_only"]), indent=2))
+            return
+        if a.action in ("run", "replay", "serve"):
+            if a.use_deployment:
+                from .deployment import apply_compiled_options
+                a.engine = a.engine or "sde"
+                apply_compiled_options(a)
+            for key, value in defaults[actions.choices[a.action].prog].items():
+                if getattr(a, key) is None:
+                    setattr(a, key, value)
         if a.action in ("build", "memory-plan"):
             if a.placement != "selective" and (a.replica_budget_bytes is not None or a.benefits):
                 parser.error("replica budget and benefits require --placement selective")
@@ -104,6 +165,7 @@ def main():
             if not a.config and not a.model:
                 parser.error("build requires --model or --config (synthetic weights)")
             response = build(a.config, a.model, a.out, a.ace_opt, placement=a.placement,
+                             deployment=read(a.deployment) if a.deployment else None,
                              skip_weights=a.timing_only,
                              replica_budget_bytes=a.replica_budget_bytes, benefits=benefits,
                              fast_runtime=a.fast_runtime, tail_tiles=a.tail_tiles,

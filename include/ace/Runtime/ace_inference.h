@@ -61,6 +61,9 @@ typedef struct {
     uint64_t paired_in_flight_ticks; /* gem5 only, includes host work before wait */
     uint64_t graph_events;
     size_t prefill_layers; /* Includes layers of subsequently cancelled chunks. */
+    /* Dedicated cross epochs only, including their unpaired prefix/tail windows.
+     * The host reconstructs and checks this ordered summary after the ROI. */
+    uint64_t dispatch_windows, dispatch_checksum;
 } ace_result_t;
 
 /* Optional P3 multi-core & large-model timing controls (default: 1 Prefill core, 0 Decode core, real weights). */

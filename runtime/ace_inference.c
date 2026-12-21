@@ -958,6 +958,146 @@ static int retire_if_done(session_t *s, unsigned i) {
     return 0;
 }
 
+/* The dedicated worker waits at the end of each interval. Its Prefill side
+ * and Decode side can contain different numbers of layers. */
+typedef struct {
+    session_t *s;
+    unsigned a, rows;
+    const uint32_t *decoders;
+    ace_decode_batch_t *batch;
+    const ace_model_config_t *cfg;
+    const ace_layer_kernel_table_t *kernels;
+} worker_epoch_t;
+
+static unsigned projection_mask(const session_t *s, unsigned layer) {
+#if ACE_COLORED_LAYERS
+    /* Host replicas occupy pool 0. A partial replica of a pool-1 layer
+     * reads both pools, so it cannot be a disjoint window. */
+    (void)s;
+    unsigned bits = ace_replica_masks[layer];
+    return (bits ? 3u : 0u) | (bits == 127 ? 0u : ace_layer_channels[layer]);
+#else
+    (void)layer;
+    return s->program->prefill_mask;
+#endif
+}
+
+static uint64_t dispatch_mix(uint64_t hash, uint64_t word) {
+    return (hash ^ word) * UINT64_C(1099511628211);
+}
+
+/* Roll the exact dispatched endpoints and masks into two bounded counters.
+ * The Python auditor reconstructs this independently from the queue log. */
+static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d, unsigned de) {
+    session_t *s = w->s;
+    ace_result_t *r = s->result;
+    REQUIRE(p <= pe && pe <= s->l && d <= de && de <= s->l && (p < pe || d < de));
+    uint64_t sum = dispatch_mix(r->dispatch_checksum, r->epochs);
+    sum = dispatch_mix(dispatch_mix(sum, p), pe);
+    sum = dispatch_mix(dispatch_mix(sum, d), de);
+    unsigned pmask = 0, dmask = 0;
+    for (unsigned l = p; l < pe; ++l) {
+        unsigned mask = projection_mask(s, l);
+        pmask |= mask;
+#if ACE_COMPACT_PREFIX
+        unsigned replicas = ace_replica_masks[l];
+#else
+        unsigned replicas = 127u;
+#endif
+        sum = dispatch_mix(sum, (mask << 8) | replicas);
+    }
+    for (unsigned l = d; l < de; ++l) {
+#if ACE_CPU_ONLY
+        unsigned mask = 0;
+#elif ACE_COLORED_LAYERS
+        unsigned mask = ace_layer_channels[l];
+#else
+        unsigned mask = s->program->pim_mask;
+#endif
+        dmask |= mask;
+        sum = dispatch_mix(sum, mask);
+    }
+#if ACE_COLORED_LAYERS && ACE_LAYER_SKEW
+    REQUIRE(!(pmask & dmask));
+#else
+    (void)pmask;
+    (void)dmask;
+#endif
+    r->dispatch_checksum = sum;
+    ++r->dispatch_windows;
+    if (d < de) {
+#if ACE_ASYNC_RING
+        if (p < pe) ace_ring_prefill_window(1);
+#endif
+        dec_worker_start(s, w->decoders, w->batch->count, w->batch, d, de);
+    }
+    for (unsigned l = p; l < pe; ++l) {
+        REQUIRE(!ace_graph_layer(tracker(s, w->a), owner(s, w->a, l)));
+        run_prefill_layer_mt(s, w->cfg, w->kernels, l, s->queue.items[w->a].prefilled,
+                             w->rows, prefix_for(s, w->a, l), NULL);
+        REQUIRE(!ace_graph_end_layer(tracker(s, w->a), owner(s, w->a, l)));
+    }
+    if (d < de) {
+        uint64_t ticks = 0;
+#if ACE_ASYNC_RING
+        if (p < pe) ace_ring_prefill_window(0);
+#endif
+        REQUIRE(dec_worker_wait(s, &ticks) == 0);
+        if (p < pe) r->paired_in_flight_ticks += ticks;
+    }
+    return 0;
+}
+
+#if ACE_COLORED_LAYERS && ACE_LAYER_SKEW
+static int has_pool_partner(const session_t *s, unsigned begin, unsigned end) {
+    /* There are two contiguous channel pairs, with the first run in pool 0.
+     * Both are reachable by every full-depth Decode once L exceeds G. */
+    if (s->l <= ACE_GROUP_SIZE) return 0;
+    for (unsigned l = begin; l < end; ++l)
+        if (projection_mask(s, l) != 15) return 1;
+    return 0;
+}
+
+static int dispatch_pools(worker_epoch_t *w, unsigned begin, unsigned end) {
+    session_t *s = w->s;
+    unsigned d = 0;
+    for (unsigned p = begin; p < end;) {
+        unsigned mask = projection_mask(s, p);
+        unsigned stop = p + 1;
+        while (stop < end && projection_mask(s, stop) == mask) ++stop;
+        /* Unsliced chunks consume one opposite run per Prefill run. A
+         * slice may distribute its layers among several remaining runs. */
+        unsigned runs = 0;
+        for (unsigned l = d; l < s->l; ++l) {
+            if (!(mask & ace_layer_channels[l]) && (l == d || (mask & ace_layer_channels[l-1]))) {
+                ++runs;
+                if (end - begin == s->l || runs == stop - p) break;
+            }
+        }
+        if (!runs) {
+            /* Preserve the Decode suffix for the next eligible Prefill run. */
+            REQUIRE(!worker_window(w, p, stop, 0, 0));
+            p = stop;
+            continue;
+        }
+        while (runs) {
+            unsigned step = (stop - p + runs - 1) / runs;
+            unsigned next = d;
+            while (next < s->l && (mask & ace_layer_channels[next])) ++next;
+            if (d < next) REQUIRE(!worker_window(w, 0, 0, d, next));
+            d = next;
+            while (next < s->l && !(mask & ace_layer_channels[next])) ++next;
+            REQUIRE(d < next && !worker_window(w, p, p + step, d, next));
+            p += step;
+            d = next;
+            --runs;
+        }
+    }
+    if (d < s->l) REQUIRE(!worker_window(w, 0, 0, d, s->l));
+    return 0;
+}
+#endif
+
 /* Process either stage alone, or advance Decode at each Prefill projection.
  * Only a complete prompt may begin autoregression. */
 static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
@@ -1029,9 +1169,8 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
         ++s->result->paired_steps;
         s->result->paired_decode_steps += count;
     }
-    /* Every Decode restarts at layer zero. Unskewed slices pair their first
-     * layer with D0. A compiled skew preserves the absolute D[pl + skew]
-     * mapping, draining unmatched layers before/after the paired interval. */
+    /* Every Decode restarts at layer zero. The cooperative dispatcher
+     * preserves absolute skew. A colored worker uses whole pool runs. */
     unsigned skew = 0;
 #if ACE_LAYER_SKEW
     if (a != NONE && count) skew = ACE_LAYER_SKEW;
@@ -1039,110 +1178,26 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
     const unsigned offset = skew ? begin + skew : 0;
     const unsigned span = end - begin;
     if (s->dec_worker_alive && count) {
-        unsigned d = 0;
-#if ACE_COLORED_LAYERS
-        if (skew && a != NONE) {
-            for (unsigned pl = begin; pl < end; ) {
-                unsigned p_mask = ace_layer_channels[pl];
-                unsigned p_end = pl + 1;
-                while (p_end < end && ace_layer_channels[p_end] == p_mask) ++p_end;
-                /* Unsliced full chunks (span == L) naturally alternate pools with Decode
-                 * in lockstep (1 opposite block per group). Sliced chunks (span < L)
-                 * distribute their layers across all remaining opposite-pool Decode blocks
-                 * so G=half overlaps the full L/2 pool (3.5x vs K=4) and G=4 overlaps all
-                 * 3-4 opposite-pool blocks (3x-4x vs K=4) with zero channel conflict. */
-                unsigned opp_blocks = 1;
-                if (span < s->l) {
-                    opp_blocks = 0;
-                    for (unsigned l = d; l < s->l; ++l) {
-                        if (ace_layer_channels[l] != p_mask &&
-                            (l == d || ace_layer_channels[l - 1] == p_mask))
-                            ++opp_blocks;
-                    }
-                    if (!opp_blocks) opp_blocks = 1;
-                }
-                while (pl < p_end) {
-                    unsigned rem_p = p_end - pl;
-                    unsigned p_step = (opp_blocks > 1 && rem_p > 1)
-                        ? (rem_p + opp_blocks - 1) / opp_blocks
-                        : rem_p;
-                    if (opp_blocks > 0) --opp_blocks;
-                    unsigned d_skip = d;
-                    while (d_skip < s->l && ace_layer_channels[d_skip] == p_mask) ++d_skip;
-                    if (d_skip > d) {
-                        dec_worker_start(s, decoders, count, &batch, d, d_skip);
-                        REQUIRE(dec_worker_wait(s, NULL) == 0);
-                        d = d_skip;
-                    }
-                    unsigned d_end = d;
-                    while (d_end < s->l && ace_layer_channels[d_end] != p_mask) ++d_end;
-                    if (d < d_end) {
-#if ACE_ASYNC_RING
-                        ace_ring_prefill_window(1);
-#endif
-                        dec_worker_start(s, decoders, count, &batch, d, d_end);
-                    }
-                    unsigned step_end = pl + p_step;
-                    for (; pl < step_end; ++pl) {
-                        REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
-                        run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
-                                             prefix_for(s, a, pl), NULL);
-                        REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
-                    }
-                    if (d < d_end) {
-                        uint64_t in_flight = 0;
-#if ACE_ASYNC_RING
-                        ace_ring_prefill_window(0);
-#endif
-                        REQUIRE(dec_worker_wait(s, &in_flight) == 0);
-                        s->result->paired_in_flight_ticks += in_flight;
-                        d = d_end;
-                    }
-                }
+        if (a == NONE) {
+            dec_worker_start(s, decoders, count, &batch, 0, s->l);
+            REQUIRE(dec_worker_wait(s, NULL) == 0);
+        } else {
+            worker_epoch_t w = {s, a, rows, decoders, &batch, &pre_cfg, pre_kt};
+#if ACE_COLORED_LAYERS && ACE_LAYER_SKEW
+            REQUIRE(!dispatch_pools(&w, begin, end));
+#else
+            unsigned d = offset;
+            REQUIRE(d < s->l);
+            if (d) REQUIRE(!worker_window(&w, 0, 0, 0, d));
+            for (unsigned p = begin; p < end;) {
+                unsigned width = skew && skew < end-p ? skew : end-p;
+                unsigned de = !skew || width > s->l-d ? s->l : d + width;
+                REQUIRE(!worker_window(&w, p, p + width, d < de ? d : 0, d < de ? de : 0));
+                p += width;
+                d = de;
             }
-            if (d < s->l) {
-                dec_worker_start(s, decoders, count, &batch, d, s->l);
-                REQUIRE(dec_worker_wait(s, NULL) == 0);
-            }
-        } else
+            if (d < s->l) REQUIRE(!worker_window(&w, 0, 0, d, s->l));
 #endif
-        {
-            if (offset) {
-                REQUIRE(offset < s->l);
-                dec_worker_start(s, decoders, count, &batch, 0, offset);
-                REQUIRE(dec_worker_wait(s, NULL) == 0);
-                d = offset;
-            }
-            for (unsigned pl = begin; pl < end;) {
-                unsigned width = skew && skew < end-pl ? skew : end-pl;
-                unsigned d_end = !skew || width > s->l-d ? s->l : d + width;
-                if (d < d_end) {
-#if ACE_ASYNC_RING
-                    ace_ring_prefill_window(1);
-#endif
-                    dec_worker_start(s, decoders, count, &batch, d, d_end);
-                }
-                unsigned p_end = pl + width;
-                for (; pl < p_end; ++pl) {
-                    REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
-                    run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
-                                         prefix_for(s, a, pl), NULL);
-                    REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
-                }
-                if (d < d_end) {
-                    uint64_t in_flight = 0;
-#if ACE_ASYNC_RING
-                    ace_ring_prefill_window(0);
-#endif
-                    REQUIRE(dec_worker_wait(s, &in_flight) == 0);
-                    s->result->paired_in_flight_ticks += in_flight;
-                    d = d_end;
-                }
-            }
-            if (d < s->l) {
-                dec_worker_start(s, decoders, count, &batch, d, s->l);
-                REQUIRE(dec_worker_wait(s, NULL) == 0);
-            }
         }
     } else {
         unsigned rounds = count && s->l > offset + span ? s->l : offset + span;
@@ -1226,9 +1281,16 @@ static int advance(session_t *s, const ace_queue_plan_t *plan) {
     if (s->batch->serial == 2 && a != NONE && n)
         do_serial = adaptive_should_serialize(s, plan);
 #if ACE_LAYER_SKEW
-    /* This slice has no D[pl + skew] partner. Do not count a fake overlap. */
-    if (a != NONE && n && plan->layer_begin >= s->l - (unsigned)ACE_LAYER_SKEW)
-        do_serial = 1;
+    if (a != NONE && n) {
+#if ACE_COLORED_LAYERS
+        if (s->dec_worker_alive) {
+            if (!has_pool_partner(s, plan->layer_begin, plan->layer_end))
+                do_serial = 1;
+        } else
+#endif
+        if (plan->layer_begin >= s->l - (unsigned)ACE_LAYER_SKEW)
+            do_serial = 1;
+    }
 #endif
     if (do_serial && a != NONE && n) {
         REQUIRE(execute_stages(s,NONE,plan->decodes,n,0,&first) == 0);

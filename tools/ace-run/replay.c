@@ -257,9 +257,12 @@ int ace_replay(const ace_program_t *program, const char *weights,
            "\"paired_steps\":%zu,\"paired_in_flight_ticks\":%" PRIu64
            ",\"graph_events\":%" PRIu64 ",\"arena_bytes\":%zu,\"commands\":%" PRIu64
            ",\"plan_callbacks\":%" PRIu64 ",\"publications\":%" PRIu64
-           ",\"prefill_layers\":%zu,\"elapsed_ns\":%" PRIu64 "}\n", s.epochs, s.chunks, s.decode_steps,
+           ",\"prefill_layers\":%zu,\"elapsed_ns\":%" PRIu64
+           ",\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64 "}\n",
+           s.epochs, s.chunks, s.decode_steps,
            s.paired_steps, s.paired_in_flight_ticks, s.graph_events, s.arena_bytes,
-           s.commands, s.plan_callbacks, s.publications, s.prefill_layers, t.elapsed);
+           s.commands, s.plan_callbacks, s.publications, s.prefill_layers, t.elapsed,
+           s.dispatch_windows, s.dispatch_checksum);
     if (!fflush(stdout) && !ferror(stdout)) rc = EXIT_SUCCESS;
 done:
     if (rc) fprintf(stderr, "ace-run: replay failed for %s\n", input);

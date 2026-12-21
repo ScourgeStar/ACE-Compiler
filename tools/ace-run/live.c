@@ -55,10 +55,12 @@ int ace_live(const ace_program_t *program, const char *weights) {
             printf("{\"epochs\":%zu,\"chunks\":%zu,\"prefill_layers\":%zu,"
                    "\"decode_steps\":%zu,\"paired_steps\":%zu,"
                    "\"graph_events\":%" PRIu64 ",\"commands\":%" PRIu64 ",\"publications\":%" PRIu64
-                   ",\"arena_bytes\":%zu,\"plan_callbacks\":%" PRIu64 ",\"paired_in_flight_ticks\":%" PRIu64 "}\n",
+                   ",\"arena_bytes\":%zu,\"plan_callbacks\":%" PRIu64 ",\"paired_in_flight_ticks\":%" PRIu64
+                   ",\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64 "}\n",
                    r.epochs,r.chunks,r.prefill_layers,r.decode_steps,r.paired_steps,
                    r.graph_events,r.commands,r.publications,
-                   r.arena_bytes,r.plan_callbacks,r.paired_in_flight_ticks);
+                   r.arena_bytes,r.plan_callbacks,r.paired_in_flight_ticks,
+                   r.dispatch_windows,r.dispatch_checksum);
             rc = fflush(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
             break;
         } else break;

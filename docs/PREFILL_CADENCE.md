@@ -35,13 +35,25 @@ For the private-L2 path, `run` and `replay` also expose `--prefill-threads 4 --d
 | Publication | Only the last slice of the last prompt chunk publishes all layer caches and produces the first token. Check completion before releasing a slot. |
 | Cancellation | At a boundary, clear the unfinished prefix or release the published KV. A cancelled first slice can have zero committed rows and a nonempty computation graph. Waiting requests have no graph nodes. |
 
-The `serial` control uses the same cadence and completes Decode before Prefill in each paired epoch. `cross` supports both cooperative dispatch and the dedicated Decode thread. For compiled nonzero skew S the paired layers obey D[pl+S] with absolute Prefill layer pl. Leading and remaining Decode layers run in order. A slice starting at or after L−S executes serially. `adaptive` still uses the bundle's existing M/B/KV thresholds and the same legality guard. K is fixed per run. No threshold tuning or kernel changes are included here.
+The `serial` control uses the same cadence and completes Decode before Prefill in each paired epoch. `adaptive` applies the compiled M/B/KV thresholds before the execution legality check. K is fixed per run.
+
+### Which layers can overlap?
+
+- Cooperative dispatch preserves the compiled offset S. With S>0, Prefill layer p is paired with Decode layer p+S. A slice starting at or after L−S executes serially. With S=0, each slice starts at Decode layer 0.
+- With `--decode-thread` and S=0, the entire Decode batch can run alongside the current Prefill range. The worker joins once at the end of that window.
+- With `--decode-thread` and S>0 on a colored layout (`grouped`, `staggered` or `selective`), S enables pool-based scheduling. The channel map and replica masks determine the actual windows. Each full-depth Decode starts at layer 0. The dispatcher groups adjacent Prefill layers by their effective weight mask and maps each run to a contiguous disjoint Decode run. A sliced chunk can spread the run across multiple such Decode runs. Decode gaps execute separately in order. If no Decode run can overlap any layer in this slice, the epoch executes serially.
+
+For L=8, G=S=4 and K=2, P[2,4) runs alongside D[4,8) after D[0,4) drains. The final slice P[6,8) runs alongside D[0,4), then D[4,8) drains. These ranges preserve the direction of data dependencies within each request.
+
+For selective placement the compiler's seven-bit replica mask controls which projections read CPU copies from channels 0–1 (mask 3). A pool-1 layer (mask 12) with some but not all projections replicated reads both pairs (mask 15) and therefore runs alone under pool-based scheduling. Replicating all seven changes the effective Prefill mask to 3. Pool disjointness concerns projection weights and the Decode layer's PIM mask. CPU activations, synchronization and other host accesses may still contend with Decode. A `host` run checks the logical schedule without simulating physical channel traffic.
 
 The execution record keeps the existing `events` and `decode_batches` arrays. `layer_ranges` is indexed by the same epoch record. Timed sliced events also carry `layer_begin` and `layer_end`. Legacy replay keeps its original wire format when K=0. Sliced replay adds two little-endian uint32 endpoints after the three event fields and before the Decode IDs. Use the same K for writing and reading.
 
 - `chunks` counts started prompt blocks. `prefill_layers` counts completed prompt layers, including those later cancelled. Repeated row counts in the same chunk must not be summed.
 - `paired_steps` counts epochs dispatched in cross mode with both stages. `paired_decode_steps` counts participating Decode lanes. The measured overlap is `pimPrefillOverlapTicks` for the async gem5 path. A higher pairing count alone does not establish speedup.
 - The Python auditors reconstruct queue rotation, layer ranges, graph events, padded matrix work, publication counts and token timestamps. `graph` assigns embeddings to the first slice and publication and sampling to the last. Layer order in the graph expresses a logical schedule. Thread start and finish times can differ.
+- New bundles carry `dispatch_version=1` in `plan.json`. In dedicated cross epochs the guest records `dispatch_windows` and `dispatch_checksum` with constant storage. The count includes each launch interval and unpaired prefix or tail within a cross epoch. A 64-bit rolling checksum covers the epoch ordinal, both half-open ranges, each Prefill layer's weight and replica masks and each Decode layer's PIM mask. Batch, replay and live auditors independently reconstruct and verify that sequence. This adds accounting inside the ROI, so compare identical builds.
+- In `graph`, use `epochs[].dispatch_windows` to inspect launch barriers and per-layer masks. Empty [0,0) denotes an absent stage. `layer_order` lists each side in order for display, with no per-layer synchronization implied within a window. The graph marks a checked window sequence with `dispatch_verified=true`. Pre-version P4 bundles retain their historical tail cutoff and panel-only scheduling and cannot provide a runtime checksum.
 - For kernel work, preserve the layer boundary at `run_prefill_layer_mt`, the global layer number, and one graph completion per layer. If the generated instruction count changes, update the matrix-work model in `check_device` alongside the new kernel tests. Preserve zero-copy and whole-chunk baselines. Calibrate policy changes independently.
 
 ## Verification
@@ -49,7 +61,9 @@ The execution record keeps the existing `events` and `decode_batches` arrays. `l
 ```bash
 source scripts/framework_env.sh
 export ACE_TEST_FRAMEWORK=1 ACE_TEST_CADENCE_GEM5=1
+export ACE_TEST_DISPATCH_GEM5=1
 taskset -c 16-31 python3 -B -m unittest -v \
+  tests.framework.test_dispatch \
   tests.framework.test_p4_cadence tests.framework.test_p4_analytical \
   tests.framework.test_service tests.framework.test_replay tests.framework.test_graph
 cc -std=c11 -Wall -Wextra -Werror -pedantic -Iinclude \
@@ -59,7 +73,7 @@ cc -std=c11 -Wall -Wextra -Werror -pedantic -Iinclude \
 
 The [functional tests](../tests/framework/test_p4_cadence.py) use generated BF16 weights. With a 28-layer H128 fixture on SDE, K=0 and K=4 yielded respectively 1 and 7 paired batches while executing 56 Prefill layers, 9 Decode steps and 7,942 graph events. The complete captured outputs have identical SHA-256. Against NumPy, the maximum absolute KV error was zero and maximum absolute logit error was 5.96e−8. This checks the depth and dependency chain with reduced matrix dimensions.
 
-Two gem5 O3 integration cases use a four-layer H128 model, prompts of 5, 9 and 67 rows, 2P+1D, three slots, B≤2, a private 512 KiB L2 per core and BF16 inputs with FP32 accumulation. The DDR5-4400 configuration has four 32-bit channels, two ranks per channel and 32 banks in eight groups per rank. PIM issues rank-level commands with 150 ns launch, 4× internal bandwidth, sub-quantum divisor 8, cacheable I/O, 16 reduction lanes and a 20 ns KV fence. Host and PIM contend in the shared controllers. The table records two functional checks with different placements and trace interfaces. It is unsuitable for performance comparisons.
+The following historical gem5 O3 integration cases predate `dispatch_version=1` and used the fixed-skew tail cutoff. They use a four-layer H128 model, prompts of 5, 9 and 67 rows, 2P+1D, three slots, B≤2, a private 512 KiB L2 per core and BF16 inputs with FP32 accumulation. The DDR5-4400 configuration has four 32-bit channels, two ranks per channel and 32 banks in eight groups per rank. PIM issues rank-level commands with 150 ns launch, 4× internal bandwidth, sub-quantum divisor 8, cacheable I/O, 16 reduction lanes and a 20 ns KV fence. Host and PIM contend in the shared controllers. The table records two functional checks with different placements and trace interfaces. It is unsuitable for performance comparisons.
 
 | Check | Shared batch, K=1 | Staggered replay, K=3, G=S=2 |
 |---|---:|---:|

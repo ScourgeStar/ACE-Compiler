@@ -148,7 +148,8 @@ static int report(const ace_batch_t *batch, const ace_result_t *r) {
     printf("],\"prefill_layers\":%zu,\"layer_ranges\":[", r->prefill_layers);
     for (size_t i = 0; i < r->epochs; ++i)
         printf("%s[%u,%u]", i ? "," : "", r->events[i].layer_begin, r->events[i].layer_end);
-    puts("]}");
+    printf("],\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64 "}\n",
+           r->dispatch_windows, r->dispatch_checksum);
     return fflush(stdout) || ferror(stdout) ? -1 : 0;
 }
 

@@ -156,7 +156,7 @@ def _header(plan):
     return "\n".join(lines)
 
 
-def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None) -> dict:
+def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, deployment=None) -> dict:
     """Compile normalized cfg into an existing directory and return its verified plan.
 
     Source scripts/env_13950hx.sh or set ACE_MLIR_TRANSLATE and ACE_LLC first.
@@ -178,7 +178,12 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None) -> dict
             "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
             "-o", build / "opt.mlir"], check=True)
         plan = _parse_plan(cfg, (build / "opt.mlir").read_text(encoding="utf-8"), placement)
-        plan["adaptive_policy"] = compile_adaptive_policy(cfg, placement)
+        if deployment is None:
+            plan["adaptive_policy"] = compile_adaptive_policy(cfg, placement)
+        else:
+            # The fitted M/B/KV policy is compiled into the same executable as the layout.
+            plan["adaptive_policy"] = deployment["adaptive_policy"]
+            plan["deployment"] = {key: value for key, value in deployment.items() if key != "candidates"}
         subprocess.run([ace_opt, build / "opt.mlir", "--convert-ace-to-llvm",
                         "-o", build / "llvm.mlir"], check=True)
         subprocess.run([os.environ["ACE_MLIR_TRANSLATE"], "--mlir-to-llvmir", build / "llvm.mlir",
