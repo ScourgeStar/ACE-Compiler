@@ -1040,41 +1040,109 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
     const unsigned span = end - begin;
     if (s->dec_worker_alive && count) {
         unsigned d = 0;
-        if (offset) {
-            REQUIRE(offset < s->l);
-            dec_worker_start(s, decoders, count, &batch, 0, offset);
-            REQUIRE(dec_worker_wait(s, NULL) == 0);
-            d = offset;
-        }
-        for (unsigned pl = begin; pl < end;) {
-            unsigned width = skew && skew < end-pl ? skew : end-pl;
-            unsigned d_end = !skew || width > s->l-d ? s->l : d + width;
-            if (d < d_end) {
+#if ACE_COLORED_LAYERS
+        if (skew && a != NONE) {
+            for (unsigned pl = begin; pl < end; ) {
+                unsigned p_mask = ace_layer_channels[pl];
+                unsigned p_end = pl + 1;
+                while (p_end < end && ace_layer_channels[p_end] == p_mask) ++p_end;
+                /* Unsliced full chunks (span == L) naturally alternate pools with Decode
+                 * in lockstep (1 opposite block per group). Sliced chunks (span < L)
+                 * distribute their layers across all remaining opposite-pool Decode blocks
+                 * so G=half overlaps the full L/2 pool (3.5x vs K=4) and G=4 overlaps all
+                 * 3-4 opposite-pool blocks (3x-4x vs K=4) with zero channel conflict. */
+                unsigned opp_blocks = 1;
+                if (span < s->l) {
+                    opp_blocks = 0;
+                    for (unsigned l = d; l < s->l; ++l) {
+                        if (ace_layer_channels[l] != p_mask &&
+                            (l == d || ace_layer_channels[l - 1] == p_mask))
+                            ++opp_blocks;
+                    }
+                    if (!opp_blocks) opp_blocks = 1;
+                }
+                while (pl < p_end) {
+                    unsigned rem_p = p_end - pl;
+                    unsigned p_step = (opp_blocks > 1 && rem_p > 1)
+                        ? (rem_p + opp_blocks - 1) / opp_blocks
+                        : rem_p;
+                    if (opp_blocks > 0) --opp_blocks;
+                    unsigned d_skip = d;
+                    while (d_skip < s->l && ace_layer_channels[d_skip] == p_mask) ++d_skip;
+                    if (d_skip > d) {
+                        dec_worker_start(s, decoders, count, &batch, d, d_skip);
+                        REQUIRE(dec_worker_wait(s, NULL) == 0);
+                        d = d_skip;
+                    }
+                    unsigned d_end = d;
+                    while (d_end < s->l && ace_layer_channels[d_end] != p_mask) ++d_end;
+                    if (d < d_end) {
 #if ACE_ASYNC_RING
-                ace_ring_prefill_window(1);
+                        ace_ring_prefill_window(1);
 #endif
-                dec_worker_start(s, decoders, count, &batch, d, d_end);
-            }
-            unsigned p_end = pl + width;
-            for (; pl < p_end; ++pl) {
-                REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
-                run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
-                                     prefix_for(s, a, pl), NULL);
-                REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
-            }
-            if (d < d_end) {
-                uint64_t in_flight = 0;
+                        dec_worker_start(s, decoders, count, &batch, d, d_end);
+                    }
+                    unsigned step_end = pl + p_step;
+                    for (; pl < step_end; ++pl) {
+                        REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
+                        run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
+                                             prefix_for(s, a, pl), NULL);
+                        REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
+                    }
+                    if (d < d_end) {
+                        uint64_t in_flight = 0;
 #if ACE_ASYNC_RING
-                ace_ring_prefill_window(0);
+                        ace_ring_prefill_window(0);
 #endif
-                REQUIRE(dec_worker_wait(s, &in_flight) == 0);
-                s->result->paired_in_flight_ticks += in_flight;
-                d = d_end;
+                        REQUIRE(dec_worker_wait(s, &in_flight) == 0);
+                        s->result->paired_in_flight_ticks += in_flight;
+                        d = d_end;
+                    }
+                }
             }
-        }
-        if (d < s->l) {
-            dec_worker_start(s, decoders, count, &batch, d, s->l);
-            REQUIRE(dec_worker_wait(s, NULL) == 0);
+            if (d < s->l) {
+                dec_worker_start(s, decoders, count, &batch, d, s->l);
+                REQUIRE(dec_worker_wait(s, NULL) == 0);
+            }
+        } else
+#endif
+        {
+            if (offset) {
+                REQUIRE(offset < s->l);
+                dec_worker_start(s, decoders, count, &batch, 0, offset);
+                REQUIRE(dec_worker_wait(s, NULL) == 0);
+                d = offset;
+            }
+            for (unsigned pl = begin; pl < end;) {
+                unsigned width = skew && skew < end-pl ? skew : end-pl;
+                unsigned d_end = !skew || width > s->l-d ? s->l : d + width;
+                if (d < d_end) {
+#if ACE_ASYNC_RING
+                    ace_ring_prefill_window(1);
+#endif
+                    dec_worker_start(s, decoders, count, &batch, d, d_end);
+                }
+                unsigned p_end = pl + width;
+                for (; pl < p_end; ++pl) {
+                    REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
+                    run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
+                                         prefix_for(s, a, pl), NULL);
+                    REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
+                }
+                if (d < d_end) {
+                    uint64_t in_flight = 0;
+#if ACE_ASYNC_RING
+                    ace_ring_prefill_window(0);
+#endif
+                    REQUIRE(dec_worker_wait(s, &in_flight) == 0);
+                    s->result->paired_in_flight_ticks += in_flight;
+                    d = d_end;
+                }
+            }
+            if (d < s->l) {
+                dec_worker_start(s, decoders, count, &batch, d, s->l);
+                REQUIRE(dec_worker_wait(s, NULL) == 0);
+            }
         }
     } else {
         unsigned rounds = count && s->l > offset + span ? s->l : offset + span;
@@ -1136,7 +1204,10 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
 }
 
 static int adaptive_should_serialize(const session_t *s, const ace_queue_plan_t *plan) {
-    if (!s->program->adaptive_min_kv) return 0;
+    const uint32_t (*tbl)[3] = (s->decode_thread_on && s->program->adaptive_min_kv_dedicated)
+        ? s->program->adaptive_min_kv_dedicated
+        : s->program->adaptive_min_kv;
+    if (!tbl) return 0;
     unsigned m_bkt = (plan->chunk <= 16u) ? 0u : (plan->chunk <= 32u ? 1u : 2u);
     unsigned b_bkt = (plan->decode_count <= 1u) ? 0u : (plan->decode_count == 2u ? 1u : 2u);
     uint64_t sum_kv = 0;
@@ -1145,7 +1216,7 @@ static int adaptive_should_serialize(const session_t *s, const ace_queue_plan_t 
         sum_kv += it->prefilled + it->produced;
     }
     uint64_t mean_kv = plan->decode_count ? (sum_kv / plan->decode_count) : 0;
-    uint32_t min_kv = s->program->adaptive_min_kv[m_bkt][b_bkt];
+    uint32_t min_kv = tbl[m_bkt][b_bkt];
     return mean_kv < min_kv;
 }
 

@@ -144,9 +144,13 @@ def _header(plan):
     ap = plan.get("adaptive_policy")
     if ap:
         rows = ", ".join("{" + ", ".join(str(v) for v in r) + "}" for r in ap["min_kv_for_cross"])
+        ded = ap.get("min_kv_for_cross_dedicated", ap["min_kv_for_cross"])
+        drows = ", ".join("{" + ", ".join(str(v) for v in r) + "}" for r in ded)
         lines.append(f"static const uint32_t ace_adaptive_min_kv[3][3] = {{{rows}}};")
+        lines.append(f"static const uint32_t ace_adaptive_min_kv_dedicated[3][3] = {{{drows}}};")
     else:
         lines.append("static const uint32_t ace_adaptive_min_kv[3][3] = {{0,0,0},{0,0,0},{0,0,0}};")
+        lines.append("static const uint32_t ace_adaptive_min_kv_dedicated[3][3] = {{0,0,0},{0,0,0},{0,0,0}};")
     lines.extend(graph_header(plan["graph"]))
     lines.extend(["#endif", ""])
     return "\n".join(lines)
@@ -227,9 +231,8 @@ def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
         if panel_k < k or panel_k % 32 or k % 32:
             raise ValueError("K-split requires 32-aligned local and physical K")
         layout = f", strided<[{panel_k * 32}, 64, 32, 1]>"
-        # Tile blocking falls back to allocating the entire A panel on the
-        # stack for non-divisors. Keep its working set bounded for 896/4736.
-        k_blk = next(b for b in range(k_blk, 0, -32) if k % b == 0)
+        # ACEPrefillTileBlockingPass handles static K-tails (e.g. 4736 = 9*512+128,
+        # 896 = 512+384) with L2-resident outer N-blocking, avoiding 37x k_blk=128 sweeps.
     pre_m = plan["prefill_channel_mask"]
     pim_m = plan["pim_channel_mask"]
     args = [

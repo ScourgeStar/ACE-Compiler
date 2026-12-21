@@ -228,6 +228,7 @@ int main(int argc, char **argv) {
         .prefill_mask=ACE_PLAN_PREFILL_CHANNEL_MASK, .pim_mask=ACE_PLAN_PIM_CHANNEL_MASK,
         .pipeline_mode=ACE_PLAN_PIPELINE_MODE, .staged=ACE_PLAN_EPOCH_STAGED_KV,
         .adaptive_min_kv=ace_adaptive_min_kv,
+        .adaptive_min_kv_dedicated=ace_adaptive_min_kv_dedicated,
         .commands=ace_program_commands, .command_count=ACE_PLAN_DECODE_COMMANDS_PER_LAYER,
         .graph=&ace_program_graph, .prefill_slice_layers=slice_layers
     };

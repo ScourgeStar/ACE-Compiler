@@ -206,7 +206,8 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
         steps += len(batch)
         peak = max(peak, len(batch))
         if not serial_epoch(plan, int(serial), begin, event["chunk"], batch,
-                            sum(prefilled[i] + generated[i] for i in batch)):
+                            sum(prefilled[i] + generated[i] for i in batch),
+                            decode_thread=bool(layout.get("decode_thread"))):
             paired += 1
             paired_decodes += len(batch)
         begin = 0 if stop == layers else stop

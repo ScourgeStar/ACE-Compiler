@@ -45,6 +45,20 @@ static void reduce_and_norm(const ace_tensor_job_t *job, int phase, unsigned tid
         const int down = phase == ACE_TP_REDUCE_DOWN;
         const float *residual = down ? job->ws->h_mid_fp32 : job->h_in;
         float *output = down ? job->h_out : job->ws->h_mid_fp32;
+#ifdef ACE_ENABLE_AVX10_OPS
+        ace_tp_reduce_res_rmsnorm_avx10(
+            job->partial + start, stride, job->tp, residual + start, output + start,
+            down ? NULL : job->weights->rms_ffn_w,
+            down ? NULL : (job->ws->x_norm_bf16 + start),
+            rows, c->hidden_size, c->rms_norm_eps);
+        if (down) {
+            TP_EVENT(DOWN);
+        } else {
+            TP_EVENT(O);
+            TP_EVENT(FFN_NORM);
+        }
+        return;
+#else
         for (size_t i = start; i < start + count; ++i) {
             float sum = job->partial[i];
             for (int rank = 1; rank < job->tp; ++rank)
@@ -58,6 +72,7 @@ static void reduce_and_norm(const ace_tensor_job_t *job, int phase, unsigned tid
         TP_EVENT(O);
         input = output;
         gamma = job->weights->rms_ffn_w;
+#endif
     }
     uint16_t *x = job->ws->x_norm_bf16 + start;
 #ifdef ACE_ENABLE_AVX10_OPS

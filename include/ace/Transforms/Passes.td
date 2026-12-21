@@ -17,6 +17,7 @@ def ACEPrefillTileBlocking : Pass<"ace-prefill-tile-blocking", "mlir::func::Func
     Option<"tileMBlocks", "tile-m-blocks", "unsigned", "4", "Default number of 16-row M blocks in register tile">,
     Option<"tileNBlocks", "tile-n-blocks", "unsigned", "2", "Default number of 16-col N blocks in register tile">,
     Option<"kBlock", "k-block", "unsigned", "512", "L2-resident K blocking factor (elements, must be even)">,
+    Option<"nBlock", "n-block", "unsigned", "256", "L2-resident output-stationary N blocking factor (elements, 0 disables)">,
     Option<"enableOnDemandPack", "on-demand-pack", "bool", "true", "Enable TileFlow-style fine-grained K-block A/W packing">,
     Option<"enableTileTransposePack", "tile-transpose-pack", "bool", "true", "Use ACE hardware TILEMOVCOL+TILEMOVROW 16x16 transpose for on-demand VNNI-2 packing">,
     Option<"enableAntiAliasPad", "anti-alias-pad", "bool", "true", "Pad L2-hot packed scratch buffers away from 4KiB power-of-2 L1D/L2 set aliasing">,

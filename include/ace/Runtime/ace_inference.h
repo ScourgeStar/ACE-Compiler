@@ -21,6 +21,7 @@ typedef struct {
     uint32_t vocab_size, max_positions, tied;
     uint32_t prefill_mask, pim_mask, pipeline_mode, staged;
     const uint32_t (*adaptive_min_kv)[3]; /* Optional [3][3] (M_bucket x B_bucket) min S_kv for cross */
+    const uint32_t (*adaptive_min_kv_dedicated)[3]; /* Optional [3][3] Private-L2 dedicated-Decode table */
     const ace_decode_command_t *commands;
     uint32_t command_count;
     const ace_graph_template_t *graph;

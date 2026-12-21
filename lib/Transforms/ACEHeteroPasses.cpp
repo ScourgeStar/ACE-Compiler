@@ -1125,11 +1125,25 @@ struct ACEPrefillTileBlockingPass
       if ((s.K % 2) != 0)
         continue;
 
+      const bool isKvProj = op->hasAttr("ace.kv_proj");
+      const bool hasReluEpilogue = op->hasAttr("ace.relu_epilogue");
+      const bool hasBf16Out = op->hasAttr("ace.bf16_out") ||
+                              static_cast<bool>(findTaggedFuncArg(func, "ace.bf16_out"));
+      const bool hasFusedFinalEpilogue = isKvProj || hasReluEpilogue || hasBf16Out;
+      const int32_t layerId = op->hasAttr("ace.layer_id")
+                                  ? static_cast<int32_t>(
+                                        op->getAttrOfType<IntegerAttr>("ace.layer_id").getInt())
+                                  : 0;
+
       int64_t kBlk = static_cast<int64_t>(kBlock);
       if (auto aKb = op->getAttrOfType<IntegerAttr>("ace.k_block"))
         kBlk = aKb.getInt();
-      if (kBlk <= 0 || kBlk > s.K || (s.K % kBlk) != 0 || (kBlk % 2) != 0)
+      if (kBlk <= 0 || kBlk > s.K || (kBlk % 2) != 0)
         kBlk = s.K;
+      if (hasFusedFinalEpilogue && (s.K % kBlk) != 0)
+        kBlk = s.K;
+      const int64_t kMainEnd = (s.K / kBlk) * kBlk;
+      const int64_t kTail = s.K - kMainEnd;
 
       // Validate optional pre-packed VNNI-2 weight buffer: memref<nPanels x totalKPairs x nbBlocks x 32 x bf16>
       bool usePrepackedW = false;
@@ -1160,18 +1174,20 @@ struct ACEPrefillTileBlockingPass
                         rt.getDimSize(0) == s.M && rt.getDimSize(1) == s.N;
       }
 
-      const int64_t kPairsBlk = kBlk / 2;
+      const int64_t kPairsMax = kBlk / 2;
       const int64_t numTiles = static_cast<int64_t>(mbBlocks * nbBlocks);
-      const bool isKvProj = op->hasAttr("ace.kv_proj");
-      const bool hasReluEpilogue = op->hasAttr("ace.relu_epilogue");
-      const bool hasBf16Out = op->hasAttr("ace.bf16_out") ||
-                              static_cast<bool>(findTaggedFuncArg(func, "ace.bf16_out"));
-      const int32_t layerId = op->hasAttr("ace.layer_id")
-                                  ? static_cast<int32_t>(
-                                        op->getAttrOfType<IntegerAttr>("ace.layer_id").getInt())
-                                  : 0;
-      const bool useTilePack = enableTileTransposePack && ((kBlk % 32) == 0);
       const bool useSnake = enableSnakeOrder && (kBlk < s.K) && ((s.N / nTile) > 1);
+
+      // L2-resident output-stationary N-blocking: keeps C_blk (<=64KiB) + aPack (<=80KiB) +
+      // W_blk (<=256KiB) strictly inside the 512KiB private L2 across all K-blocks, eliminating
+      // repeated DRAM writebacks/reloads of large C outputs (e.g., 1,184 KiB Gate/Up & 896 KiB Down).
+      int64_t nBlk = static_cast<int64_t>(nBlock);
+      if (auto aNbBlk = op->getAttrOfType<IntegerAttr>("ace.n_block"))
+        nBlk = aNbBlk.getInt();
+      if (nBlk > 0)
+        nBlk = std::max<int64_t>(nTile, (nBlk / nTile) * nTile);
+      const bool useNBlock = usePrepackedW && !hasFusedFinalEpilogue &&
+                             (kBlk < s.K) && (nBlk > 0) && (s.N > nBlk);
 
       // Cache-set anti-aliasing padding: shift power-of-2 block strides (+1 ZMM = +64B)
       // so consecutive K-pairs do not alias the same 8-way L1D/L2 4KiB cache sets!
@@ -1202,22 +1218,20 @@ struct ACEPrefillTileBlockingPass
       Value c16 = b.create<arith::ConstantIndexOp>(loc, 16);
       Value cM = b.create<arith::ConstantIndexOp>(loc, s.M);
       Value cN = b.create<arith::ConstantIndexOp>(loc, s.N);
-      Value cK = b.create<arith::ConstantIndexOp>(loc, s.K);
       Value cMTile = b.create<arith::ConstantIndexOp>(loc, mTile);
       Value cNTile = b.create<arith::ConstantIndexOp>(loc, nTile);
-      Value cNLastStart = b.create<arith::ConstantIndexOp>(loc, s.N - nTile);
       Value cKBlk = b.create<arith::ConstantIndexOp>(loc, kBlk);
-      Value cKPairs = b.create<arith::ConstantIndexOp>(loc, kPairsBlk);
-      Value cKLastStart = b.create<arith::ConstantIndexOp>(loc, s.K - kBlk);
+      Value cKMainEnd = b.create<arith::ConstantIndexOp>(loc, kMainEnd);
+      Value cKLastMain = b.create<arith::ConstantIndexOp>(loc, kMainEnd - kBlk);
       Value cMbCnt = b.create<arith::ConstantIndexOp>(loc, mbBlocks);
       Value cNbCnt = b.create<arith::ConstantIndexOp>(loc, nbBlocks);
 
       // L2-resident on-demand packed scratchpads (TileFlow fine-grained packing + anti-alias pad)
-      auto aPackTy = MemRefType::get({kPairsBlk, aPackCols, 32}, bf16Ty);
+      auto aPackTy = MemRefType::get({kPairsMax, aPackCols, 32}, bf16Ty);
       Value aPack = b.create<memref::AllocaOp>(loc, aPackTy);
       Value wPack;
       if (!usePrepackedW) {
-        auto wPackTy = MemRefType::get({kPairsBlk, wPackCols, 32}, bf16Ty);
+        auto wPackTy = MemRefType::get({kPairsMax, wPackCols, 32}, bf16Ty);
         wPack = b.create<memref::AllocaOp>(loc, wPackTy);
       }
 
@@ -1226,283 +1240,320 @@ struct ACEPrefillTileBlockingPass
       OpBuilder mbB = OpBuilder::atBlockBegin(mpLoop.getBody());
       Value mBase = mpLoop.getInductionVar();
 
-      // Loop 2: kb over K in steps of kBlk (L2-resident K-blocking)
-      auto kbLoop = mbB.create<scf::ForOp>(loc, c0, cK, cKBlk);
-      OpBuilder kbB = OpBuilder::atBlockBegin(kbLoop.getBody());
-      Value kBase = kbLoop.getInductionVar();
-      Value kPairBase = kbB.create<arith::DivUIOp>(loc, kBase, c2);
-      Value isFirstKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, c0);
-      Value isLastKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, cKLastStart);
-      Value isOddKb;
-      if (useSnake) {
-        Value kbIdx = kbB.create<arith::DivUIOp>(loc, kBase, cKBlk);
-        Value kbParity = kbB.create<arith::AndIOp>(loc, kbIdx, c1);
-        isOddKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ne, kbParity, c0);
+      // Optional Loop 1.5: nb over N in steps of nBlk (L2-resident output-stationary C blocking)
+      Value nStartVal = c0;
+      Value nEndVal = cN;
+      OpBuilder outerKB = mbB;
+      if (useNBlock) {
+        Value cNBlk = mbB.create<arith::ConstantIndexOp>(loc, nBlk);
+        auto nbLoop = mbB.create<scf::ForOp>(loc, c0, cN, cNBlk);
+        outerKB = OpBuilder::atBlockBegin(nbLoop.getBody());
+        nStartVal = nbLoop.getInductionVar();
+        Value nbEndRaw = outerKB.create<arith::AddIOp>(loc, nStartVal, cNBlk);
+        nEndVal = outerKB.create<arith::MinUIOp>(loc, nbEndRaw, cN);
       }
 
-      // Fine-grained on-demand A-slice packing into L2-hot aPack:
-      //   Prefer ACE hardware TILEMOVCOL+TILEMOVROW 16x16 transpose (~47x fewer insns)
-      if (useTilePack) {
-        emitAceTileTransposePack(kbB, loc, s.lhs, aPack, mBase, kBase, mbBlocks, kBlk);
-      } else {
-        auto paMb = kbB.create<scf::ForOp>(loc, c0, cMbCnt, c1);
-        OpBuilder pB = OpBuilder::atBlockBegin(paMb.getBody());
-        Value mbIdx = paMb.getInductionVar();
-        Value mbRowOff = pB.create<arith::MulIOp>(loc, mbIdx, c16);
-        auto paMr = pB.create<scf::ForOp>(loc, c0, c16, c1);
-        OpBuilder pMrB = OpBuilder::atBlockBegin(paMr.getBody());
-        Value mrIdx = paMr.getInductionVar();
-        Value rowOff = pMrB.create<arith::AddIOp>(loc, mbRowOff, mrIdx);
-        Value mIdx = pMrB.create<arith::AddIOp>(loc, mBase, rowOff);
-        Value lane0 = pMrB.create<arith::MulIOp>(loc, mrIdx, c2);
-        Value lane1 = pMrB.create<arith::AddIOp>(loc, lane0, c1);
-        auto paKp = pMrB.create<scf::ForOp>(loc, c0, cKPairs, c1);
-        OpBuilder pKpB = OpBuilder::atBlockBegin(paKp.getBody());
-        Value kpIdx = paKp.getInductionVar();
-        Value kRel0 = pKpB.create<arith::MulIOp>(loc, kpIdx, c2);
-        Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, kRel0);
-        Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
-        Value v0 = pKpB.create<memref::LoadOp>(loc, s.lhs, ValueRange{mIdx, k0});
-        Value v1 = pKpB.create<memref::LoadOp>(loc, s.lhs, ValueRange{mIdx, k1});
-        pKpB.create<memref::StoreOp>(loc, v0, aPack, ValueRange{kpIdx, mbIdx, lane0});
-        pKpB.create<memref::StoreOp>(loc, v1, aPack, ValueRange{kpIdx, mbIdx, lane1});
-      }
+      auto emitKBlock = [&](OpBuilder &kbB, Value kBase, int64_t thisKBlk,
+                            Value isFirst, Value isLast, Value isOdd) {
+        const int64_t thisKPairs = thisKBlk / 2;
+        const bool thisTilePack = enableTileTransposePack && ((thisKBlk % 32) == 0);
+        Value cThisKPairs = kbB.create<arith::ConstantIndexOp>(loc, thisKPairs);
+        Value kPairBase = kbB.create<arith::DivUIOp>(loc, kBase, c2);
 
-      // Loop 3: np over N in steps of nTile (with optional snake traversal across K-blocks)
-      auto npLoop = kbB.create<scf::ForOp>(loc, c0, cN, cNTile);
-      if (useSnake) {
-        npLoop->setAttr("ace.snake_order", b.getUnitAttr());
-        npLoop->setAttr("ace.n_last_start", b.getI64IntegerAttr(s.N - nTile));
-        npLoop->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
-      }
-      OpBuilder npB = OpBuilder::atBlockBegin(npLoop.getBody());
-      Value npRaw = npLoop.getInductionVar();
-      Value nBase = npRaw;
-      if (useSnake) {
-        Value nRev = npB.create<arith::SubIOp>(loc, cNLastStart, npRaw);
-        nBase = npB.create<arith::SelectOp>(loc, isOddKb, nRev, npRaw);
-      }
-      Value npIdx = npB.create<arith::DivUIOp>(loc, nBase, cNTile);
-
-      // Fine-grained on-demand W-slice packing (skipped if offline VNNI-2 weights are bound!)
-      if (!usePrepackedW) {
-        if (useTilePack && s.transposeB) {
-          emitAceTileTransposePack(npB, loc, s.rhs, wPack, nBase, kBase, nbBlocks, kBlk);
+        // Fine-grained on-demand A-slice packing into L2-hot aPack:
+        if (thisTilePack) {
+          emitAceTileTransposePack(kbB, loc, s.lhs, aPack, mBase, kBase, mbBlocks, thisKBlk);
         } else {
-          auto pwNb = npB.create<scf::ForOp>(loc, c0, cNbCnt, c1);
-          OpBuilder pB = OpBuilder::atBlockBegin(pwNb.getBody());
-          Value nbIdx = pwNb.getInductionVar();
-          Value nbColOff = pB.create<arith::MulIOp>(loc, nbIdx, c16);
-          auto pwNr = pB.create<scf::ForOp>(loc, c0, c16, c1);
-          OpBuilder pNrB = OpBuilder::atBlockBegin(pwNr.getBody());
-          Value nrIdx = pwNr.getInductionVar();
-          Value colOff = pNrB.create<arith::AddIOp>(loc, nbColOff, nrIdx);
-          Value nIdx = pNrB.create<arith::AddIOp>(loc, nBase, colOff);
-          Value lane0 = pNrB.create<arith::MulIOp>(loc, nrIdx, c2);
-          Value lane1 = pNrB.create<arith::AddIOp>(loc, lane0, c1);
-          auto pwKp = pNrB.create<scf::ForOp>(loc, c0, cKPairs, c1);
-          OpBuilder pKpB = OpBuilder::atBlockBegin(pwKp.getBody());
-          Value kpIdx = pwKp.getInductionVar();
+          auto paMb = kbB.create<scf::ForOp>(loc, c0, cMbCnt, c1);
+          OpBuilder pB = OpBuilder::atBlockBegin(paMb.getBody());
+          Value mbIdx = paMb.getInductionVar();
+          Value mbRowOff = pB.create<arith::MulIOp>(loc, mbIdx, c16);
+          auto paMr = pB.create<scf::ForOp>(loc, c0, c16, c1);
+          OpBuilder pMrB = OpBuilder::atBlockBegin(paMr.getBody());
+          Value mrIdx = paMr.getInductionVar();
+          Value rowOff = pMrB.create<arith::AddIOp>(loc, mbRowOff, mrIdx);
+          Value mIdx = pMrB.create<arith::AddIOp>(loc, mBase, rowOff);
+          Value lane0 = pMrB.create<arith::MulIOp>(loc, mrIdx, c2);
+          Value lane1 = pMrB.create<arith::AddIOp>(loc, lane0, c1);
+          auto paKp = pMrB.create<scf::ForOp>(loc, c0, cThisKPairs, c1);
+          OpBuilder pKpB = OpBuilder::atBlockBegin(paKp.getBody());
+          Value kpIdx = paKp.getInductionVar();
           Value kRel0 = pKpB.create<arith::MulIOp>(loc, kpIdx, c2);
           Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, kRel0);
           Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
-          Value v0 = s.transposeB
-                         ? pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{nIdx, k0})
-                         : pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{k0, nIdx});
-          Value v1 = s.transposeB
-                         ? pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{nIdx, k1})
-                         : pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{k1, nIdx});
-          pKpB.create<memref::StoreOp>(loc, v0, wPack, ValueRange{kpIdx, nbIdx, lane0});
-          pKpB.create<memref::StoreOp>(loc, v1, wPack, ValueRange{kpIdx, nbIdx, lane1});
+          Value v0 = pKpB.create<memref::LoadOp>(loc, s.lhs, ValueRange{mIdx, k0});
+          Value v1 = pKpB.create<memref::LoadOp>(loc, s.lhs, ValueRange{mIdx, k1});
+          pKpB.create<memref::StoreOp>(loc, v0, aPack, ValueRange{kpIdx, mbIdx, lane0});
+          pKpB.create<memref::StoreOp>(loc, v1, aPack, ValueRange{kpIdx, mbIdx, lane1});
         }
-      }
 
-      // Initialize all T0..T(numTiles-1):
-      //   - At kb == 0: either TILEZERO, or ACE-fused Bias+Residual pre-seeding via TILEMOVROW insert!
-      //   - At kb > 0 : reload partial C via TILEMOVROW insert
-      SmallVector<Value> zeroTiles;
-      zeroTiles.reserve(numTiles);
-      for (int64_t t = 0; t < numTiles; ++t) {
-        zeroTiles.push_back(
-            npB.create<ace::TileZeroOp>(loc, tileTy, i16Rows, i16ColBytes));
-      }
+        // Loop 3: np over [nStartVal, nEndVal) in steps of nTile
+        auto npLoop = kbB.create<scf::ForOp>(loc, nStartVal, nEndVal, cNTile);
+        if (useSnake && !useNBlock) {
+          npLoop->setAttr("ace.snake_order", b.getUnitAttr());
+          npLoop->setAttr("ace.n_last_start", b.getI64IntegerAttr(s.N - nTile));
+          npLoop->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
+        }
+        OpBuilder npB = OpBuilder::atBlockBegin(npLoop.getBody());
+        Value npRaw = npLoop.getInductionVar();
+        Value nBase = npRaw;
+        if (useSnake) {
+          Value nLastInBlk = npB.create<arith::SubIOp>(loc, nEndVal, cNTile);
+          Value nRevSum = npB.create<arith::AddIOp>(loc, nLastInBlk, nStartVal);
+          Value nRev = npB.create<arith::SubIOp>(loc, nRevSum, npRaw);
+          nBase = npB.create<arith::SelectOp>(loc, isOdd, nRev, npRaw);
+        }
+        Value npIdx = npB.create<arith::DivUIOp>(loc, nBase, cNTile);
 
-      auto emitTilePreload = [&](OpBuilder &pb, ValueRange seedTiles,
-                                 bool loadBiasRes) -> SmallVector<Value> {
-        auto loadLoop = pb.create<scf::ForOp>(loc, c0, c16, c1, seedTiles);
-        OpBuilder lB = OpBuilder::atBlockBegin(loadLoop.getBody());
-        Value r = loadLoop.getInductionVar();
-        Value r32 = lB.create<arith::IndexCastOp>(loc, i32Ty, r);
-        SmallVector<Value> nextTiles;
-        nextTiles.reserve(numTiles);
-        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
-          Value rowM = lB.create<arith::AddIOp>(
-              loc, mBase,
-              lB.create<arith::AddIOp>(
-                  loc, lB.create<arith::ConstantIndexOp>(loc, mbi * 16), r));
-          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
-            unsigned tidx = mbi * nbBlocks + nbi;
-            Value colN = lB.create<arith::AddIOp>(
-                loc, nBase, lB.create<arith::ConstantIndexOp>(loc, nbi * 16));
-            Value rowVec;
-            if (loadBiasRes) {
-              if (hasResidual && hasBias) {
-                Value resV = lB.create<vector::LoadOp>(loc, vec16F32Ty, residualArg, ValueRange{rowM, colN});
-                Value biasV = lB.create<vector::LoadOp>(loc, vec16F32Ty, biasArg, ValueRange{colN});
-                rowVec = lB.create<arith::AddFOp>(loc, resV, biasV);
-              } else if (hasResidual) {
-                rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, residualArg, ValueRange{rowM, colN});
+        if (!usePrepackedW) {
+          if (thisTilePack && s.transposeB) {
+            emitAceTileTransposePack(npB, loc, s.rhs, wPack, nBase, kBase, nbBlocks, thisKBlk);
+          } else {
+            auto pwNb = npB.create<scf::ForOp>(loc, c0, cNbCnt, c1);
+            OpBuilder pB = OpBuilder::atBlockBegin(pwNb.getBody());
+            Value nbIdx = pwNb.getInductionVar();
+            Value nbColOff = pB.create<arith::MulIOp>(loc, nbIdx, c16);
+            auto pwNr = pB.create<scf::ForOp>(loc, c0, c16, c1);
+            OpBuilder pNrB = OpBuilder::atBlockBegin(pwNr.getBody());
+            Value nrIdx = pwNr.getInductionVar();
+            Value colOff = pNrB.create<arith::AddIOp>(loc, nbColOff, nrIdx);
+            Value nIdx = pNrB.create<arith::AddIOp>(loc, nBase, colOff);
+            Value lane0 = pNrB.create<arith::MulIOp>(loc, nrIdx, c2);
+            Value lane1 = pNrB.create<arith::AddIOp>(loc, lane0, c1);
+            auto pwKp = pNrB.create<scf::ForOp>(loc, c0, cThisKPairs, c1);
+            OpBuilder pKpB = OpBuilder::atBlockBegin(pwKp.getBody());
+            Value kpIdx = pwKp.getInductionVar();
+            Value kRel0 = pKpB.create<arith::MulIOp>(loc, kpIdx, c2);
+            Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, kRel0);
+            Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
+            Value v0 = s.transposeB
+                           ? pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{nIdx, k0})
+                           : pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{k0, nIdx});
+            Value v1 = s.transposeB
+                           ? pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{nIdx, k1})
+                           : pKpB.create<memref::LoadOp>(loc, s.rhs, ValueRange{k1, nIdx});
+            pKpB.create<memref::StoreOp>(loc, v0, wPack, ValueRange{kpIdx, nbIdx, lane0});
+            pKpB.create<memref::StoreOp>(loc, v1, wPack, ValueRange{kpIdx, nbIdx, lane1});
+          }
+        }
+
+        SmallVector<Value> zeroTiles;
+        zeroTiles.reserve(numTiles);
+        for (int64_t t = 0; t < numTiles; ++t) {
+          zeroTiles.push_back(
+              npB.create<ace::TileZeroOp>(loc, tileTy, i16Rows, i16ColBytes));
+        }
+
+        auto emitTilePreload = [&](OpBuilder &pb, ValueRange seedTiles,
+                                   bool loadBiasRes) -> SmallVector<Value> {
+          auto loadLoop = pb.create<scf::ForOp>(loc, c0, c16, c1, seedTiles);
+          OpBuilder lB = OpBuilder::atBlockBegin(loadLoop.getBody());
+          Value r = loadLoop.getInductionVar();
+          Value r32 = lB.create<arith::IndexCastOp>(loc, i32Ty, r);
+          SmallVector<Value> nextTiles;
+          nextTiles.reserve(numTiles);
+          for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+            Value rowM = lB.create<arith::AddIOp>(
+                loc, mBase,
+                lB.create<arith::AddIOp>(
+                    loc, lB.create<arith::ConstantIndexOp>(loc, mbi * 16), r));
+            for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+              unsigned tidx = mbi * nbBlocks + nbi;
+              Value colN = lB.create<arith::AddIOp>(
+                  loc, nBase, lB.create<arith::ConstantIndexOp>(loc, nbi * 16));
+              Value rowVec;
+              if (loadBiasRes) {
+                if (hasResidual && hasBias) {
+                  Value resV = lB.create<vector::LoadOp>(loc, vec16F32Ty, residualArg, ValueRange{rowM, colN});
+                  Value biasV = lB.create<vector::LoadOp>(loc, vec16F32Ty, biasArg, ValueRange{colN});
+                  rowVec = lB.create<arith::AddFOp>(loc, resV, biasV);
+                } else if (hasResidual) {
+                  rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, residualArg, ValueRange{rowM, colN});
+                } else {
+                  rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, biasArg, ValueRange{colN});
+                }
               } else {
-                rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, biasArg, ValueRange{colN});
+                rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, s.out, ValueRange{rowM, colN});
               }
-            } else {
-              rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, s.out, ValueRange{rowM, colN});
+              Value upd = lB.create<ace::TileMovRowInsertOp>(
+                  loc, tileTy, i16Rows, i16ColBytes,
+                  loadLoop.getRegionIterArg(tidx), rowVec, r32);
+              nextTiles.push_back(upd);
             }
-            Value upd = lB.create<ace::TileMovRowInsertOp>(
-                loc, tileTy, i16Rows, i16ColBytes,
-                loadLoop.getRegionIterArg(tidx), rowVec, r32);
-            nextTiles.push_back(upd);
           }
+          lB.create<scf::YieldOp>(loc, nextTiles);
+          return SmallVector<Value>(loadLoop.getResults().begin(), loadLoop.getResults().end());
+        };
+
+        SmallVector<Value> initTiles;
+        if (thisKBlk < s.K) {
+          if (!isFirst) {
+            // Tail block: always strictly reload partial C (kMainEnd > 0)
+            initTiles = emitTilePreload(npB, zeroTiles, /*loadBiasRes=*/false);
+          } else {
+            SmallVector<Type> tileResultTys(numTiles, tileTy);
+            auto reloadIf = npB.create<scf::IfOp>(loc, tileResultTys, isFirst, /*withElseRegion=*/true);
+            {
+              OpBuilder thenB = reloadIf.getThenBodyBuilder();
+              if (hasBias || hasResidual) {
+                auto preSeeded = emitTilePreload(thenB, zeroTiles, /*loadBiasRes=*/true);
+                thenB.create<scf::YieldOp>(loc, preSeeded);
+              } else {
+                thenB.create<scf::YieldOp>(loc, zeroTiles);
+              }
+            }
+            {
+              OpBuilder elseB = reloadIf.getElseBodyBuilder();
+              auto reloaded = emitTilePreload(elseB, zeroTiles, /*loadBiasRes=*/false);
+              elseB.create<scf::YieldOp>(loc, reloaded);
+            }
+            initTiles.assign(reloadIf.getResults().begin(), reloadIf.getResults().end());
+          }
+        } else if (hasBias || hasResidual) {
+          initTiles = emitTilePreload(npB, zeroTiles, /*loadBiasRes=*/true);
+        } else {
+          initTiles = zeroTiles;
         }
-        lB.create<scf::YieldOp>(loc, nextTiles);
-        return SmallVector<Value>(loadLoop.getResults().begin(), loadLoop.getResults().end());
+
+        auto kLoop = npB.create<scf::ForOp>(loc, c0, cThisKPairs, c1, initTiles);
+        kLoop->setAttr("ace.k_reduction_loop", b.getUnitAttr());
+        kLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+        kLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+        kLoop->setAttr("ace.k_pairs", b.getI64IntegerAttr(thisKPairs));
+        {
+          OpBuilder kB = OpBuilder::atBlockBegin(kLoop.getBody());
+          Value kp = kLoop.getInductionVar();
+
+          SmallVector<Value> aVecs;
+          aVecs.reserve(mbBlocks);
+          for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+            Value mbC = kB.create<arith::ConstantIndexOp>(loc, mbi);
+            auto ld = kB.create<vector::LoadOp>(
+                loc, vec32Bf16Ty, aPack, ValueRange{kp, mbC, c0});
+            ld->setAttr("ace.load_role", b.getStringAttr("A"));
+            ld->setAttr("ace.block_idx", b.getI32IntegerAttr(mbi));
+            aVecs.push_back(ld);
+          }
+
+          SmallVector<Value> wVecs;
+          wVecs.reserve(nbBlocks);
+          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+            Value nbC = kB.create<arith::ConstantIndexOp>(loc, nbi);
+            vector::LoadOp ld;
+            if (usePrepackedW) {
+              Value kpGlobal = kB.create<arith::AddIOp>(loc, kPairBase, kp);
+              ld = kB.create<vector::LoadOp>(
+                  loc, vec32Bf16Ty, wVnniArg, ValueRange{npIdx, kpGlobal, nbC, c0});
+            } else {
+              ld = kB.create<vector::LoadOp>(
+                  loc, vec32Bf16Ty, wPack, ValueRange{kp, nbC, c0});
+            }
+            ld->setAttr("ace.load_role", b.getStringAttr("W"));
+            ld->setAttr("ace.block_idx", b.getI32IntegerAttr(nbi));
+            wVecs.push_back(ld);
+          }
+
+          SmallVector<Value> accNext;
+          accNext.reserve(numTiles);
+          for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+            for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+              unsigned tidx = mbi * nbBlocks + nbi;
+              Value curT = kLoop.getRegionIterArg(tidx);
+              Value nxtT = kB.create<ace::Top2BF16PSOp>(
+                  loc, tileTy, i16Rows, i16ColBytes, curT, aVecs[mbi], wVecs[nbi]);
+              accNext.push_back(nxtT);
+            }
+          }
+          kB.create<scf::YieldOp>(loc, accNext);
+        }
+
+        auto emitFp32Store = [&](OpBuilder &eb, ValueRange finalTiles) -> scf::ForOp {
+          auto rLoop = eb.create<scf::ForOp>(loc, c0, c16, c1);
+          OpBuilder rB = OpBuilder::atBlockBegin(rLoop.getBody());
+          Value r = rLoop.getInductionVar();
+          Value r32 = rB.create<arith::IndexCastOp>(loc, i32Ty, r);
+          for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+            Value rowM = rB.create<arith::AddIOp>(
+                loc, mBase,
+                rB.create<arith::AddIOp>(
+                    loc, rB.create<arith::ConstantIndexOp>(loc, mbi * 16), r));
+            for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+              unsigned tidx = mbi * nbBlocks + nbi;
+              Value colN = rB.create<arith::AddIOp>(
+                  loc, nBase, rB.create<arith::ConstantIndexOp>(loc, nbi * 16));
+              Value rowVec = rB.create<ace::TileMovRowOp>(
+                  loc, vec16F32Ty, i16Rows, i16ColBytes, finalTiles[tidx], r32);
+              rB.create<vector::StoreOp>(loc, rowVec, s.out, ValueRange{rowM, colN});
+            }
+          }
+          return rLoop;
+        };
+
+        auto tagFinalEpilogue = [&](scf::ForOp storeLoop) {
+          if (isKvProj)
+            storeLoop->setAttr("ace.kv_epilogue_candidate", b.getUnitAttr());
+          if (hasReluEpilogue)
+            storeLoop->setAttr("ace.relu_epilogue_candidate", b.getUnitAttr());
+          if (hasBf16Out)
+            storeLoop->setAttr("ace.bf16_epilogue_candidate", b.getUnitAttr());
+          storeLoop->setAttr("ace.shape_m", b.getI64IntegerAttr(s.M));
+          storeLoop->setAttr("ace.shape_n", b.getI64IntegerAttr(s.N));
+          storeLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+          storeLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+          storeLoop->setAttr("ace.layer_id", b.getI32IntegerAttr(layerId));
+        };
+
+        if (hasFusedFinalEpilogue && thisKBlk < s.K) {
+          auto epiIf = npB.create<scf::IfOp>(loc, isLast, /*withElseRegion=*/true);
+          OpBuilder lastB = epiIf.getThenBodyBuilder();
+          auto lastStore = emitFp32Store(lastB, kLoop.getResults());
+          tagFinalEpilogue(lastStore);
+
+          OpBuilder midB = epiIf.getElseBodyBuilder();
+          emitFp32Store(midB, kLoop.getResults());
+        } else {
+          auto storeLoop = emitFp32Store(npB, kLoop.getResults());
+          if (hasFusedFinalEpilogue)
+            tagFinalEpilogue(storeLoop);
+        }
       };
 
-      SmallVector<Value> initTiles;
-      if (kBlk < s.K) {
-        SmallVector<Type> tileResultTys(numTiles, tileTy);
-        auto reloadIf = npB.create<scf::IfOp>(loc, tileResultTys, isFirstKb, /*withElseRegion=*/true);
-        {
-          OpBuilder thenB = reloadIf.getThenBodyBuilder();
-          if (hasBias || hasResidual) {
-            auto preSeeded = emitTilePreload(thenB, zeroTiles, /*loadBiasRes=*/true);
-            thenB.create<scf::YieldOp>(loc, preSeeded);
-          } else {
-            thenB.create<scf::YieldOp>(loc, zeroTiles);
-          }
-        }
-        {
-          OpBuilder elseB = reloadIf.getElseBodyBuilder();
-          auto reloaded = emitTilePreload(elseB, zeroTiles, /*loadBiasRes=*/false);
-          elseB.create<scf::YieldOp>(loc, reloaded);
-        }
-        initTiles.assign(reloadIf.getResults().begin(), reloadIf.getResults().end());
-      } else if (hasBias || hasResidual) {
-        initTiles = emitTilePreload(npB, zeroTiles, /*loadBiasRes=*/true);
-      } else {
-        initTiles = zeroTiles;
-      }
-
-      // Innermost K-reduction loop over kPairsBlk: 8-tile TOP2BF16PS outer products
-      // Tagged with `ace.k_reduction_loop` so ACEScheduleAndPrefetchPass can software-pipeline & reorder it!
-      auto kLoop = npB.create<scf::ForOp>(loc, c0, cKPairs, c1, initTiles);
-      kLoop->setAttr("ace.k_reduction_loop", b.getUnitAttr());
-      kLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
-      kLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
-      kLoop->setAttr("ace.k_pairs", b.getI64IntegerAttr(kPairsBlk));
+      // Loop 2: kb over [0, kMainEnd) in steps of kBlk (L2-resident K-blocking)
+      auto kbLoop = outerKB.create<scf::ForOp>(loc, c0, cKMainEnd, cKBlk);
       {
-        OpBuilder kB = OpBuilder::atBlockBegin(kLoop.getBody());
-        Value kp = kLoop.getInductionVar();
-
-        SmallVector<Value> aVecs;
-        aVecs.reserve(mbBlocks);
-        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
-          Value mbC = kB.create<arith::ConstantIndexOp>(loc, mbi);
-          auto ld = kB.create<vector::LoadOp>(
-              loc, vec32Bf16Ty, aPack, ValueRange{kp, mbC, c0});
-          ld->setAttr("ace.load_role", b.getStringAttr("A"));
-          ld->setAttr("ace.block_idx", b.getI32IntegerAttr(mbi));
-          aVecs.push_back(ld);
+        OpBuilder kbB = OpBuilder::atBlockBegin(kbLoop.getBody());
+        Value kBase = kbLoop.getInductionVar();
+        Value isFirstKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, c0);
+        Value isLastKb = (kTail == 0)
+                             ? kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, cKLastMain).getResult()
+                             : Value();
+        Value isOddKb;
+        if (useSnake) {
+          Value kbIdx = kbB.create<arith::DivUIOp>(loc, kBase, cKBlk);
+          Value kbParity = kbB.create<arith::AndIOp>(loc, kbIdx, c1);
+          isOddKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ne, kbParity, c0);
         }
-
-        SmallVector<Value> wVecs;
-        wVecs.reserve(nbBlocks);
-        for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
-          Value nbC = kB.create<arith::ConstantIndexOp>(loc, nbi);
-          vector::LoadOp ld;
-          if (usePrepackedW) {
-            Value kpGlobal = kB.create<arith::AddIOp>(loc, kPairBase, kp);
-            ld = kB.create<vector::LoadOp>(
-                loc, vec32Bf16Ty, wVnniArg, ValueRange{npIdx, kpGlobal, nbC, c0});
-          } else {
-            ld = kB.create<vector::LoadOp>(
-                loc, vec32Bf16Ty, wPack, ValueRange{kp, nbC, c0});
-          }
-          ld->setAttr("ace.load_role", b.getStringAttr("W"));
-          ld->setAttr("ace.block_idx", b.getI32IntegerAttr(nbi));
-          wVecs.push_back(ld);
-        }
-
-        SmallVector<Value> accNext;
-        accNext.reserve(numTiles);
-        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
-          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
-            unsigned tidx = mbi * nbBlocks + nbi;
-            Value curT = kLoop.getRegionIterArg(tidx);
-            Value nxtT = kB.create<ace::Top2BF16PSOp>(
-                loc, tileTy, i16Rows, i16ColBytes, curT, aVecs[mbi], wVecs[nbi]);
-            accNext.push_back(nxtT);
-          }
-        }
-        kB.create<scf::YieldOp>(loc, accNext);
+        emitKBlock(kbB, kBase, kBlk, isFirstKb, isLastKb, isOddKb);
       }
 
-      // Epilogue: store all tiles back to C[mBase..mBase+mTile, nBase..nBase+nTile]
-      auto emitFp32Store = [&](OpBuilder &eb, ValueRange finalTiles) -> scf::ForOp {
-        auto rLoop = eb.create<scf::ForOp>(loc, c0, c16, c1);
-        OpBuilder rB = OpBuilder::atBlockBegin(rLoop.getBody());
-        Value r = rLoop.getInductionVar();
-        Value r32 = rB.create<arith::IndexCastOp>(loc, i32Ty, r);
-        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
-          Value rowM = rB.create<arith::AddIOp>(
-              loc, mBase,
-              rB.create<arith::AddIOp>(
-                  loc, rB.create<arith::ConstantIndexOp>(loc, mbi * 16), r));
-          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
-            unsigned tidx = mbi * nbBlocks + nbi;
-            Value colN = rB.create<arith::AddIOp>(
-                loc, nBase, rB.create<arith::ConstantIndexOp>(loc, nbi * 16));
-            Value rowVec = rB.create<ace::TileMovRowOp>(
-                loc, vec16F32Ty, i16Rows, i16ColBytes, finalTiles[tidx], r32);
-            rB.create<vector::StoreOp>(loc, rowVec, s.out, ValueRange{rowM, colN});
-          }
+      // Optional static K-tail block [kMainEnd, s.K) when s.K is not divisible by kBlk
+      // (e.g., Qwen2.5-7B TP=4 Down_proj K=4736 = 9*512 + 128, O_proj K=896 = 1*512 + 384).
+      if (kTail > 0) {
+        Value isOddTail;
+        if (useSnake) {
+          bool odd = (((kMainEnd / kBlk) & 1) != 0);
+          isOddTail = outerKB.create<arith::ConstantIntOp>(loc, odd ? 1 : 0, 1);
         }
-        return rLoop;
-      };
-
-      const bool hasFusedFinalEpilogue = isKvProj || hasReluEpilogue || hasBf16Out;
-      auto tagFinalEpilogue = [&](scf::ForOp storeLoop) {
-        if (isKvProj)
-          storeLoop->setAttr("ace.kv_epilogue_candidate", b.getUnitAttr());
-        if (hasReluEpilogue)
-          storeLoop->setAttr("ace.relu_epilogue_candidate", b.getUnitAttr());
-        if (hasBf16Out)
-          storeLoop->setAttr("ace.bf16_epilogue_candidate", b.getUnitAttr());
-        storeLoop->setAttr("ace.shape_m", b.getI64IntegerAttr(s.M));
-        storeLoop->setAttr("ace.shape_n", b.getI64IntegerAttr(s.N));
-        storeLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
-        storeLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
-        storeLoop->setAttr("ace.layer_id", b.getI32IntegerAttr(layerId));
-      };
-
-      if (hasFusedFinalEpilogue && kBlk < s.K) {
-        auto epiIf = npB.create<scf::IfOp>(loc, isLastKb, /*withElseRegion=*/true);
-        OpBuilder lastB = epiIf.getThenBodyBuilder();
-        auto lastStore = emitFp32Store(lastB, kLoop.getResults());
-        tagFinalEpilogue(lastStore);
-
-        OpBuilder midB = epiIf.getElseBodyBuilder();
-        emitFp32Store(midB, kLoop.getResults());
-      } else {
-        auto storeLoop = emitFp32Store(npB, kLoop.getResults());
-        if (hasFusedFinalEpilogue)
-          tagFinalEpilogue(storeLoop);
+        emitKBlock(outerKB, cKMainEnd, kTail, Value(), Value(), isOddTail);
       }
 
       if (auto stage = op->getParentOfType<ace::HeteroStageOp>()) {
         stage->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
+        if (useNBlock)
+          stage->setAttr("ace.n_block", b.getI64IntegerAttr(nBlk));
         stage->setAttr("ace.on_demand_pack", b.getBoolAttr(enableOnDemandPack));
-        stage->setAttr("ace.tile_transpose_pack", b.getBoolAttr(useTilePack));
+        stage->setAttr("ace.tile_transpose_pack",
+                       b.getBoolAttr(enableTileTransposePack && ((kBlk % 32) == 0)));
         stage->setAttr("ace.anti_alias_pad", b.getBoolAttr(enableAntiAliasPad));
         stage->setAttr("ace.snake_order", b.getBoolAttr(useSnake));
         if (hasBias || hasResidual)

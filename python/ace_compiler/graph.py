@@ -225,7 +225,8 @@ def expand_execution(plan, requests, report):
             # Derived execution order, not a hardware time interval.
             layers = list(range(plan["layers"]))
             do_serial = serial_epoch(plan, mode_code, begin, size, batch,
-                                     sum(pre_rows[d] + dec_steps[d] + 1 for d in batch))
+                                     sum(pre_rows[d] + dec_steps[d] + 1 for d in batch),
+                                     decode_thread=bool(layout.get("decode_thread")))
             if do_serial:
                 order = ([(None, l) for l in layers] if batch else [])
                 order += [(l, None) for l in range(begin, end)]

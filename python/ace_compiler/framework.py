@@ -437,7 +437,7 @@ def check_slice(plan, layout, rid, begin, observed):
     return end
 
 
-def serial_epoch(plan, mode, begin, rows, batch, kv_sum):
+def serial_epoch(plan, mode, begin, rows, batch, kv_sum, *, decode_thread=False):
     """Mirror the runtime's dispatch decision for auditing and DAG expansion."""
     if not batch or not rows or mode == 1:
         return True
@@ -448,7 +448,9 @@ def serial_epoch(plan, mode, begin, rows, batch, kv_sum):
         return False
     mb = 0 if rows <= 16 else (1 if rows <= 32 else 2)
     bb = min(len(batch), 3) - 1
-    return kv_sum // len(batch) < ap["min_kv_for_cross"][mb][bb]
+    tbl = (ap.get("min_kv_for_cross_dedicated", ap["min_kv_for_cross"])
+           if decode_thread else ap["min_kv_for_cross"])
+    return kv_sum // len(batch) < tbl[mb][bb]
 
 
 def audit_execution(g, requests, results, plan, layout, serial, host=False):
@@ -518,7 +520,8 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
             steps += 1
         peak = max(peak, len(batch))
         if not serial_epoch(plan, int(serial), begin, valid, batch,
-                            sum(pre[i] + count[i] - 1 for i in batch)):
+                            sum(pre[i] + count[i] - 1 for i in batch),
+                            decode_thread=bool(layout.get("decode_thread"))):
             pairs += 1
             paired_decodes += len(batch)
         begin = 0 if end == layers else end

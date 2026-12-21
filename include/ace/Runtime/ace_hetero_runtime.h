@@ -205,6 +205,10 @@ void ace_swiglu_fp32_to_bf16(const float *gate, const float *up,
 /* Phase 2 AVX-512 / AVX10.2 Vectorized Non-GEMM Kernels */
 void ace_rmsnorm_fp32_to_bf16_avx10(const float *x, const float *weight,
                                     uint16_t *out_bf16, int M, int D, float eps);
+void ace_tp_reduce_res_rmsnorm_avx10(const float *partial, size_t stride, int tp,
+                                     const float *residual, float *output,
+                                     const float *gamma, uint16_t *out_bf16,
+                                     int rows, int D, float eps);
 void ace_rope_qk_inplace_fp32_avx10(float *Q, float *K, int M,
                                     int H_q, int H_kv, int head_dim,
                                     int pos_offset, float rope_theta);
@@ -225,6 +229,12 @@ float ace_dot_fp32_bf16_panel_avx10(const float *q_fp32, const uint16_t *k_panel
 void ace_axpy_bf16_panel_avx10(float *acc_fp32, float weight, const uint16_t *v_panel,
                                unsigned capacity, unsigned row, unsigned col,
                                unsigned dh);
+/* Exact 0-ULP block-tiled AVX-512F GQA causal attention over panel32 KV cache */
+int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
+                                const uint16_t *v_panel, unsigned capacity,
+                                float *attn_f_s, uint16_t *attn_b_s,
+                                int pos_offset, const int *row_ids, int n_rows,
+                                int Hq, int Hkv, int dh, float scale);
 /* Strong AVX-512F batched single-pass CPU Decode kernels (weight/KV read once per batch/group) */
 void ace_cpu_batched_panel_gemv_avx10(uint32_t m_eff, const uint16_t *x,
                                       const uint16_t *weights, unsigned stride,

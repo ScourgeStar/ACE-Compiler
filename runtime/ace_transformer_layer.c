@@ -67,6 +67,18 @@ static void prefix_attention(const ace_model_config_t *c, ace_layer_workspace_t 
             p->k[dst] = k[src];
             p->v[dst] = v[src];
         }
+    }
+#ifdef ACE_ENABLE_AVX10_OPS
+    if (ace_slice_causal_attn_avx10(ws->q_fp32, p->k, p->v, (unsigned)p->capacity,
+                                    ws->attn_fp32, ws->attn_bf16, p->rows, NULL,
+                                    valid, hq, hk, dh, scale)) {
+        p->rows += valid;
+        free(scores);
+        return;
+    }
+#endif
+    for (int i = 0; i < valid; ++i) {
+        int t = p->rows + i;
         for (int h = 0; h < hq; ++h) {
             int col = (h / (hq / hk)) * dh;
             int q = (i * hq + h) * dh;
@@ -464,6 +476,16 @@ void ace_slice_attention(const ace_model_config_t *sub_cfg, ace_layer_workspace_
     const int width = sub_cfg->num_q_heads * sub_cfg->head_dim;
     const float scale = 1.0f / sqrtf((float)sub_cfg->head_dim);
     memset(ws->attn_bf16, 0, (size_t)M * width * sizeof(uint16_t));
+#ifdef ACE_ENABLE_AVX10_OPS
+    if (ace_slice_causal_attn_avx10(ws->q_fp32, prefix->k, prefix->v,
+                                    (unsigned)prefix->capacity, ws->attn_fp32,
+                                    ws->attn_bf16, pos_offset, NULL, local_valid,
+                                    sub_cfg->num_q_heads, sub_cfg->num_kv_heads,
+                                    sub_cfg->head_dim, scale)) {
+        if (emit_events) PREFILL_EVENT(ATTN);
+        return;
+    }
+#endif
     for (int i = 0; i < local_valid; ++i)
         attention_row(sub_cfg, ws, prefix, pos_offset, i, scale, scores);
     if (emit_events) PREFILL_EVENT(ATTN);
@@ -487,6 +509,28 @@ void ace_msplit_attention(const ace_model_config_t *sub_cfg, ace_layer_workspace
         memset(ws->attn_bf16 + offset, 0, count * sizeof(uint16_t));
         memset(ws->attn_fp32 + offset, 0, count * sizeof(float));
     }
+#ifdef ACE_ENABLE_AVX10_OPS
+    int row_ids[64];
+    int n_rows = 0;
+    if (zigzag) {
+        for (int i = tid; i < (valid + 1) / 2 && n_rows + 2 <= 64; i += workers) {
+            int other = valid - 1 - i;
+            row_ids[n_rows++] = i;
+            if (other != i) row_ids[n_rows++] = other;
+        }
+    } else {
+        for (int i = begin; i < end && i < valid && n_rows < 64; ++i)
+            row_ids[n_rows++] = i;
+    }
+    if (ace_slice_causal_attn_avx10(ws->q_fp32, prefix->k, prefix->v,
+                                    (unsigned)prefix->capacity, ws->attn_fp32,
+                                    ws->attn_bf16, pos_offset, row_ids, n_rows,
+                                    sub_cfg->num_q_heads, sub_cfg->num_kv_heads,
+                                    sub_cfg->head_dim, scale)) {
+        if (tid == 0) PREFILL_EVENT(ATTN);
+        return;
+    }
+#endif
     if (zigzag) {
         for (int i = tid; i < (valid + 1) / 2; i += workers) {
             int other = valid - 1 - i;
