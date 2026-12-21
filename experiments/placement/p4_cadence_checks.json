@@ -1,0 +1,1093 @@
+{
+  "base_commit": "96e32150e9a195cbe417ba8a620fca29469ffff0",
+  "purpose": "Structural and numerical verification. Compare performance only with fixed topology, placement and workload.",
+  "sde_28l_reduced": [
+    {
+      "k": 0,
+      "cfg": {
+        "model_type": "qwen2",
+        "model_name": "cadence-28L-tiny",
+        "hidden_size": 128,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 32,
+        "intermediate_size": 256,
+        "num_hidden_layers": 28,
+        "vocab_size": 256,
+        "max_position_embeddings": 512,
+        "rms_norm_eps": 0.000001,
+        "rope_theta": 1000000,
+        "hidden_act": "silu",
+        "qkv_bias": true,
+        "tie_word_embeddings": false,
+        "torch_dtype": "bfloat16",
+        "num_local_experts": 1,
+        "num_experts_per_tok": 1
+      },
+      "requests": [
+        {
+          "id": 1,
+          "token_ids": [236, 234, 4, 188, 230, 23, 11, 231, 28],
+          "valid_kv": 11,
+          "finish_reason": "length"
+        },
+        {
+          "id": 2,
+          "token_ids": [0, 204],
+          "valid_kv": 65,
+          "finish_reason": "length"
+        }
+      ],
+      "checks": [
+        "sde-cross",
+        "sde-serial"
+      ],
+      "execution": {
+        "epochs": 9,
+        "chunks": 2,
+        "decode_steps": 9,
+        "paired_steps": 1,
+        "peak_decode_batch": 2,
+        "paired_decode_steps": 1,
+        "paired_in_flight_ticks": 0,
+        "graph_events": 7942,
+        "arena_bytes": 9210368,
+        "commands": 2576,
+        "plan_callbacks": 392,
+        "publications": 56,
+        "prefill_layers": 56
+      },
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 5.960464477539063e-8,
+        "max_abs_kv": 0,
+        "greedy_match": true
+      },
+      "output_sha256": "26830a9bbdb3e0bdcd56148b70b0d02d6fec58d9999c5e0e193e9aebea7c3934"
+    },
+    {
+      "k": 4,
+      "cfg": {
+        "model_type": "qwen2",
+        "model_name": "cadence-28L-tiny",
+        "hidden_size": 128,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 32,
+        "intermediate_size": 256,
+        "num_hidden_layers": 28,
+        "vocab_size": 256,
+        "max_position_embeddings": 512,
+        "rms_norm_eps": 0.000001,
+        "rope_theta": 1000000,
+        "hidden_act": "silu",
+        "qkv_bias": true,
+        "tie_word_embeddings": false,
+        "torch_dtype": "bfloat16",
+        "num_local_experts": 1,
+        "num_experts_per_tok": 1
+      },
+      "requests": [
+        {
+          "id": 1,
+          "token_ids": [236, 234, 4, 188, 230, 23, 11, 231, 28],
+          "valid_kv": 11,
+          "finish_reason": "length"
+        },
+        {
+          "id": 2,
+          "token_ids": [0, 204],
+          "valid_kv": 65,
+          "finish_reason": "length"
+        }
+      ],
+      "checks": [
+        "sde-cross",
+        "sde-serial"
+      ],
+      "execution": {
+        "epochs": 15,
+        "chunks": 2,
+        "decode_steps": 9,
+        "paired_steps": 7,
+        "peak_decode_batch": 2,
+        "paired_decode_steps": 7,
+        "paired_in_flight_ticks": 0,
+        "graph_events": 7942,
+        "arena_bytes": 9210368,
+        "commands": 2576,
+        "plan_callbacks": 392,
+        "publications": 56,
+        "prefill_layers": 56
+      },
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 5.960464477539063e-8,
+        "max_abs_kv": 0,
+        "greedy_match": true
+      },
+      "output_sha256": "26830a9bbdb3e0bdcd56148b70b0d02d6fec58d9999c5e0e193e9aebea7c3934"
+    }
+  ],
+  "gem5_4l_reduced": [
+    {
+      "k": 1,
+      "interface": "batch",
+      "cfg": {
+        "model_type": "qwen2",
+        "model_name": "p3-mt-4l",
+        "hidden_size": 128,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 32,
+        "intermediate_size": 256,
+        "num_hidden_layers": 4,
+        "vocab_size": 256,
+        "max_position_embeddings": 256,
+        "tie_word_embeddings": true,
+        "rms_norm_eps": 0.000001,
+        "rope_theta": 10000,
+        "qkv_bias": true
+      },
+      "tokens": [
+        [64, 163, 100, 104, 15, 59, 63, 206],
+        [250, 234, 72, 7, 142, 33],
+        [80, 192]
+      ],
+      "simulator_sha256": "5d05b28e1e279f5d811b5da72a0909ea3915204c9129d747278cbc2f4a6f8c48",
+      "memory": {
+        "slots": 3,
+        "capacity": 68,
+        "vector_bytes": 6656,
+        "projection_bytes": 1179648,
+        "kv_bytes": 208896,
+        "arena_bytes": 1395200,
+        "window_bytes": 1396736,
+        "fast_runtime": true,
+        "placement": "shared",
+        "split_bytes": 0,
+        "replica_bytes": 0,
+        "replica_masks": [0, 0, 0, 0],
+        "prefix_bytes": 69632,
+        "pim_channels": 4,
+        "prefill_slice_layers": 1,
+        "window_base": 2146086912,
+        "host_budget_bytes": 2146086912,
+        "memory_map": "shared_ddr",
+        "abi": 2,
+        "decode_batch": 2,
+        "memory_gib": 2,
+        "host_estimate_bytes": 68192588,
+        "tail_tiles": true,
+        "prefill_threads": 2,
+        "decode_thread": true,
+        "doorbell_va": 137438953472,
+        "pim_detail": true,
+        "pim_quantum_divisor": 8,
+        "pim_cacheable_io": true,
+        "num_cores": 3,
+        "private_l2": true
+      },
+      "roi": {
+        "config": {
+          "ticks_per_s": 1000000000000,
+          "cycle_ticks": 500,
+          "cpu": "BaseO3CPU",
+          "ROB": 192,
+          "issue": 8,
+          "commit": 8,
+          "matrix": {
+            "units": 1,
+            "op_latency": 8,
+            "issue_interval": 2,
+            "pipelined": true
+          },
+          "channels": 4,
+          "cache_bytes": {
+            "l1dcaches": 32768,
+            "l1icaches": 32768,
+            "l2cache": 524288
+          },
+          "dram": {
+            "tCK": "454",
+            "tBURST": "3632",
+            "tREFI": "3900000",
+            "tRFC": "295000",
+            "tRCD": "14545",
+            "tRP": "14545",
+            "addr_mapping": "RoRaBaCoCh",
+            "device_bus_width": "8",
+            "device_rowbuffer_size": "1024",
+            "burst_length": "16",
+            "devices_per_rank": "4",
+            "ranks_per_channel": "2",
+            "banks_per_rank": "32",
+            "bank_groups_per_rank": "8",
+            "pim_cmd_launch_lat": "150000",
+            "pim_granularity": "rank",
+            "pim_internal_bw_mult": "4.0",
+            "pim_gflops_per_rank": "128.0"
+          }
+        },
+        "ticks": 3886729500,
+        "cycles": 5559689,
+        "instructions": 19870635,
+        "matrix_ops": 129024,
+        "traffic": [
+          {
+            "system_read_B": 1948672,
+            "system_write_B": 448576,
+            "dram_read_B": 1929152,
+            "dram_write_B": 447872
+          },
+          {
+            "system_read_B": 1943040,
+            "system_write_B": 432768,
+            "dram_read_B": 1923712,
+            "dram_write_B": 433472
+          },
+          {
+            "system_read_B": 1938688,
+            "system_write_B": 438144,
+            "dram_read_B": 1920128,
+            "dram_write_B": 437440
+          },
+          {
+            "system_read_B": 1951936,
+            "system_write_B": 439552,
+            "dram_read_B": 1930560,
+            "dram_write_B": 438784
+          }
+        ]
+      },
+      "execution": {
+        "epochs": 17,
+        "chunks": 4,
+        "decode_steps": 13,
+        "paired_steps": 9,
+        "peak_decode_batch": 2,
+        "paired_decode_steps": 12,
+        "paired_in_flight_ticks": 92567868,
+        "graph_events": 1756,
+        "arena_bytes": 1395200,
+        "commands": 488,
+        "plan_callbacks": 112,
+        "publications": 12,
+        "events": [
+          [0, 1, 0, 5],
+          [1, 1, 0, 5],
+          [2, 1, 0, 5],
+          [3, 1, 0, 5],
+          [4, 2, 1, 9],
+          [5, 2, 1, 9],
+          [6, 2, 1, 9],
+          [7, 2, 1, 9],
+          [8, 3, 2, 64],
+          [9, 3, 2, 64],
+          [10, 3, 2, 64],
+          [11, 3, 2, 64],
+          [12, 3, 2, 3],
+          [13, 3, 0, 3],
+          [14, 3, 0, 3],
+          [15, 3, 0, 3],
+          [16, 0, 3, 0]
+        ],
+        "decode_batches": [
+          [],
+          [],
+          [],
+          [],
+          [1],
+          [1],
+          [1],
+          [1],
+          [2, 1],
+          [2, 1],
+          [2, 1],
+          [2],
+          [2],
+          [],
+          [],
+          [],
+          [3]
+        ],
+        "prefill_layers": 16,
+        "layer_ranges": [
+          [0, 1],
+          [1, 2],
+          [2, 3],
+          [3, 4],
+          [0, 1],
+          [1, 2],
+          [2, 3],
+          [3, 4],
+          [0, 1],
+          [1, 2],
+          [2, 3],
+          [3, 4],
+          [0, 1],
+          [1, 2],
+          [2, 3],
+          [3, 4],
+          [0, 0]
+        ]
+      },
+      "device": {
+        "matrix_ops": 129024,
+        "pim_macs": 7863296,
+        "rank_jobs": 2032,
+        "roi_begin_tick": 2827258500,
+        "roi_end_tick": 6713988000,
+        "channels": [
+          {
+            "MacOps": 1969152,
+            "MatrixBytes": 3001344,
+            "OpsSubmitted": 508,
+            "ChunksCompleted": 508,
+            "QuantaCompleted": 618,
+            "MaxQuantumTicks": 522968,
+            "RefreshDeadlineMisses": 0,
+            "WaitRefreshTicks": 23980090,
+            "WaitHostTicks": 2022581,
+            "CaBusCmds": 2840,
+            "DqBusTicks": 18109712,
+            "DqTransferBytes": 263904
+          },
+          {
+            "MacOps": 1969152,
+            "MatrixBytes": 3001344,
+            "OpsSubmitted": 508,
+            "ChunksCompleted": 508,
+            "QuantaCompleted": 618,
+            "MaxQuantumTicks": 522968,
+            "RefreshDeadlineMisses": 0,
+            "WaitRefreshTicks": 23567197,
+            "WaitHostTicks": 2037934,
+            "CaBusCmds": 2843,
+            "DqBusTicks": 18109712,
+            "DqTransferBytes": 263904
+          },
+          {
+            "MacOps": 1962496,
+            "MatrixBytes": 2994688,
+            "OpsSubmitted": 508,
+            "ChunksCompleted": 508,
+            "QuantaCompleted": 618,
+            "MaxQuantumTicks": 522968,
+            "RefreshDeadlineMisses": 0,
+            "WaitRefreshTicks": 22371822,
+            "WaitHostTicks": 2027637,
+            "CaBusCmds": 2838,
+            "DqBusTicks": 18109712,
+            "DqTransferBytes": 263072
+          },
+          {
+            "MacOps": 1962496,
+            "MatrixBytes": 2994688,
+            "OpsSubmitted": 508,
+            "ChunksCompleted": 508,
+            "QuantaCompleted": 618,
+            "MaxQuantumTicks": 522968,
+            "RefreshDeadlineMisses": 0,
+            "WaitRefreshTicks": 22769232,
+            "WaitHostTicks": 1946815,
+            "CaBusCmds": 2848,
+            "DqBusTicks": 18109712,
+            "DqTransferBytes": 263072
+          }
+        ],
+        "ring_counters": {
+          "pimRingCommands": 488,
+          "pimMultiVecOps": 292,
+          "pimCoherenceTicks": 29984000,
+          "pimActiveWindowTicks": 206735962,
+          "pimHostWaitTicks": 130715000,
+          "pimTrueOverlapTicks": 101006271,
+          "pimPrefillOverlapTicks": 92567868
+        },
+        "detail_parameters": {
+          "pim_detail": true,
+          "pim_reduction_lanes": 16,
+          "pim_reduction_stage": "1ns",
+          "pim_kv_fence": "20ns"
+        },
+        "detail_counters": {
+          "pimDetailedCommands": 488,
+          "pimRankJobs": 2032,
+          "pimBankTouches": 4848,
+          "pimBgTouches": 4848,
+          "pimRowActivations": 4848,
+          "pimRowWaves": 2032,
+          "pimBurstBytes": 11997184,
+          "pimBankServiceTicks": 229318976,
+          "pimPartialOutputs": 127584,
+          "pimReductionAdds": 64624,
+          "pimReductionTicks": 4088000,
+          "pimKvPublications": 64,
+          "pimKvVisibleBytes": 96256,
+          "pimKvVisibilityTicks": 7296000
+        }
+      }
+    },
+    {
+      "k": 3,
+      "interface": "replay",
+      "cfg": {
+        "model_type": "qwen2",
+        "model_name": "p3-mt-4l",
+        "hidden_size": 128,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 32,
+        "intermediate_size": 256,
+        "num_hidden_layers": 4,
+        "vocab_size": 256,
+        "max_position_embeddings": 256,
+        "tie_word_embeddings": true,
+        "rms_norm_eps": 0.000001,
+        "rope_theta": 10000,
+        "qkv_bias": true
+      },
+      "tokens": [
+        [64, 163, 100, 104, 15, 59, 63, 206],
+        [250, 234, 72, 7, 142, 33],
+        [80, 192]
+      ],
+      "simulator_sha256": "5d05b28e1e279f5d811b5da72a0909ea3915204c9129d747278cbc2f4a6f8c48",
+      "memory": {
+        "slots": 3,
+        "capacity": 68,
+        "vector_bytes": 6656,
+        "projection_bytes": 1179648,
+        "kv_bytes": 208896,
+        "arena_bytes": 1398784,
+        "window_bytes": 1400832,
+        "fast_runtime": true,
+        "group_size": 2,
+        "placement": "staggered",
+        "split_bytes": 704512,
+        "replica_bytes": 0,
+        "replica_masks": [0, 0, 0, 0],
+        "prefix_bytes": 69632,
+        "pim_channels": 4,
+        "prefill_slice_layers": 3,
+        "window_base": 1073037312,
+        "host_budget_bytes": 1073037312,
+        "memory_map": "isolated_ch",
+        "abi": 2,
+        "decode_batch": 2,
+        "memory_gib": 2,
+        "host_estimate_bytes": 67966924,
+        "tail_tiles": true,
+        "prefill_threads": 2,
+        "decode_thread": true,
+        "doorbell_va": 137438953472,
+        "pim_detail": true,
+        "pim_quantum_divisor": 8,
+        "pim_cacheable_io": true,
+        "num_cores": 3,
+        "private_l2": true
+      },
+      "roi": {
+        "config": {
+          "ticks_per_s": 1000000000000,
+          "cycle_ticks": 500,
+          "cpu": "BaseO3CPU",
+          "ROB": 192,
+          "issue": 8,
+          "commit": 8,
+          "matrix": {
+            "units": 1,
+            "op_latency": 8,
+            "issue_interval": 2,
+            "pipelined": true
+          },
+          "channels": 4,
+          "cache_bytes": {
+            "l1dcaches": 32768,
+            "l1icaches": 32768,
+            "l2cache": 524288
+          },
+          "dram": {
+            "tCK": "454",
+            "tBURST": "3632",
+            "tREFI": "3900000",
+            "tRFC": "295000",
+            "tRCD": "14545",
+            "tRP": "14545",
+            "addr_mapping": "RoRaBaCoCh",
+            "device_bus_width": "8",
+            "device_rowbuffer_size": "1024",
+            "burst_length": "16",
+            "devices_per_rank": "4",
+            "ranks_per_channel": "2",
+            "banks_per_rank": "32",
+            "bank_groups_per_rank": "8",
+            "pim_cmd_launch_lat": "150000",
+            "pim_granularity": "rank",
+            "pim_internal_bw_mult": "4.0",
+            "pim_gflops_per_rank": "128.0"
+          }
+        },
+        "ticks": 4200283000,
+        "cycles": 5156041,
+        "instructions": 19452814,
+        "matrix_ops": 129024,
+        "traffic": [
+          {
+            "system_read_B": 2222784,
+            "system_write_B": 753728,
+            "dram_read_B": 2196224,
+            "dram_write_B": 753856
+          },
+          {
+            "system_read_B": 2217216,
+            "system_write_B": 756160,
+            "dram_read_B": 2190592,
+            "dram_write_B": 756352
+          },
+          {
+            "system_read_B": 1498624,
+            "system_write_B": 3072,
+            "dram_read_B": 1496896,
+            "dram_write_B": 2304
+          },
+          {
+            "system_read_B": 1498624,
+            "system_write_B": 3072,
+            "dram_read_B": 1496704,
+            "dram_write_B": 2496
+          }
+        ]
+      },
+      "execution": {
+        "epochs": 10,
+        "chunks": 4,
+        "decode_steps": 13,
+        "paired_steps": 3,
+        "paired_in_flight_ticks": 18009594,
+        "graph_events": 1756,
+        "arena_bytes": 1398784,
+        "commands": 432,
+        "plan_callbacks": 112,
+        "publications": 12,
+        "prefill_layers": 16,
+        "elapsed_ns": 4200223,
+        "layer_ranges": [
+          [0, 3],
+          [3, 4],
+          [0, 3],
+          [3, 4],
+          [0, 3],
+          [3, 4],
+          [0, 3],
+          [3, 4],
+          [0, 0],
+          [0, 0]
+        ],
+        "peak_decode_batch": 2,
+        "paired_decode_steps": 5,
+        "events": [
+          [0, 1, 0, 5],
+          [1, 1, 0, 5],
+          [2, 2, 1, 9],
+          [3, 2, 1, 9],
+          [4, 3, 2, 64],
+          [5, 3, 2, 64],
+          [6, 3, 2, 3],
+          [7, 3, 2, 3],
+          [8, 0, 2, 0],
+          [9, 0, 1, 0]
+        ],
+        "decode_batches": [
+          [],
+          [],
+          [1],
+          [1],
+          [2, 1],
+          [2, 1],
+          [2, 1],
+          [2, 1],
+          [2, 3],
+          [1]
+        ]
+      },
+      "device": {
+        "matrix_ops": 129024,
+        "pim_macs": 7863296,
+        "rank_jobs": 912,
+        "roi_begin_tick": 2660597000,
+        "roi_end_tick": 6860880000,
+        "channels": [
+          {
+            "MacOps": 1965824,
+            "MatrixBytes": 2408192,
+            "OpsSubmitted": 232,
+            "ChunksCompleted": 232,
+            "QuantaCompleted": 300,
+            "MaxQuantumTicks": 464764,
+            "RefreshDeadlineMisses": 0,
+            "WaitRefreshTicks": 11523877,
+            "WaitHostTicks": 14545,
+            "CaBusCmds": 1735,
+            "DqBusTicks": 9354576,
+            "DqTransferBytes": 137296
+          },
+          {
+            "MacOps": 1965824,
+            "MatrixBytes": 2408192,
+            "OpsSubmitted": 232,
+            "ChunksCompleted": 232,
+            "QuantaCompleted": 300,
+            "MaxQuantumTicks": 464764,
+            "RefreshDeadlineMisses": 0,
+            "WaitRefreshTicks": 11559323,
+            "WaitHostTicks": 0,
+            "CaBusCmds": 1738,
+            "DqBusTicks": 9354576,
+            "DqTransferBytes": 137296
+          },
+          {
+            "MacOps": 1965824,
+            "MatrixBytes": 2408192,
+            "OpsSubmitted": 224,
+            "ChunksCompleted": 224,
+            "QuantaCompleted": 300,
+            "MaxQuantumTicks": 448857,
+            "RefreshDeadlineMisses": 0,
+            "WaitRefreshTicks": 7232130,
+            "WaitHostTicks": 0,
+            "CaBusCmds": 1386,
+            "DqBusTicks": 9249248,
+            "DqTransferBytes": 135632
+          },
+          {
+            "MacOps": 1965824,
+            "MatrixBytes": 2408192,
+            "OpsSubmitted": 224,
+            "ChunksCompleted": 224,
+            "QuantaCompleted": 300,
+            "MaxQuantumTicks": 448857,
+            "RefreshDeadlineMisses": 0,
+            "WaitRefreshTicks": 7232130,
+            "WaitHostTicks": 0,
+            "CaBusCmds": 1387,
+            "DqBusTicks": 9249248,
+            "DqTransferBytes": 135632
+          }
+        ],
+        "ring_counters": {
+          "pimRingCommands": 432,
+          "pimMultiVecOps": 348,
+          "pimCoherenceTicks": 29984000,
+          "pimActiveWindowTicks": 197878680,
+          "pimHostWaitTicks": 122998500,
+          "pimTrueOverlapTicks": 93695151,
+          "pimPrefillOverlapTicks": 18009594
+        },
+        "detail_parameters": {
+          "pim_detail": true,
+          "pim_reduction_lanes": 16,
+          "pim_reduction_stage": "1ns",
+          "pim_kv_fence": "20ns"
+        },
+        "detail_counters": {
+          "pimDetailedCommands": 432,
+          "pimRankJobs": 912,
+          "pimBankTouches": 2982,
+          "pimBgTouches": 2918,
+          "pimRowActivations": 2982,
+          "pimRowWaves": 976,
+          "pimBurstBytes": 9637888,
+          "pimBankServiceTicks": 165128592,
+          "pimPartialOutputs": 66848,
+          "pimReductionAdds": 3888,
+          "pimReductionTicks": 292000,
+          "pimKvPublications": 64,
+          "pimKvVisibleBytes": 96256,
+          "pimKvVisibilityTicks": 7296000
+        }
+      }
+    }
+  ],
+  "analytical_28l": [
+    {
+      "k": 0,
+      "projections": 350,
+      "oom": 10,
+      "assumptions": {
+        "kind": "analytical_projection",
+        "calibration_sha256": "f7d4ff641d1a051c8119169f4cd8fb888dd97db4a33da074cec3694783445901",
+        "precision": "BF16",
+        "source_layers": 2,
+        "projected_layers": 28,
+        "time_multiplier": 14,
+        "prefill_slice_layers": 0,
+        "prefill_chunk_rows": 64,
+        "decode_batch": 4,
+        "load_mode": "fixed",
+        "capacity": {
+          "planner": "prepare_batch",
+          "fast_runtime": true,
+          "capture": false,
+          "kv_rows": 4096,
+          "planned_generation": 128,
+          "kv_bytes_per_slot": 234881024,
+          "24_gib": "Analytical pool bounds using 32 GiB planner byte counts. No 24 GiB gem5 guest."
+        },
+        "trace_policy": "Clamp prompt to 16..4096 and generation to 2..256, then trim prompt for KV.",
+        "trace_clipping": {
+          "azure_code": {
+            "source_sha256": "54e9a6d2a4bd06ba1e060304b900abbc74cbea53de96506e60fe5bb4f2277fb6",
+            "prompt_clamped": 31,
+            "generation_clamped": 1,
+            "trimmed_for_total": 30,
+            "prompt_tokens_trimmed_for_total": 832,
+            "requests": 200,
+            "max_kv_rows": 4096
+          },
+          "azure_conv": {
+            "source_sha256": "2f1e5b666d4e3055fdbba98598ce2ec307767b9064e03e2fa46676dbcc7d0bf8",
+            "prompt_clamped": 3,
+            "generation_clamped": 78,
+            "trimmed_for_total": 10,
+            "prompt_tokens_trimmed_for_total": 401,
+            "requests": 200,
+            "max_kv_rows": 4096
+          }
+        },
+        "profiles": [
+          {
+            "mem_gib": 24,
+            "dram": "ddr5_4ch",
+            "bw_scale": 1,
+            "dram_w_per_gib": 0.35,
+            "pim_w_per_ch": 1.2,
+            "pim_ch_mult": 1,
+            "dram_cost_per_gib": 5,
+            "pim_cost_per_ch": 4
+          },
+          {
+            "mem_gib": 32,
+            "dram": "ddr5_4ch",
+            "bw_scale": 1,
+            "dram_w_per_gib": 0.35,
+            "pim_w_per_ch": 1.2,
+            "pim_ch_mult": 1,
+            "dram_cost_per_gib": 5,
+            "pim_cost_per_ch": 4
+          },
+          {
+            "mem_gib": 64,
+            "dram": "ddr5_4ch",
+            "bw_scale": 1,
+            "dram_w_per_gib": 0.35,
+            "pim_w_per_ch": 1.2,
+            "pim_ch_mult": 1,
+            "dram_cost_per_gib": 5,
+            "pim_cost_per_ch": 4
+          },
+          {
+            "mem_gib": 32,
+            "dram": "lpddr5x_8ch",
+            "bw_scale": 1.45,
+            "dram_w_per_gib": 0.22,
+            "pim_w_per_ch": 0.8,
+            "pim_ch_mult": 2,
+            "dram_cost_per_gib": 5.5,
+            "pim_cost_per_ch": 3.5
+          },
+          {
+            "mem_gib": 32,
+            "dram": "ddr5_8ch",
+            "bw_scale": 1.85,
+            "dram_w_per_gib": 0.35,
+            "pim_w_per_ch": 1.2,
+            "pim_ch_mult": 2,
+            "dram_cost_per_gib": 5,
+            "pim_cost_per_ch": 4
+          }
+        ],
+        "limitations": [
+          "Uniform layer costs and estimated overlap per slice. No boundary overhead calibration.",
+          "Prefill history dependence and tail, Decode batch and KV costs remain approximate.",
+          "8-channel profiles scale all latencies by inverse bandwidth, reusing DDR5 placement.",
+          "Power and prices are scenario inputs. No hardware energy measurements."
+        ]
+      },
+      "slots": [
+        {
+          "policy": "cpu",
+          "slots_16gib": 6,
+          "slots_24gib": 42,
+          "slots_32gib": 79,
+          "slots_64gib": 225
+        },
+        {
+          "policy": "cpu_ace",
+          "slots_16gib": 6,
+          "slots_24gib": 42,
+          "slots_32gib": 79,
+          "slots_64gib": 225
+        },
+        {
+          "policy": "shared",
+          "slots_16gib": 6,
+          "slots_24gib": 42,
+          "slots_32gib": 79,
+          "slots_64gib": 225
+        },
+        {
+          "policy": "g_half",
+          "slots_16gib": 0,
+          "slots_24gib": 31,
+          "slots_32gib": 68,
+          "slots_64gib": 214
+        },
+        {
+          "policy": "g4",
+          "slots_16gib": 0,
+          "slots_24gib": 20,
+          "slots_32gib": 52,
+          "slots_64gib": 180
+        },
+        {
+          "policy": "selective_12.5",
+          "slots_16gib": 0,
+          "slots_24gib": 17,
+          "slots_32gib": 54,
+          "slots_64gib": 200
+        },
+        {
+          "policy": "full",
+          "slots_16gib": 0,
+          "slots_24gib": 0,
+          "slots_32gib": 17,
+          "slots_64gib": 90
+        }
+      ],
+      "focus": [
+        {
+          "trace": "azure_conv",
+          "dram": "ddr5_4ch",
+          "mem_gib": 32,
+          "system": "shared_4ch_serial",
+          "offered_rps": 0.014,
+          "ttft_slo_s": 120,
+          "tpot_slo_s": 0.5,
+          "completed": 200,
+          "slo_attainment_pct": 65,
+          "ttft_p99_ms": 167136.76006982132,
+          "tpot_p99_ms": 2488.0998030653195,
+          "paired_batches": 0,
+          "co_scheduled_batches": 1831
+        },
+        {
+          "trace": "azure_conv",
+          "dram": "ddr5_4ch",
+          "mem_gib": 32,
+          "system": "shared_4ch_cross",
+          "offered_rps": 0.014,
+          "ttft_slo_s": 120,
+          "tpot_slo_s": 0.5,
+          "completed": 200,
+          "slo_attainment_pct": 65.5,
+          "ttft_p99_ms": 160540.03418469982,
+          "tpot_p99_ms": 2197.9168115452494,
+          "paired_batches": 1820,
+          "co_scheduled_batches": 1820
+        }
+      ],
+      "report_sha256": "0ac4015ed9f1cffc52cf3baa8f0af6017406e6e3727b1cdd4abc9257cada080b"
+    },
+    {
+      "k": 4,
+      "projections": 350,
+      "oom": 10,
+      "assumptions": {
+        "kind": "analytical_projection",
+        "calibration_sha256": "f7d4ff641d1a051c8119169f4cd8fb888dd97db4a33da074cec3694783445901",
+        "precision": "BF16",
+        "source_layers": 2,
+        "projected_layers": 28,
+        "time_multiplier": 14,
+        "prefill_slice_layers": 4,
+        "prefill_chunk_rows": 64,
+        "decode_batch": 4,
+        "load_mode": "fixed",
+        "capacity": {
+          "planner": "prepare_batch",
+          "fast_runtime": true,
+          "capture": false,
+          "kv_rows": 4096,
+          "planned_generation": 128,
+          "kv_bytes_per_slot": 234881024,
+          "24_gib": "Analytical pool bounds using 32 GiB planner byte counts. No 24 GiB gem5 guest."
+        },
+        "trace_policy": "Clamp prompt to 16..4096 and generation to 2..256, then trim prompt for KV.",
+        "trace_clipping": {
+          "azure_code": {
+            "source_sha256": "54e9a6d2a4bd06ba1e060304b900abbc74cbea53de96506e60fe5bb4f2277fb6",
+            "prompt_clamped": 31,
+            "generation_clamped": 1,
+            "trimmed_for_total": 30,
+            "prompt_tokens_trimmed_for_total": 832,
+            "requests": 200,
+            "max_kv_rows": 4096
+          },
+          "azure_conv": {
+            "source_sha256": "2f1e5b666d4e3055fdbba98598ce2ec307767b9064e03e2fa46676dbcc7d0bf8",
+            "prompt_clamped": 3,
+            "generation_clamped": 78,
+            "trimmed_for_total": 10,
+            "prompt_tokens_trimmed_for_total": 401,
+            "requests": 200,
+            "max_kv_rows": 4096
+          }
+        },
+        "profiles": [
+          {
+            "mem_gib": 24,
+            "dram": "ddr5_4ch",
+            "bw_scale": 1,
+            "dram_w_per_gib": 0.35,
+            "pim_w_per_ch": 1.2,
+            "pim_ch_mult": 1,
+            "dram_cost_per_gib": 5,
+            "pim_cost_per_ch": 4
+          },
+          {
+            "mem_gib": 32,
+            "dram": "ddr5_4ch",
+            "bw_scale": 1,
+            "dram_w_per_gib": 0.35,
+            "pim_w_per_ch": 1.2,
+            "pim_ch_mult": 1,
+            "dram_cost_per_gib": 5,
+            "pim_cost_per_ch": 4
+          },
+          {
+            "mem_gib": 64,
+            "dram": "ddr5_4ch",
+            "bw_scale": 1,
+            "dram_w_per_gib": 0.35,
+            "pim_w_per_ch": 1.2,
+            "pim_ch_mult": 1,
+            "dram_cost_per_gib": 5,
+            "pim_cost_per_ch": 4
+          },
+          {
+            "mem_gib": 32,
+            "dram": "lpddr5x_8ch",
+            "bw_scale": 1.45,
+            "dram_w_per_gib": 0.22,
+            "pim_w_per_ch": 0.8,
+            "pim_ch_mult": 2,
+            "dram_cost_per_gib": 5.5,
+            "pim_cost_per_ch": 3.5
+          },
+          {
+            "mem_gib": 32,
+            "dram": "ddr5_8ch",
+            "bw_scale": 1.85,
+            "dram_w_per_gib": 0.35,
+            "pim_w_per_ch": 1.2,
+            "pim_ch_mult": 2,
+            "dram_cost_per_gib": 5,
+            "pim_cost_per_ch": 4
+          }
+        ],
+        "limitations": [
+          "Uniform layer costs and estimated overlap per slice. No boundary overhead calibration.",
+          "Prefill history dependence and tail, Decode batch and KV costs remain approximate.",
+          "8-channel profiles scale all latencies by inverse bandwidth, reusing DDR5 placement.",
+          "Power and prices are scenario inputs. No hardware energy measurements."
+        ]
+      },
+      "slots": [
+        {
+          "policy": "cpu",
+          "slots_16gib": 6,
+          "slots_24gib": 42,
+          "slots_32gib": 79,
+          "slots_64gib": 225
+        },
+        {
+          "policy": "cpu_ace",
+          "slots_16gib": 6,
+          "slots_24gib": 42,
+          "slots_32gib": 79,
+          "slots_64gib": 225
+        },
+        {
+          "policy": "shared",
+          "slots_16gib": 6,
+          "slots_24gib": 42,
+          "slots_32gib": 79,
+          "slots_64gib": 225
+        },
+        {
+          "policy": "g_half",
+          "slots_16gib": 0,
+          "slots_24gib": 31,
+          "slots_32gib": 68,
+          "slots_64gib": 214
+        },
+        {
+          "policy": "g4",
+          "slots_16gib": 0,
+          "slots_24gib": 20,
+          "slots_32gib": 52,
+          "slots_64gib": 180
+        },
+        {
+          "policy": "selective_12.5",
+          "slots_16gib": 0,
+          "slots_24gib": 17,
+          "slots_32gib": 54,
+          "slots_64gib": 200
+        },
+        {
+          "policy": "full",
+          "slots_16gib": 0,
+          "slots_24gib": 0,
+          "slots_32gib": 17,
+          "slots_64gib": 90
+        }
+      ],
+      "focus": [
+        {
+          "trace": "azure_conv",
+          "dram": "ddr5_4ch",
+          "mem_gib": 32,
+          "system": "shared_4ch_serial",
+          "offered_rps": 0.014,
+          "ttft_slo_s": 120,
+          "tpot_slo_s": 0.5,
+          "completed": 200,
+          "slo_attainment_pct": 75.5,
+          "ttft_p99_ms": 252863.98492834633,
+          "tpot_p99_ms": 329.404933762796,
+          "paired_batches": 0,
+          "co_scheduled_batches": 10890
+        },
+        {
+          "trace": "azure_conv",
+          "dram": "ddr5_4ch",
+          "mem_gib": 32,
+          "system": "shared_4ch_cross",
+          "offered_rps": 0.014,
+          "ttft_slo_s": 120,
+          "tpot_slo_s": 0.5,
+          "completed": 200,
+          "slo_attainment_pct": 89.5,
+          "ttft_p99_ms": 192505.4989562741,
+          "tpot_p99_ms": 292.47704553511153,
+          "paired_batches": 10456,
+          "co_scheduled_batches": 10456
+        }
+      ],
+      "report_sha256": "2700b5c4f782adc5d0b91355c989f4d5fda4bb6ee62cf01f93a8bd3d27b16fb5"
+    }
+  ]
+}

@@ -2,8 +2,9 @@
 from pathlib import Path
 import struct
 
-from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, check_device, digest, graph_events,
-                        launch, open_bundle, prepare_batch, read, require, write)
+from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, check_device, check_slice, digest,
+                        graph_events, launch, open_bundle, prepare_batch, read, require,
+                        serial_epoch, write)
 from .requests import decode_tokens, normalize_requests
 
 
@@ -113,8 +114,12 @@ def _decode(path, requests, execution, layout, cfg, tokenizer):
         for _ in range(execution["epochs"]):
             epoch, start, end, prefill, chunk, n = unpack("3Q3I")
             require(n <= layout["decode_batch"], "oversized replay Decode batch")
+            interval = {}
+            if layout.get("prefill_slice_layers"):
+                begin, stop = unpack("2I")
+                interval = dict(layer_begin=begin, layer_end=stop)
             events.append(dict(epoch=epoch, start_ns=start, end_ns=end, prefill=prefill,
-                               chunk=chunk, decodes=list(unpack(f"{n}I"))))
+                               chunk=chunk, decodes=list(unpack(f"{n}I")), **interval))
         require(not f.read(1), "trailing replay data")
     return results, events
 
@@ -130,6 +135,9 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
     chunks = steps = paired = paired_decodes = peak = admitted = cancelled = 0
     slots = layout["slots"]
     elapsed = execution["elapsed_ns"]
+    layers = plan["layers"]
+    begin = executed = 0
+    ranges = []
 
     # A final cancellation may drain every slot without dispatching another step.
     for index in range(len(events)+1):
@@ -144,10 +152,10 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
             o = outputs[rid]
             require(o["finish_reason"] == "cancelled" and
                     max(previous, deadline) <= o["finish_ns"] <= start, "missed cancellation")
-            if prefilled[rid]:
+            if current == rid or prefilled[rid]:
                 require(active.pop(o["slot"], None) == rid, "released an inactive slot")
                 if current == rid:
-                    current = 0
+                    current = begin = 0
                 cancelled += 1
             else:
                 require(o["slot"] is None, "waiting request occupied a slot")
@@ -170,6 +178,11 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
                 next_request += 1
                 admitted += 1
         require(p == current, "out-of-order Prefill")
+        observed = ([event.get("layer_begin"), event.get("layer_end")]
+                    if "layer_begin" in event or "layer_end" in event else None)
+        stop = check_slice(plan, layout, p, begin, observed)
+        ranges.append([begin, stop])
+        executed += stop - begin
         eligible = sorted((s for s, i in active.items() if generated[i]),
                           key=lambda s: (s-cursor) % slots)
         require(batch == [active[s] for s in eligible[:layout["decode_batch"]]],
@@ -181,28 +194,21 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
             length = len(inputs[p]["prompt"])
             require(event["chunk"] == min(plan["chunk_m"], length-prefilled[p]),
                     "invalid Prefill chunk")
-            chunks += 1
-            prefilled[p] += event["chunk"]
-            if prefilled[p] == length:
-                samples.append(p)
-                current = 0
+            chunks += begin == 0
+            if stop == layers:
+                prefilled[p] += event["chunk"]
+                if prefilled[p] == length:
+                    samples.append(p)
+                    current = 0
         else:
             require(event["chunk"] == 0, "spurious prompt rows")
         steps += len(batch)
         peak = max(peak, len(batch))
-        mode_code = int(serial)
-        if p and batch:
-            do_serial = (mode_code == 1)
-            if mode_code == 2:
-                ap = plan.get("adaptive_policy")
-                if ap:
-                    mb = 0 if event["chunk"] <= 16 else (1 if event["chunk"] <= 32 else 2)
-                    bb = 0 if len(batch) <= 1 else (1 if len(batch) == 2 else 2)
-                    mean_kv = sum(prefilled[i] + generated[i] for i in batch) // len(batch)
-                    do_serial = mean_kv < ap["min_kv_for_cross"][mb][bb]
-            if not do_serial:
-                paired += 1
-                paired_decodes += len(batch)
+        if not serial_epoch(plan, int(serial), begin, event["chunk"], batch,
+                            sum(prefilled[i] + generated[i] for i in batch)):
+            paired += 1
+            paired_decodes += len(batch)
+        begin = 0 if stop == layers else stop
         for rid in samples:
             r, o, j = inputs[rid], outputs[rid], generated[rid]
             require(j < len(o["token_ids"]) and o["token_ns"][j] == end,
@@ -217,7 +223,7 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
     require(not active and done == inputs.keys() and
             all(generated[i] == len(o["token_ids"]) for i, o in outputs.items()),
             "incomplete replay or unaccounted tokens")
-    layers, published = plan["layers"], sum(bool(n) for n in generated.values())
+    published = sum(bool(n) for n in generated.values())
     if layout.get("fast_runtime"):
         hkv = len({cmd[3] for cmd in plan["decode_program"] if cmd[0] == 2})
         exp_cmds = layers * sum(7 + 2 * len(e["decodes"]) * hkv for e in events if e["decodes"])
@@ -225,9 +231,12 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
         exp_cmds = steps * layers * plan["decode_commands_per_layer"]
     counters = dict(epochs=len(events), chunks=chunks, decode_steps=steps, paired_steps=paired,
                     commands=exp_cmds,
-                    plan_callbacks=0 if host else 7*chunks*layers,
-                    graph_events=graph_events(plan, chunks, steps, published, admitted, cancelled),
+                    plan_callbacks=0 if host else 7*executed,
+                    graph_events=graph_events(plan, chunks, steps, published, admitted, cancelled, executed),
                     arena_bytes=layout["arena_bytes"], publications=published*layers)
+    if layout.get("prefill_slice_layers") or "prefill_layers" in execution:
+        counters["prefill_layers"] = executed
+        execution["layer_ranges"] = ranges
     for field, value in counters.items():
         require(execution.get(field) == value, f"replay counter mismatch: {field}")
     require(paired or not execution["paired_in_flight_ticks"], "spurious paired ticks")
@@ -244,7 +253,7 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
            memory_gib=None, pim_detail=False, stable_argv=False,
            pim_quantum_divisor=2, pim_cacheable_io=False, num_cores=1,
            private_l2=False, prefill_threads=1, decode_thread=False,
-           fast_zero_weights=False):
+           fast_zero_weights=False, prefill_slice_layers=0):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
     require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial", "adaptive"),
             "invalid execution mode")
@@ -253,11 +262,13 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     require(prefill_threads in (1, 2, 4), "prefill_threads must be 1, 2, or 4")
     bundle, out = Path(bundle).resolve(), Path(out).resolve()
     cfg, plan, manifest = open_bundle(bundle)
+    require(not prefill_slice_layers or manifest.get("prefill_slice_version") == 1,
+            "rebuild the bundle for sliced Prefill")
     require(manifest.get("stream_version") == 1, "rebuild the bundle for timed replay")
     requests = read_arrivals(requests_path, cfg, tokenizer)
     fast_rt = bool(manifest.get("fast_runtime"))
     layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"],
-                           plan.get("placement"), fast_runtime=fast_rt)
+                           plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers)
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
     if prefill_threads > 1:

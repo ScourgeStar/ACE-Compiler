@@ -186,6 +186,7 @@ static int validate_shape(session_t *s) {
     s->kv = c->num_kv_heads*c->head_dim;
     s->f = c->intermediate_size;
     s->l = c->num_layers;
+    REQUIRE(p->prefill_slice_layers <= s->l);
     s->m = c->chunk_m;
     s->stride = b->capacity;
     REQUIRE(!(s->d % 32 || s->kv % 32 || s->f % 32));
@@ -227,6 +228,8 @@ static int validate(session_t *s) {
     REQUIRE(validate_shape(s) == 0);
     REQUIRE(ace_queue_init_batch(&s->queue, b->requests, b->count, b->slots, s->m,
                                  b->decode_batch ? b->decode_batch : 1) == 0);
+    REQUIRE(!ace_queue_set_prefill_slices(&s->queue, s->l, p->prefill_slice_layers));
+    size_t slices = 1 + (s->l - 1) / s->queue.slice_layers;
     size_t max_epochs = 0, max_decodes = 0;
     for (unsigned i = 0; i < b->count; ++i) {
         const ace_queue_request_t *r = b->requests+i;
@@ -235,7 +238,11 @@ static int validate(session_t *s) {
                 (r->eos_token == NONE || r->eos_token < p->vocab_size));
         for (unsigned j = 0; j < r->prompt_len; ++j)
             REQUIRE(b->prompts[i][j] < p->vocab_size);
-        max_epochs += (r->prompt_len+s->m-1)/s->m + r->max_new_tokens-1;
+        size_t chunks = 1 + (r->prompt_len-1)/s->m;
+        REQUIRE(chunks <= (SIZE_MAX - max_epochs) / slices);
+        max_epochs += chunks * slices;
+        REQUIRE(r->max_new_tokens-1 <= SIZE_MAX - max_epochs);
+        max_epochs += r->max_new_tokens - 1;
         max_decodes += r->max_new_tokens - 1;
     }
     ace_result_t *res = s->result;
@@ -910,6 +917,8 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
                           unsigned count, unsigned rows, uint32_t *first) {
     const ace_program_t *program = s->program;
     ace_queue_item_t *items = s->queue.items;
+    const unsigned begin = a == NONE ? 0 : s->queue.pending.layer_begin;
+    const unsigned end = a == NONE ? 0 : s->queue.pending.layer_end;
     ace_model_config_t pre_cfg = program->cfg;
     const ace_layer_kernel_table_t *pre_kt = &program->kernels;
     if (a != NONE) {
@@ -920,18 +929,27 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
             pre_cfg.chunk_m = 32;
             pre_kt = &program->kernels_m32;
         }
-        const uint32_t *tokens = s->batch->prompts[a]+items[a].prefilled;
-        memset(s->pre[0], 0, (size_t)pre_cfg.chunk_m*s->d*4);
-        for (unsigned j = 0; j < rows; ++j)
-            embed(s, s->pre[0]+j*s->d, tokens[j]);
+        REQUIRE(begin == items[a].next_layer && begin < end && end <= s->l);
         s->pre_ws.graph = tracker(s,a);
-        REQUIRE(!ace_graph_begin(s->pre_ws.graph,s->batch->requests[a].id,
-                s->batch->requests[a].prompt_len,items[a].prefilled,rows,0));
+        if (!begin) {
+            const uint32_t *tokens = s->batch->prompts[a]+items[a].prefilled;
+            memset(s->pre[0], 0, (size_t)pre_cfg.chunk_m*s->d*4);
+            for (unsigned j = 0; j < rows; ++j)
+                embed(s, s->pre[0]+j*s->d, tokens[j]);
+            REQUIRE(!ace_graph_begin(s->pre_ws.graph,s->batch->requests[a].id,
+                    s->batch->requests[a].prompt_len,items[a].prefilled,rows,0));
+            ++s->result->chunks;
+        } else {
+            const ace_graph_slot_t *g = s->pre_ws.graph;
+            REQUIRE(g->active && !g->decoding && !g->published && !g->in_layer &&
+                    g->request == s->batch->requests[a].id && g->layer == begin &&
+                    g->rows == items[a].prefilled + rows);
+        }
 #ifdef ACE_HOST_REFERENCE
         extern unsigned ace_host_rows;
         ace_host_rows = rows;
 #endif
-        ++s->result->chunks;
+        s->result->prefill_layers += end - begin;
     }
     ace_decode_batch_t batch = {.steps=s->steps, .count=count};
 #if ACE_ASYNC_RING
@@ -960,80 +978,58 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
         ++s->result->paired_steps;
         s->result->paired_decode_steps += count;
     }
-    /* On paired epochs, optional one-layer skew issues D0 alone, then
-     * P[l-1] with D[l], then P[last] alone. Each request retains its own
-     * graph order, layer ownership, and alternating activation buffers. */
+    /* Every Decode restarts at layer zero. Unskewed slices pair their first
+     * layer with D0. A compiled skew preserves the absolute D[pl + skew]
+     * mapping, draining unmatched layers before/after the paired interval. */
     unsigned skew = 0;
 #if ACE_LAYER_SKEW
-    if (a != NONE && count && s->l > (unsigned)ACE_LAYER_SKEW)
-        skew = (unsigned)ACE_LAYER_SKEW;
+    if (a != NONE && count) skew = ACE_LAYER_SKEW;
 #endif
+    const unsigned offset = skew ? begin + skew : 0;
+    const unsigned span = end - begin;
     if (s->dec_worker_alive && count) {
-        if (a == NONE) {
-            /* Decode-only epoch: execute on the dedicated Private-L2 Decode core. */
-            dec_worker_start(s, decoders, count, &batch, 0, s->l);
+        unsigned d = 0;
+        if (offset) {
+            REQUIRE(offset < s->l);
+            dec_worker_start(s, decoders, count, &batch, 0, offset);
             REQUIRE(dec_worker_wait(s, NULL) == 0);
-        } else if (skew == 0) {
-            /* Full-depth Private-L2 core specialization: Prefill [0..L) || Decode [0..L). */
-            uint64_t in_flight = 0;
-#if ACE_ASYNC_RING
-            ace_ring_prefill_window(1);
-#endif
-            dec_worker_start(s, decoders, count, &batch, 0, s->l);
-            for (unsigned pl = 0; pl < s->l; ++pl) {
-                REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
-                run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
-                                     prefix_for(s, a, pl), NULL);
-                REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
-            }
-#if ACE_ASYNC_RING
-            ace_ring_prefill_window(0);
-#endif
-            REQUIRE(dec_worker_wait(s, &in_flight) == 0);
-            s->result->paired_in_flight_ticks += in_flight;
-        } else {
-            /* Group-pipelined Private-L2 multi-core execution with channel-disjoint skew. */
-            unsigned step = skew;
-            uint64_t in_flight = 0;
-            dec_worker_start(s, decoders, count, &batch, 0, step);
-            REQUIRE(dec_worker_wait(s, NULL) == 0);
-            unsigned p_done = 0;
-            for (unsigned base = 0; base + step < s->l; base += step) {
-                unsigned d_beg = base + step;
-                unsigned d_end = d_beg + step;
-                if (d_end > s->l) d_end = s->l;
-                unsigned p_beg = base;
-                unsigned p_end = base + step;
-                uint64_t grp_if = 0;
+            d = offset;
+        }
+        for (unsigned pl = begin; pl < end;) {
+            unsigned width = skew && skew < end-pl ? skew : end-pl;
+            unsigned d_end = !skew || width > s->l-d ? s->l : d + width;
+            if (d < d_end) {
 #if ACE_ASYNC_RING
                 ace_ring_prefill_window(1);
 #endif
-                dec_worker_start(s, decoders, count, &batch, d_beg, d_end);
-                for (unsigned pl = p_beg; pl < p_end; ++pl) {
-                    REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
-                    run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
-                                         prefix_for(s, a, pl), NULL);
-                    REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
-                }
-#if ACE_ASYNC_RING
-                ace_ring_prefill_window(0);
-#endif
-                REQUIRE(dec_worker_wait(s, &grp_if) == 0);
-                in_flight += grp_if;
-                p_done = p_end;
+                dec_worker_start(s, decoders, count, &batch, d, d_end);
             }
-            for (unsigned pl = p_done; pl < s->l; ++pl) {
+            unsigned p_end = pl + width;
+            for (; pl < p_end; ++pl) {
                 REQUIRE(!ace_graph_layer(tracker(s, a), owner(s, a, pl)));
                 run_prefill_layer_mt(s, &pre_cfg, pre_kt, pl, items[a].prefilled, rows,
                                      prefix_for(s, a, pl), NULL);
                 REQUIRE(!ace_graph_end_layer(tracker(s, a), owner(s, a, pl)));
             }
-            s->result->paired_in_flight_ticks += in_flight;
+            if (d < d_end) {
+                uint64_t in_flight = 0;
+#if ACE_ASYNC_RING
+                ace_ring_prefill_window(0);
+#endif
+                REQUIRE(dec_worker_wait(s, &in_flight) == 0);
+                s->result->paired_in_flight_ticks += in_flight;
+                d = d_end;
+            }
+        }
+        if (d < s->l) {
+            dec_worker_start(s, decoders, count, &batch, d, s->l);
+            REQUIRE(dec_worker_wait(s, NULL) == 0);
         }
     } else {
-        for (unsigned l = 0; l < s->l+skew; ++l) {
-            const int has_prefill = a != NONE && l >= skew;
-            const unsigned pl = has_prefill ? l-skew : 0;
+        unsigned rounds = count && s->l > offset + span ? s->l : offset + span;
+        for (unsigned l = 0; l < rounds; ++l) {
+            const int has_prefill = l >= offset && l - offset < span;
+            const unsigned pl = has_prefill ? begin + (l - offset) : 0;
             batch.count = l < s->l ? count : 0;
 #if ACE_COLORED_LAYERS
             if (batch.count) s->device.mask = ace_layer_channels[l];
@@ -1081,7 +1077,7 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
     }
     for (unsigned j = 0; j < count; ++j)
         s->next_tokens[j] = sample(s,decoders[j],s->dec[s->l%2]+(size_t)j*s->d);
-    if (a != NONE && items[a].prefilled+rows == s->batch->requests[a].prompt_len) {
+    if (a != NONE && end == s->l && items[a].prefilled+rows == s->batch->requests[a].prompt_len) {
         REQUIRE(publish(s,a) == 0);
         *first = sample(s,a,s->pre[s->l%2]+(rows-1)*s->d);
     }
@@ -1107,6 +1103,11 @@ static int advance(session_t *s, const ace_queue_plan_t *plan) {
     int do_serial = (s->batch->serial == 1);
     if (s->batch->serial == 2 && a != NONE && n)
         do_serial = adaptive_should_serialize(s, plan);
+#if ACE_LAYER_SKEW
+    /* This slice has no D[pl + skew] partner. Do not count a fake overlap. */
+    if (a != NONE && n && plan->layer_begin >= s->l - (unsigned)ACE_LAYER_SKEW)
+        do_serial = 1;
+#endif
     if (do_serial && a != NONE && n) {
         REQUIRE(execute_stages(s,NONE,plan->decodes,n,0,&first) == 0);
         REQUIRE(execute_stages(s,a,NULL,0,plan->chunk,&first) == 0);
@@ -1135,7 +1136,7 @@ static int finish(session_t *s) {
     const ace_scheduler_ctx_t *ctx = ace_scheduler_global();
     r->plan_callbacks = ctx->plan_callbacks;
     REQUIRE(ctx->profile_callbacks == r->plan_callbacks &&
-            r->plan_callbacks == r->chunks*s->l*7);
+            r->plan_callbacks == r->prefill_layers*7);
     if (r->chunks)
         REQUIRE(ctx->has_plan && ctx->active_plan.pipeline_mode == s->program->pipeline_mode &&
                 ctx->active_plan.pim_ch_mask == s->program->pim_mask &&
@@ -1278,6 +1279,7 @@ ace_stream_t *ace_stream_open(const ace_program_t *p, const char *weights,
     *s = (session_t){.program=p,.batch=&st->batch,.result=&st->result};
     if (validate_shape(s) || ace_queue_open(&s->queue,n,s->m,
             options->decode_batch ? options->decode_batch : 1)) goto fail;
+    if (ace_queue_set_prefill_slices(&s->queue,s->l,p->prefill_slice_layers)) goto fail;
     st->batch.requests = s->queue.live;
     st->prompts = calloc(n,sizeof(*st->prompts));
     st->batch.prompts = st->prompts;
@@ -1343,7 +1345,8 @@ int ace_stream_cancel(ace_stream_t *st, uint32_t id) {
         if (item->produced) s->prefix[k].rows = 0;
 #endif
     }
-    if (item->prefilled) REQUIRE(!ace_graph_release(tracker(s,slot),id,1));
+    if (item->prefilled || item->next_layer)
+        REQUIRE(!ace_graph_release(tracker(s,slot),id,1));
     free((void *)st->prompts[slot]);
     st->prompts[slot] = NULL;
     return 1;
@@ -1358,6 +1361,7 @@ int ace_stream_step(ace_stream_t *st, ace_step_t *step) {
     if (rc != 1) return rc;
     REQUIRE(advance(s,&plan) == 0);
     *step = (ace_step_t){.epoch=plan.epoch,.chunk=plan.chunk,.ndecode=plan.decode_count,
+                         .layer_begin=plan.layer_begin,.layer_end=plan.layer_end,
                          .decodes=st->decoded_ids,.samples=st->samples};
     for (unsigned j = 0; j <= plan.decode_count; ++j) {
         unsigned i = j ? plan.decodes[j-1] : plan.prefill;

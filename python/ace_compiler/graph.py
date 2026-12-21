@@ -78,11 +78,13 @@ def graph_header(graph):
     return lines + ["    }", "};"]
 
 
-def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, prefilled=None):
+def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, prefilled=None,
+                 partial_layers=0):
     """Instantiate a realized prefix. Generated includes the first sample.
 
     For a cancellation before any sample, prefilled is the committed prefix
-    (zero for a queued request). A slot may be reused only after release.
+    (zero for a queued request). partial_layers counts the executed layers
+    of the next unfinished block. A slot may be reused only after release.
     """
     graph = plan.get("graph")
     layers, chunk = plan["layers"], plan["chunk_m"]
@@ -91,6 +93,8 @@ def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, pr
     if prefilled is None:
         prefilled = prompt_len if generated else 0
     if (rem or type(cancelled) is not bool
+            or type(partial_layers) is not int or not 0 <= partial_layers < layers
+            or (partial_layers and (generated or not cancelled))
             or any(type(i) is not int for i in (request_id, prompt_len, generated, prefilled))
             or not 0 < request_id < 2**32 or not 0 < prompt_len < 2**32 or generated < 0
             or prompt_len + generated - 1 >= 2**32
@@ -123,9 +127,10 @@ def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, pr
                               layer=layer, chunk=block, step=step, head=head, deps=sorted(deps)))
 
     prefix, outputs, visible = {}, {}, {}
-    for block in range((prefilled + chunk - 1)//chunk):
+    complete = (prefilled + chunk - 1)//chunk
+    for block in range(complete + bool(partial_layers)):
         emit("CHUNK", block=block, edges=[("NEXT_CHUNK", last["P_DOWN"])] if block else [])
-        for layer in range(layers):
+        for layer in range(layers if block < complete else partial_layers):
             edges = [("NEXT_P_LAYER", last["P_DOWN"])] if layer else []
             if block:
                 edges.append(("PREV_PREFIX", prefix[layer]))
@@ -155,7 +160,7 @@ def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, pr
                 join.append(("ALL_HEADS", last["D_PV"]))
             emit("D_LAYER", layer=layer, step=step, edges=join, ops=after)
         emit("OUTPUT", step=step, edges=[("DECODE_OUTPUT", last["D_ADD"])])
-    if prefilled:
+    if prefilled or partial_layers:
         if cancelled:
             emit("CANCEL", edges=[("SAMPLED_CANCEL", last["SAMPLE"])] if generated else
                  [("PARTIAL_CANCEL", last["P_DOWN"])])
@@ -172,12 +177,13 @@ def expand_execution(plan, requests, report):
     Node IDs follow admission order, not wall time. Data dependencies and slot
     reuse are edges. The scheduling barriers remain explicit in 'epochs'.
     """
-    from .framework import audit_execution, require
+    from itertools import zip_longest
+    from .framework import audit_execution, require, serial_epoch
     from .replay import _audit
 
     outputs, stats, layout = report["requests"], report["execution"], report["memory"]
     mode_code = {"cross": 0, "serial": 1, "adaptive": 2}[report["policy"]]
-    serial, host = mode_code == 1, report["engine"] == "host"
+    host = report["engine"] == "host"
     ids = [r["id"] for r in requests]
     require(len(set(ids)) == len(ids) and [o["id"] for o in outputs] == ids,
             "missing, duplicate or reordered request")
@@ -193,36 +199,35 @@ def expand_execution(plan, requests, report):
     pre_rows = dict.fromkeys(ids, 0)
     dec_steps = dict.fromkeys(ids, 0)
     epochs, nodes, releases, reuse = [], [], {}, []
-    for (epoch, rid, _, size), batch in zip(stats["events"], stats["decode_batches"], strict=True):
+    ranges = stats.get("layer_ranges")
+    for index, ((epoch, rid, _, size), batch) in enumerate(
+            zip(stats["events"], stats["decode_batches"], strict=True)):
+        begin, end = ranges[index] if ranges is not None else (0, plan["layers"] if rid else 0)
         if rid:
-            pre[rid].append(epoch)
+            if not begin:
+                pre[rid].append([])
+            pre[rid][-1].extend([epoch] * (end-begin))
         for decoder in batch:
             dec[decoder].append(epoch)
         record = dict(epoch=epoch, prefill=rid, rows=size, decodes=batch)
+        if ranges is not None:
+            record.update(layer_begin=begin, layer_end=end)
         if "placement" in plan:
             # Derived execution order, not a hardware time interval.
             layers = list(range(plan["layers"]))
-            do_serial = serial
-            if mode_code == 2 and batch and rid and plan.get("adaptive_policy"):
-                ap = plan["adaptive_policy"]
-                mb = 0 if size <= 16 else (1 if size <= 32 else 2)
-                bb = 0 if len(batch) <= 1 else (1 if len(batch) == 2 else 2)
-                mean_kv = sum(pre_rows[d] + dec_steps[d] + 1 for d in batch) // len(batch)
-                do_serial = mean_kv < ap["min_kv_for_cross"][mb][bb]
-            if do_serial or not batch or not rid:
+            do_serial = serial_epoch(plan, mode_code, begin, size, batch,
+                                     sum(pre_rows[d] + dec_steps[d] + 1 for d in batch))
+            if do_serial:
                 order = ([(None, l) for l in layers] if batch else [])
-                if rid:
-                    order += [(l, None) for l in layers]
-            elif plan["layer_skew"]:
-                k = int(plan["layer_skew"])
-                order = list(zip([None] * k + layers, layers + [None] * k))
+                order += [(l, None) for l in range(begin, end)]
             else:
-                order = [(l, l) for l in layers]
+                offset = begin + plan["layer_skew"] if plan["layer_skew"] else 0
+                order = list(zip_longest([None] * offset + list(range(begin, end)), layers))
             record["layer_order"] = [
                 dict(prefill=p, decode=d, replica_mask=plan["placement"]["masks"][p] if p is not None else 0,
                      pim_mask=plan["layer_channels"][d] if d is not None and layout["pim_channels"] else 0)
                 for p, d in order]
-        if rid:
+        if rid and end == plan["layers"]:
             pre_rows[rid] += size
         for decoder in batch:
             dec_steps[decoder] += 1
@@ -230,8 +235,9 @@ def expand_execution(plan, requests, report):
     for r, o, slot in zip(requests, outputs, stats["slots"], strict=True):
         rid = r["id"]
         cancelled = o["finish_reason"] == "cancelled"
+        partial = len(pre[rid][-1]) % plan["layers"] if pre[rid] else 0
         graph = expand_graph(plan, rid, len(r["prompt"]), len(o["token_ids"]),
-                             cancelled=cancelled, prefilled=o.get("prefilled"))
+                             cancelled=cancelled, prefilled=o.get("prefilled"), partial_layers=partial)
         if slot is None:
             require(not graph["nodes"], "waiting cancellation executed operators")
             continue
@@ -247,9 +253,13 @@ def expand_execution(plan, requests, report):
             elif n["op"] == "RELEASE":
                 epoch = nodes[-1]["epoch"]
             elif n["chunk"] is not None:
-                epoch = pre[rid][n["chunk"]]
+                block = pre[rid][n["chunk"]]
+                if n["op"] in ("P_PUBLISH", "P_VISIBLE"):
+                    epoch = block[-1]
+                else:
+                    epoch = block[n["layer"] or 0]
             elif n["step"] == 0:
-                epoch = pre[rid][-1]
+                epoch = pre[rid][-1][-1]
             else:
                 epoch = dec[rid][n["step"]-1]
             deps = [base+dep for dep in n["deps"]]

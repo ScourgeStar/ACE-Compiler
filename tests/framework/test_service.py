@@ -84,6 +84,74 @@ class ServiceTests(unittest.TestCase):
             with self.assertRaises(Conflict):
                 s.cancel(4)
 
+    def test_decode_each_prefill_slice(self):
+        if read(self.bundle / "manifest.json").get("prefill_slice_version") != 1:
+            self.skipTest("external bundle predates sliced Prefill")
+        for policy in ("serial", "cross"):
+            with self.subTest(policy=policy), Session(
+                    self.bundle, self.root / f"slices-{policy}", slots=2,
+                    decode_batch=2, policy=policy, prefill_slice_layers=1) as s:
+                s.submit([row(1), row(2, max_new_tokens=2)])
+                s.step()
+                self.assertEqual(s.status(1)["prefilled"], 0)
+                self.assertEqual(s.status(1)["token_ids"], [])
+                s.step()
+                self.assertEqual(s.status(1)["prefilled"], 2)
+                self.assertEqual(s.status(1)["token_ids"], [137])
+                s.step()
+                self.assertEqual(s.status(1)["token_ids"], [137, 53])
+                self.assertEqual(s.status(2)["prefilled"], 0)
+                self.assertEqual(s.status(2)["token_ids"], [])
+                s.step()
+                self.assertEqual(s.status(1)["token_ids"], [137, 53, 191])
+                self.assertEqual(s.status(2)["token_ids"], [137])
+                s.drain()
+                report = s.run()
+                stats = report["execution"]
+                self.assertEqual((stats["prefill_layers"], stats["chunks"]), (4, 2))
+                self.assertEqual(stats["paired_steps"], 2 if policy == "cross" else 0)
+                self.assertEqual(stats["decode_batches"], [[], [], [1], [1], [2, 1]])
+                self.assertEqual([(e["layer_begin"], e["layer_end"]) for e in s.events],
+                                 [(0, 1), (1, 2), (0, 1), (1, 2), (0, 0)])
+                self.assertEqual([r["token_ids"] for r in report["requests"]],
+                                 [[137, 53, 191, 248], [137, 53]])
+                graph = execution_from_result(self.bundle, s.out / "result.json")
+                p2 = [n for n in graph["nodes"] if n["request"] == 2]
+                self.assertEqual([(n["layer"], n["epoch"]) for n in p2 if n["op"] == "P_DOWN"],
+                                 [(0, 2), (1, 3)])
+                self.assertEqual([n["epoch"] for n in p2 if n["op"] == "P_VISIBLE"], [3, 3])
+                self.assertEqual([n["epoch"] for n in p2 if n["op"] == "SAMPLE"], [3, 4])
+
+    def test_cancel_between_layers_then_reuse(self):
+        if read(self.bundle / "manifest.json").get("prefill_slice_version") != 1:
+            self.skipTest("external bundle predates sliced Prefill")
+        with Session(self.bundle, self.root / "slice-cancel", slots=1, capacity=68,
+                     prefill_slice_layers=1) as s:
+            s.submit([row(1), row(2, prompt=[3]*65), row(3, max_new_tokens=1)])
+            s.step()
+            s.cancel(1)  # One layer on the first chunk, no prompt rows committed.
+            s.step()
+            s.step()
+            s.step()
+            self.assertEqual(s.status(2)["prefilled"], 64)
+            self.assertEqual(s.status(2)["token_ids"], [])
+            s.cancel(2)  # One layer on the last chunk, still no published KV.
+            s.drain()
+            report = s.run()
+            self.assertEqual([r["prefilled"] for r in report["requests"]], [0, 64, 2])
+            self.assertEqual([r["token_ids"] for r in report["requests"]], [[], [], [137]])
+            stats = report["execution"]
+            self.assertEqual(stats["slots"], [0, 0, 0])
+            self.assertEqual((stats["prefill_layers"], stats["chunks"]), (6, 4))
+            self.assertEqual(stats["publications"], 2)
+            self.assertEqual(report["metrics"]["cancelled"], 2)
+            graph = execution_from_result(self.bundle, s.out / "result.json")
+            self.assertEqual(len(graph["slot_reuse"]), 2)
+            cancelled = [n for n in graph["nodes"] if n["request"] in (1, 2)]
+            self.assertEqual([n["request"] for n in cancelled if n["op"] == "CANCEL"], [1, 2])
+            self.assertEqual([n["epoch"] for n in cancelled if n["op"] == "P_DOWN"], [0, 1, 2, 3])
+            self.assertFalse(any(n["op"] in ("P_VISIBLE", "SAMPLE") for n in cancelled))
+
     def test_atomic_input_and_backlog(self):
         with Session(self.bundle, self.root / "backlog", capacity=5, max_pending=2) as s:
             r = row(9)

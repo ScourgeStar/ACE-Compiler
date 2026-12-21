@@ -1,65 +1,77 @@
-"""P3 Full-Scale 28-Layer Qwen2.5-7B Azure Code & Conv Trace Evaluation.
+"""Analytical Azure replay for Qwen2.5-7B with configurable Prefill cadence.
 
-Hardware-calibrated directly from real gem5.fast O3 2-layer Qwen2.5-7B measurements
-(experiments/placement/p3_qwen7b_summary.json) + exact capacity planning via
-ace_compiler.framework.prepare_batch on models/qwen2.5-7b.json.
-
-Evaluates:
-  1) Exact Iso-Capacity Slot Limits (16, 24, 32, 64 GiB DDR5-4ch) for Pure BF16 Qwen2.5-7B
-  2) Full-Trace Continuous-Batching Replay on 1,000 real requests each from:
-     - experiments/traces/AzureLLMInferenceTrace_code.csv (Prefill-heavy Code)
-     - experiments/traces/AzureLLMInferenceTrace_conv.csv (Decode-heavy Conversation)
-  3) Iso-Capacity, Iso-Bandwidth (DDR5-4ch & DDR5-8ch), Iso-Hardware-Cost,
-     P99 TTFT / P99 TPOT, SLO Goodput (req/s, tok/s, req/s/GiB, req/s/cost), and Energy (tok/J).
+Extrapolate two-layer gem5 measurements to 28 layers. Alternative memory
+profiles are sensitivity scenarios with assumed bandwidth, power and cost.
+Use --prefill-slice-layers 4 --load-mode normalized for the P3 cadence and
+load scaling conventions. Physical slot planning and KV limits apply throughout.
 """
 import argparse
 import csv
 from datetime import datetime
-import json
-import math
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-from ace_compiler.framework import prepare_batch, read, write
+from ace_compiler.framework import GUEST_GIB, digest, prepare_batch, read, write
 from ace_compiler.placement import plan_placement
 from ace_compiler.weights import normalize_config
 
 QWEN7B_CFG_PATH = ROOT / "models" / "qwen2.5-7b.json"
 LAYERS_7B = 28
-SCALE_2L_TO_28L = LAYERS_7B / 2.0  # Exact 14.0x layer scaling from 2L real-shape gem5 O3
+SCALE_2L_TO_28L = LAYERS_7B / 2.0
+KV_ROWS = 4096
+PLAN_GENERATE = 128
 
 
-def _parse_ts(ts_str: str) -> float:
-    s = ts_str.strip()
-    if "." in s:
-        head, frac = s.split(".", 1)
-        s = f"{head}.{frac[:6]}"
-    return datetime.fromisoformat(s).timestamp()
+def _parse_ts(ts_str: str) -> datetime:
+    return datetime.fromisoformat(ts_str.strip())
 
 
-def load_azure_trace(csv_path: Path, max_reqs: int = 1000, max_ctx: int = 4096, max_gen: int = 256):
+def load_azure_trace(csv_path: Path, max_reqs: int = 1000, max_ctx: int = KV_ROWS,
+                     max_gen: int = 256, *, max_seq: int = KV_ROWS, clipping=None):
+    """Limit the prompt first when the combined KV reservation would overflow."""
+    if max_reqs < 1 or max_ctx < 16 or max_gen < 2 or max_seq < 17:
+        raise ValueError("invalid trace limits")
     rows = []
     t0 = None
+    stats = dict(prompt_clamped=0, generation_clamped=0, trimmed_for_total=0,
+                 prompt_tokens_trimmed_for_total=0)
     with csv_path.open("r", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             t = _parse_ts(r["TIMESTAMP"])
             if t0 is None:
                 t0 = t
-            ctx = max(16, min(max_ctx, int(r["ContextTokens"])))
-            gen = max(2, min(max_gen, int(r["GeneratedTokens"])))
-            rows.append((t - t0, ctx, gen))
+            raw_ctx, raw_gen = int(r["ContextTokens"]), int(r["GeneratedTokens"])
+            ctx = max(16, min(max_ctx, raw_ctx))
+            gen = max(2, min(max_gen, max_seq - 15, raw_gen))
+            stats["prompt_clamped"] += ctx != raw_ctx
+            stats["generation_clamped"] += gen != raw_gen
+            # The final sampled token is never fed back into the KV store.
+            excess = max(0, ctx + gen - 1 - max_seq)
+            stats["trimmed_for_total"] += excess > 0
+            stats["prompt_tokens_trimmed_for_total"] += excess
+            rows.append(((t - t0).total_seconds(), ctx - excess, gen))
             if len(rows) >= max_reqs:
                 break
+    if not rows:
+        raise ValueError("empty Azure trace")
+    if clipping is not None:
+        clipping.update(stats, requests=len(rows), max_kv_rows=max(c+g-1 for _, c, g in rows))
     return rows
 
 
-def qwen7b_slot_capacity(cfg, policy: str, mem_gib: int, max_seq: int = 4096, decode_batch: int = 4):
-    """Exact slot count using the repository's unified memory planner (prepare_batch)."""
+def qwen7b_slot_capacity(cfg, policy: str, mem_gib: int, max_seq: int = KV_ROWS,
+                         decode_batch: int = 4, *, prefill_slice_layers: int = 0):
+    """Find the maximum concurrent slot count under the runtime's BF16 plan."""
+    if mem_gib not in GUEST_GIB and mem_gib != 24:
+        raise ValueError("unsupported analytical memory size")
+    if type(max_seq) is not int or not 1 <= max_seq <= cfg["max_position_embeddings"]:
+        raise ValueError("invalid maximum sequence length")
     if policy == "selective_12.5":
         full = plan_placement(cfg, "full")
-        plan = plan_placement(cfg, "selective", full["projection_bytes"] // 8, group_size="half", layer_skew=14)
+        plan = plan_placement(cfg, "selective", full["projection_bytes"] // 8,
+                              group_size="half", layer_skew=14)
     elif policy == "g_half":
         plan = plan_placement(cfg, "staggered", group_size="half", layer_skew=14)
     elif policy == "g4":
@@ -67,53 +79,46 @@ def qwen7b_slot_capacity(cfg, policy: str, mem_gib: int, max_seq: int = 4096, de
     else:
         plan = plan_placement(cfg, policy)
 
-    kv_per_slot = 4 * cfg["num_hidden_layers"] * cfg["num_key_value_heads"] * cfg["head_dim"] * max_seq
-    prompt = [0] * (max_seq - 127)
+    gen = min(max_seq, PLAN_GENERATE)
+    request = {"prompt": range(max_seq - gen + 1), "max_new_tokens": gen}
+    kv_bytes = (4 * cfg["num_hidden_layers"] * cfg["num_key_value_heads"]
+                * cfg["head_dim"] * (max_seq + max_seq % 2))
+    # For 24 GiB, obtain the same byte counts with the next supported guest
+    # size and recheck the planner's two pool boundaries at 24 GiB.
+    probe_gib = next(gib for gib in GUEST_GIB if gib >= mem_gib)
 
-    # Note: prepare_batch restricts memory_gib to power-of-two GUEST_GIB for gem5 SE,
-    # so for 24 GiB we evaluate exact bytes with the same formula as prepare_batch/capacity.py.
-    d, v, l = cfg["hidden_size"], cfg["vocab_size"], cfg["num_hidden_layers"]
-    h = cfg["num_key_value_heads"] * cfg["head_dim"]
-    f = cfg["intermediate_size"]
-    proj_bytes = plan["projection_bytes"]
-    rep_bytes = plan["replica_bytes"]
-    non_proj_host = 2 * d * v * (2 - int(cfg["tie_word_embeddings"])) + 2 * d * max(d, f) + (64 << 20)
-    per_slot_ws = 4 * l * max_seq * h  # 1 slot PIM KV (512 MiB @ 4K for Qwen2.5-7B!)
-    prefix_host = 4 * l * max_seq * h  # 1 compact live prefill prefix
-    total_bytes = mem_gib * (1 << 30)
+    def fits(n):
+        try:
+            layout = prepare_batch(cfg, [request] * n, n, False, decode_batch, probe_gib,
+                                   placement=plan, fast_runtime=True, prefill_slice_layers=prefill_slice_layers)
+        except ValueError as exc:
+            if str(exc).startswith(("guest memory budget exceeded", "addressed PIM needs ")):
+                return False
+            raise
+        if probe_gib == mem_gib:
+            return True
+        total = mem_gib << 30
+        host = layout["host_estimate_bytes"]
+        window = layout["window_bytes"]
+        if layout["window_base"] is None:  # CPU estimates include the window
+            return host <= total
+        if layout["memory_map"] == "shared_ddr":
+            return host + window <= total
+        base = total // 2 - layout.get("split_bytes", 0)
+        return host <= base and base + window <= total
 
-    if policy in ("cpu", "cpu_ace"):
-        # Single weight copy + embeddings + workspace + KV in unified DRAM
-        fixed = proj_bytes + non_proj_host + prefix_host
-        avail = total_bytes - fixed
-        return max(0, avail // per_slot_ws)
-    if policy == "full":
-        # 2+2 isolated: Pool 0 [0, M/2) holds host replica + embeddings + prefix;
-        # Pool 1 [M/2, M) holds PIM weights + PIM KV.
-        half = total_bytes // 2
-        host_fixed = rep_bytes + non_proj_host + prefix_host
-        pim_fixed = proj_bytes + (64 << 20)
-        if host_fixed > half or pim_fixed > half:
-            return 0
-        return max(0, (half - pim_fixed) // per_slot_ws)
-    if policy in ("g_half", "g4", "selective_12.5"):
-        # Single-copy split evenly across Pool 0 (half of layers) & Pool 1 (half of layers):
-        # Pool 0 holds host_fixed + proj/2 + (slots * kv/2); Pool 1 holds proj/2 + (slots * kv/2).
-        half = total_bytes // 2
-        host_fixed = rep_bytes + non_proj_host + prefix_host
-        p0_avail = half - host_fixed - (proj_bytes // 2)
-        p1_avail = half - (proj_bytes // 2) - (32 << 20)
-        if p0_avail <= 0 or p1_avail <= 0:
-            return 0
-        return max(0, min(p0_avail, p1_avail) // (per_slot_ws // 2))
-    # shared_4ch (1.00x single copy across all 4 channels)
-    fixed = proj_bytes + non_proj_host + prefix_host + (64 << 20)
-    avail = total_bytes - fixed
-    return max(0, avail // per_slot_ws)
+    lo, hi = 0, min(65536, (mem_gib << 30) // kv_bytes) + 1
+    while hi > lo + 1:
+        n = (lo + hi) // 2
+        if fits(n):
+            lo = n
+        else:
+            hi = n
+    return lo
 
 
 def extract_calibration(qwen7b_summary_path: Path):
-    """Extract per-epoch 28-layer calibrated latencies directly from gem5.fast O3 2L runs."""
+    """Project 28-layer latencies from gem5.fast O3 two-layer runs."""
     rows = read(qwen7b_summary_path)
     by_tag = {r["tag"]: r for r in rows}
 
@@ -124,7 +129,7 @@ def extract_calibration(qwen7b_summary_path: Path):
         # roi.py reports MiB (bytes / 1024^2); convert to decimal GB scaled 14x (2L -> 28L)
         return by_tag[tag][field] * (1048576.0 / 1e9) * SCALE_2L_TO_28L
 
-    # Pure 2-layer Qwen2.5-7B Prefill latencies (exact 14x scaling to 28 layers):
+    # Linear projection for pure Prefill.
     pre16_1p_shared = us("pre_m16_1p_shared") * SCALE_2L_TO_28L * 1e-6
     pre64_4p_shared = us("pre_m64_4p_shared") * SCALE_2L_TO_28L * 1e-6
     dram_pre64_gb = gb_28l("pre_m64_4p_shared", "dram_rd_mb")
@@ -143,6 +148,7 @@ def extract_calibration(qwen7b_summary_path: Path):
         cal[cname] = {
             "label": label,
             "placement": place,
+            "policy": "serial",
             "weight_ratio": 1.0,
             "pim_channels": 0,
             "cores": 4,
@@ -157,7 +163,7 @@ def extract_calibration(qwen7b_summary_path: Path):
             "pim_burst_gb_per_dec4": 0.0,
         }
 
-    # 2) PIM architectures (5C 4P+1D Private-L2): measured directly on real 7B 2L matrices!
+    # 2) PIM architectures (5C 4P+1D Private-L2), two-layer Qwen shapes.
     d128_4ch = us("dec_b4_s128_pim_4ch") * SCALE_2L_TO_28L * 1e-6
     d512_4ch = us("dec_b4_s512_pim_4ch") * SCALE_2L_TO_28L * 1e-6
     kv_4ch = max(0.0, (d512_4ch - d128_4ch) / (4.0 * (512.0 - 128.0)))
@@ -168,8 +174,7 @@ def extract_calibration(qwen7b_summary_path: Path):
     kv_2ch = max(0.0, (d512_2ch - d128_2ch) / (4.0 * (512.0 - 128.0)))
     base_2ch = max(0.0, d128_2ch - 4.0 * 128.0 * kv_2ch)
 
-    # Derive EXACT per-placement Prefill latencies directly from measured serial paired epochs:
-    # pair_*_serial - dec_b4_s128_pim_* captures real DDR5 channel contention of 4ch vs 2ch!
+    # Approximate Prefill by subtracting standalone Decode from serial paired epochs.
     def meas_pre(bname, mode_tag):
         dec_tag = "dec_b4_s128_pim_4ch" if bname == "shared_4ch" else "dec_b4_s128_pim_2ch"
         return (us(f"pair_{mode_tag}_{bname}_serial") - us(dec_tag)) * SCALE_2L_TO_28L * 1e-6
@@ -207,6 +212,8 @@ def extract_calibration(qwen7b_summary_path: Path):
         cal[key] = {
             "label": label,
             "placement": place_key,
+            "policy": "serial" if key.endswith("_serial") else "cross",
+            "layer_skew": {"g_half": 14, "g4": 4}.get(place_key, 0),
             "weight_ratio": w_ratio,
             "pim_channels": pim_ch,
             "cores": 5,
@@ -228,16 +235,29 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
                    dram_w_per_gib: float = 0.35, pim_w_per_ch: float = 1.2,
                    pim_ch_mult: int = 1,
                    offered_rps: float = 0.03,
-                   ttft_slo_s: float = 45.0, tpot_slo_s: float = 0.500):
-    """Exact continuous-batching FIFO + chunked Prefill + round-robin Decode simulator.
+                   ttft_slo_s: float = 45.0, tpot_slo_s: float = 0.500,
+                   prefill_slice_layers: int = 0, events=None):
+    """Project arrival replay with one Decode opportunity per Prefill slice.
 
-    Preserves the authentic Azure bursty inter-arrival distribution and (ctx, gen) pairs
-    while scaling mean offered arrival rate to `offered_rps` (standard Sarathi/Splitwise/
-    DistServe single-node evaluation methodology).
+    A zero slice width means one opportunity per complete chunk. If supplied,
+    events collects the per-epoch schedule with 1-based request IDs.
     """
+    if type(prefill_slice_layers) is not int or not 0 <= prefill_slice_layers <= LAYERS_7B:
+        raise ValueError("prefill_slice_layers must be in [0, 28]")
+    if (not trace_rows or type(decode_batch) is not int or not 1 <= decode_batch <= 4
+            or type(slots) is not int or slots < 0 or bw_scale <= 0 or offered_rps <= 0):
+        raise ValueError("invalid trace or scheduling parameters")
+    if any(c < 1 or g < 1 or c+g-1 > KV_ROWS for _, c, g in trace_rows):
+        raise ValueError("invalid token length or KV capacity exceeded")
+    if any(a[0] > b[0] for a, b in zip(trace_rows, trace_rows[1:])):
+        raise ValueError("trace arrivals must be monotonic")
+    width = prefill_slice_layers or LAYERS_7B
+    counts = dict(prefill_slice_layers=prefill_slice_layers, prefill_chunks=0,
+                  prefill_slices=0, decode_batches=0, co_scheduled_batches=0,
+                  paired_batches=0, decode_steps=0)
     if slots <= 0:
         return {
-            "oom": True, "completed": 0, "total": len(trace_rows),
+            **counts, "oom": True, "completed": 0, "total": len(trace_rows),
             "elapsed_s": None, "offered_rps": offered_rps,
             "total_rps": 0.0, "total_tok_s": 0.0,
             "good_requests": 0, "good_tokens": 0, "slo_attainment_pct": 0.0,
@@ -253,15 +273,15 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
     t_mult = target_span / raw_span
 
     reqs = [
-        {"id": i, "arr": (t - trace_rows[0][0]) * t_mult, "ctx": c, "gen": g,
+        {"id": i+1, "arr": (t - trace_rows[0][0]) * t_mult, "ctx": c, "gen": g,
          "prefilled": 0, "produced": 0, "first_t": None, "finish_t": None}
         for i, (t, c, g) in enumerate(trace_rows)
     ]
 
     now = 0.0
     next_idx = 0
-    active = []        # live slots (up to `slots`)
-    prefill_req = None # at most 1 active prefill at a time (exact ace_queue.c semantics)
+    active = {}  # slot -> live request
+    prefill_req = None
     cursor = 0
     total_host_gb = 0.0
     total_pim_gb = 0.0
@@ -290,56 +310,43 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
         kv_attn = (b * mean_kv * sys_cfg["dec_kv_s_per_tok"]) / bw_scale
         return base + kv_attn
 
-    # Symmetric continuous-batching scheduler with 4-layer group granularity (7 slices per
-    # 28-layer Qwen2.5-7B M=64 Prefill chunk, matching G=4 runtime layer boundaries).
-    # Every system (CPU, Serial PIM, Cross PIM) uses the EXACT same preemption cadence:
-    # between each 4-layer Prefill slice, 1 ready B=4 Decode batch may execute (concurrently
-    # with empirical gem5 O3 overlap `emp_ovlp_frac` on Cross PIM, or serially with ovlp=0
-    # on Serial PIM / CPU baselines).
-    PREFILL_SLICES = 7
-    prefill_slice_idx = 0
-    prefill_chunk = 0
-    prefill_chunk_t = 0.0
-    prefill_chunk_gb = 0.0
-
+    # Match ace_queue_offer and select_decodes: a single Prefill request
+    # can be live, and Decode rotation uses physical slots even across reuse.
+    layer_begin = 0
     completed = 0
     n_total = len(reqs)
     while completed < n_total:
-        if not active and next_idx < n_total and now < reqs[next_idx]["arr"]:
-            now = reqs[next_idx]["arr"]
-
-        while next_idx < n_total and len(active) < slots and reqs[next_idx]["arr"] <= now:
-            active.append(reqs[next_idx])
+        if not active:
+            now = max(now, reqs[next_idx]["arr"])
+        if (prefill_req is None and len(active) < slots and next_idx < n_total
+                and reqs[next_idx]["arr"] <= now):
+            slot = next(i for i in range(slots) if i not in active)
+            prefill_req = active[slot] = reqs[next_idx]
+            prefill_req["slot"] = slot
             next_idx += 1
 
-        if prefill_req is None:
-            for r in active:
-                if r["prefilled"] < r["ctx"]:
-                    prefill_req = r
-                    prefill_chunk = min(64, r["ctx"] - r["prefilled"])
-                    prefill_chunk_t = chunk_time(prefill_chunk)
-                    prefill_chunk_gb = chunk_host_gb(prefill_chunk)
-                    prefill_slice_idx = 0
-                    break
-
-        ready_dec = [r for r in active if r["produced"] > 0 and r["produced"] < r["gen"]]
         dec_batch = []
-        if ready_dec:
-            k = min(decode_batch, len(ready_dec))
-            start = cursor % len(ready_dec)
-            dec_batch = [ready_dec[(start + j) % len(ready_dec)] for j in range(k)]
-            cursor = (start + k) % len(ready_dec)
-
-        if prefill_req is None and not dec_batch:
-            if next_idx < n_total:
-                now = reqs[next_idx]["arr"]
-                continue
-            break
+        for slot in sorted(active, key=lambda s: (s - cursor) % slots):
+            if active[slot]["produced"]:
+                dec_batch.append(active[slot])
+                if len(dec_batch) == decode_batch:
+                    break
+        if dec_batch:
+            cursor = (dec_batch[-1]["slot"] + 1) % slots
+            counts["decode_batches"] += 1
+            counts["co_scheduled_batches"] += prefill_req is not None
+            counts["decode_steps"] += len(dec_batch)
 
         t_pre = 0.0
+        layer_end = prefill_chunk = 0
         if prefill_req is not None:
-            t_pre = prefill_chunk_t / PREFILL_SLICES
-            total_host_gb += prefill_chunk_gb / PREFILL_SLICES
+            prefill_chunk = min(64, prefill_req["ctx"] - prefill_req["prefilled"])
+            counts["prefill_slices"] += 1
+            counts["prefill_chunks"] += layer_begin == 0
+            layer_end = min(LAYERS_7B, layer_begin + width)
+            fraction = (layer_end - layer_begin) / LAYERS_7B
+            t_pre = chunk_time(prefill_chunk) * fraction
+            total_host_gb += chunk_host_gb(prefill_chunk) * fraction
 
         t_dec = 0.0
         if dec_batch:
@@ -348,42 +355,48 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
             total_pim_gb += sys_cfg["pim_burst_gb_per_dec4"]
             total_macs += MACS_PER_DEC_TOK * len(dec_batch)
 
-        if prefill_req is not None and dec_batch:
+        # A staggered slice starting beyond the last legal D[pl+skew]
+        # partner is executed serially. Remaining overlap is still estimated.
+        skew = sys_cfg.get("layer_skew", 0)
+        if (prefill_req is not None and dec_batch and sys_cfg.get("policy") == "cross"
+                and layer_begin + skew < LAYERS_7B):
+            counts["paired_batches"] += 1
             ovlp = sys_cfg.get("emp_ovlp_frac", 0.0)
             saved = min(t_pre, t_dec) * ovlp if ovlp >= 0 else (t_dec * ovlp)
             dt = t_pre + t_dec - saved
         else:
             dt = t_pre + t_dec
 
+        if events is not None:
+            events.append(dict(epoch=len(events), start_s=now, end_s=now+dt,
+                               prefill=prefill_req["id"] if prefill_req else 0,
+                               chunk=prefill_chunk, layer_begin=layer_begin, layer_end=layer_end,
+                               decodes=[r["id"] for r in dec_batch]))
         now += dt
-
         if prefill_req is not None:
-            prefill_slice_idx += 1
-            if prefill_slice_idx >= PREFILL_SLICES:
+            layer_begin = layer_end
+            if layer_end == LAYERS_7B:
+                layer_begin = 0
                 prefill_req["prefilled"] += prefill_chunk
                 if prefill_req["prefilled"] == prefill_req["ctx"]:
                     prefill_req["produced"] = 1
                     prefill_req["first_t"] = now
-                    if prefill_req["produced"] == prefill_req["gen"]:
+                    if prefill_req["gen"] == 1:
                         prefill_req["finish_t"] = now
-                        active.remove(prefill_req)
+                        del active[prefill_req["slot"]]
                         completed += 1
-                prefill_req = None
-                prefill_slice_idx = 0
+                    prefill_req = None
 
         for r in dec_batch:
-            if r["finish_t"] is not None:
-                continue
             r["produced"] += 1
             if r["produced"] == r["gen"]:
                 r["finish_t"] = now
-                if r in active:
-                    active.remove(r)
+                del active[r["slot"]]
                 completed += 1
 
     elapsed_s = max(r["finish_t"] for r in reqs)
     ttfts = sorted(r["first_t"] - r["arr"] for r in reqs)
-    tpots = sorted((r["finish_t"] - r["first_t"]) / max(1, r["gen"] - 1) for r in reqs)
+    tpots = sorted((r["finish_t"] - r["first_t"]) / (r["gen"] - 1) for r in reqs if r["gen"] > 1)
     total_gen_toks = sum(r["gen"] for r in reqs)
 
     def pct(arr, p):
@@ -398,7 +411,7 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
             good += 1
             good_toks += r["gen"]
 
-    # Energy model matching economics.py coefficients (zero double-counting)
+    # P3 scenario coefficients for static power and estimated dynamic energy.
     cpu_w = 42.0 if sys_cfg["cores"] == 4 else 48.0
     dram_w = dram_w_per_gib * mem_gib
     pim_w = pim_w_per_ch * sys_cfg["pim_channels"] * pim_ch_mult
@@ -407,6 +420,7 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
     total_j = static_j + dyn_j
 
     return {
+        **counts,
         "oom": False,
         "completed": completed,
         "total": n_total,
@@ -421,37 +435,47 @@ def simulate_trace(trace_rows, sys_cfg, *, slots: int, decode_batch: int = 4,
         "goodput_tok_s": good_toks / elapsed_s,
         "ttft_p50_ms": pct(ttfts, 50) * 1e3,
         "ttft_p99_ms": pct(ttfts, 99) * 1e3,
-        "tpot_p50_ms": pct(tpots, 50) * 1e3,
-        "tpot_p99_ms": pct(tpots, 99) * 1e3,
+        "tpot_p50_ms": pct(tpots, 50) * 1e3 if tpots else None,
+        "tpot_p99_ms": pct(tpots, 99) * 1e3 if tpots else None,
         "energy_j": total_j,
         "total_tok_per_j": total_gen_toks / total_j if total_j > 0 else 0.0,
         "good_tok_per_j": good_toks / total_j if total_j > 0 else 0.0,
     }
 
 
-def main():
-    ap = argparse.ArgumentParser()
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--qwen7b-json", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--max-reqs", type=int, default=200)
-    args = ap.parse_args()
+    ap.add_argument("--prefill-slice-layers", type=int, default=0,
+                    help="One Decode opportunity per K Prefill layers. 0 means the full 28 layers.")
+    ap.add_argument("--load-mode", choices=("fixed", "normalized"), default="fixed",
+                    help="Keep arrival rates and SLOs fixed, or normalize both by bandwidth as in P3.")
+    args = ap.parse_args(argv)
+    if args.max_reqs < 1 or not 0 <= args.prefill_slice_layers <= LAYERS_7B:
+        ap.error("expected --max-reqs > 0 and --prefill-slice-layers in [0, 28]")
 
     cfg = normalize_config(read(QWEN7B_CFG_PATH))
     cal = extract_calibration(args.qwen7b_json)
 
-    # 1) Exact Iso-Capacity Slot Table (16, 24, 32, 64 GiB @ 4K KV)
+    # 1) Plan a fixed 4K KV reservation, including room for generation.
     cap_table = []
     for pol in ("cpu", "cpu_ace", "shared", "g_half", "g4", "selective_12.5", "full"):
         row = {"policy": pol}
         for mem in (16, 24, 32, 64):
-            row[f"slots_{mem}gib"] = qwen7b_slot_capacity(cfg, pol, mem, max_seq=4096)
+            row[f"slots_{mem}gib"] = qwen7b_slot_capacity(
+                cfg, pol, mem, prefill_slice_layers=args.prefill_slice_layers)
         cap_table.append(row)
+    capacities = {row["policy"]: row for row in cap_table}
 
-    # 2) Real Azure Code & Conv Trace Replay (Iso-Capacity 24/32/64 GiB & Iso-Bandwidth 4ch/8ch/LPDDR5X-8ch)
-    traces = {
-        "azure_code": load_azure_trace(ROOT / "experiments/traces/AzureLLMInferenceTrace_code.csv", max_reqs=args.max_reqs),
-        "azure_conv": load_azure_trace(ROOT / "experiments/traces/AzureLLMInferenceTrace_conv.csv", max_reqs=args.max_reqs),
-    }
+    # 2) Trace lengths are clipped once and reused for all architectures.
+    traces, clipping = {}, {}
+    for suffix in ("code", "conv"):
+        path = ROOT / f"experiments/traces/AzureLLMInferenceTrace_{suffix}.csv"
+        name = f"azure_{suffix}"
+        clipping[name] = {"source_sha256": digest(path)}
+        traces[name] = load_azure_trace(path, args.max_reqs, clipping=clipping[name])
 
     # Memory / bandwidth hardware profiles:
     # (mem_gib, dram_label, bw_scale, dram_w_per_gib, pim_w_per_ch, pim_ch_mult, dram_cost_per_gib, pim_cost_per_ch)
@@ -463,9 +487,7 @@ def main():
         (32, "ddr5_8ch",    1.85, 0.35, 1.2, 2, 5.0, 4.0),
     ]
 
-    # Single-socket Pure BF16 Qwen2.5-7B offered-load sweep (scaled by bw_scale for 8-ch profiles)
-    # Code: avg 1,794 prompt + 23 gen tokens (TTFT SLO 90s / bw_scale, TPOT SLO 500ms / bw_scale)
-    # Conv: avg   928 prompt + 185 gen tokens (TTFT SLO 45s / bw_scale, TPOT SLO 400ms / bw_scale)
+    # Absolute offered loads and SLOs are common across hardware by default.
     sim_results = []
     peak_summary = []
 
@@ -478,13 +500,13 @@ def main():
             base_ttft_slo, base_tpot_slo = 120.0, 0.500
 
         for mem_gib, bw_label, bw_scale, dw_gib, pw_ch, pmul, dc_gib, pc_ch in hw_profiles:
-            ttft_slo = base_ttft_slo / bw_scale
-            tpot_slo = base_tpot_slo / bw_scale
-            # Focus point (middle of offered-load sweep, right near Shared-4ch sustainable sweet spot)
-            mid_rate = round(base_rates[2] * bw_scale, 4)
+            load_scale = bw_scale if args.load_mode == "normalized" else 1.0
+            ttft_slo = base_ttft_slo / load_scale
+            tpot_slo = base_tpot_slo / load_scale
+            mid_rate = round(base_rates[2] * load_scale, 4)
 
             for key, scfg in cal.items():
-                slots = qwen7b_slot_capacity(cfg, scfg["placement"], mem_gib, max_seq=4096)
+                slots = capacities[scfg["placement"]][f"slots_{mem_gib}gib"]
                 pim_ch_eff = scfg["pim_channels"] * pmul
                 cost = 100.0 + dc_gib * mem_gib + pc_ch * pim_ch_eff
 
@@ -493,15 +515,18 @@ def main():
                 mid_row = None
 
                 for br in base_rates:
-                    rate = round(br * bw_scale, 4)
+                    rate = round(br * load_scale, 4)
                     res = simulate_trace(
                         trows, scfg, slots=slots, decode_batch=4,
                         mem_gib=mem_gib, bw_scale=bw_scale,
                         dram_w_per_gib=dw_gib, pim_w_per_ch=pw_ch, pim_ch_mult=pmul,
                         offered_rps=rate, ttft_slo_s=ttft_slo, tpot_slo_s=tpot_slo,
+                        prefill_slice_layers=args.prefill_slice_layers,
                     )
                     res.update({
                         "trace": tname,
+                        "load_mode": args.load_mode,
+                        "bw_scale": bw_scale,
                         "mem_gib": mem_gib,
                         "dram": bw_label,
                         "system": key,
@@ -526,6 +551,8 @@ def main():
 
                 peak_summary.append({
                     "trace": tname,
+                    "prefill_slice_layers": args.prefill_slice_layers,
+                    "load_mode": args.load_mode,
                     "mem_gib": mem_gib,
                     "dram": bw_label,
                     "system": key,
@@ -574,6 +601,35 @@ def main():
             })
 
     out_obj = {
+        "assumptions": {
+            "kind": "analytical_projection",
+            "calibration_sha256": digest(args.qwen7b_json),
+            "precision": "BF16",
+            "source_layers": 2, "projected_layers": LAYERS_7B,
+            "time_multiplier": SCALE_2L_TO_28L,
+            "prefill_slice_layers": args.prefill_slice_layers,
+            "prefill_chunk_rows": 64, "decode_batch": 4,
+            "load_mode": args.load_mode,
+            "capacity": {
+                "planner": "prepare_batch", "fast_runtime": True, "capture": False,
+                "kv_rows": KV_ROWS, "planned_generation": PLAN_GENERATE,
+                "kv_bytes_per_slot": 4 * LAYERS_7B * cfg["num_key_value_heads"] * cfg["head_dim"] * KV_ROWS,
+                "24_gib": "Analytical pool bounds using 32 GiB planner byte counts. No 24 GiB gem5 guest.",
+            },
+            "trace_policy": "Clamp prompt to 16..4096 and generation to 2..256, then trim prompt for KV.",
+            "trace_clipping": clipping,
+            "profiles": [
+                dict(mem_gib=mem, dram=name, bw_scale=bw, dram_w_per_gib=dw, pim_w_per_ch=pw,
+                     pim_ch_mult=mult, dram_cost_per_gib=dc, pim_cost_per_ch=pc)
+                for mem, name, bw, dw, pw, mult, dc, pc in hw_profiles
+            ],
+            "limitations": [
+                "Uniform layer costs and estimated overlap per slice. No boundary overhead calibration.",
+                "Prefill history dependence and tail, Decode batch and KV costs remain approximate.",
+                "8-channel profiles scale all latencies by inverse bandwidth, reusing DDR5 placement.",
+                "Power and prices are scenario inputs. No hardware energy measurements.",
+            ],
+        },
         "calibration_28l": cal,
         "iso_capacity_slots_4k": cap_table,
         "peak_summary": peak_summary,
@@ -582,7 +638,7 @@ def main():
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write(args.out, out_obj)
-    print(f"Saved full-scale Qwen2.5-7B Azure trace evaluation to {args.out}")
+    print(f"Saved analytical Qwen2.5-7B Azure projection to {args.out}")
     print("\n=== 32 GiB DDR5-4ch Mid-Load & Peak Summary ===")
     for r in peak_summary:
         if r["mem_gib"] == 32 and r["dram"] == "ddr5_4ch":

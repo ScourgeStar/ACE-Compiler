@@ -20,7 +20,7 @@ typedef struct {
 
 typedef struct {
     uint64_t epoch, start, end;
-    uint32_t prefill, chunk, ndecode;
+    uint32_t prefill, chunk, ndecode, layer_begin, layer_end;
 } event_t;
 
 typedef struct {
@@ -30,6 +30,7 @@ typedef struct {
     event_t *events;
     uint32_t *decodes;
     size_t nevents, ndecodes, max_events, max_decodes;
+    int emit_ranges;
     uint64_t elapsed;
 } trace_t;
 
@@ -57,6 +58,8 @@ static int read_trace(FILE *in, const ace_program_t *p, trace_t *t) {
     t->options = (ace_batch_t){.slots=h[2], .capacity=h[4], .serial=h[5],
                               .decode_batch=h[6], .window_bytes=window};
     t->count = h[3];
+    t->emit_ranges = p->prefill_slice_layers != 0;
+    size_t slices = t->emit_ranges ? 1 + (p->cfg.num_layers-1)/p->prefill_slice_layers : 1;
     t->rows = calloc(t->count, sizeof(*t->rows));
     t->by_id = calloc(t->count, sizeof(*t->by_id));
     t->by_cancel = calloc(t->count, sizeof(*t->by_cancel));
@@ -84,7 +87,11 @@ static int read_trace(FILE *in, const ace_program_t *p, trace_t *t) {
             fread(q->prompt, sizeof(*q->prompt), r[1], in) != r[1]) return -1;
         for (uint32_t j = 0; j < r[1]; ++j)
             if (q->prompt[j] >= p->vocab_size) return -1;
-        t->max_events += 1 + (r[1]-1)/p->cfg.chunk_m + r[2]-1;
+        size_t chunks = 1 + (r[1]-1)/p->cfg.chunk_m;
+        if (chunks > (SIZE_MAX - t->max_events)/slices) return -1;
+        t->max_events += chunks * slices;
+        if (r[2]-1 > SIZE_MAX - t->max_events) return -1;
+        t->max_events += r[2]-1;
         t->max_decodes += r[2]-1;
     }
     if (fgetc(in) != EOF || ferror(in)) return -1;
@@ -115,7 +122,8 @@ static int record_step(trace_t *t, const ace_step_t *s, uint64_t start, uint64_t
         s->ndecode > t->max_decodes - t->ndecodes ||
         s->ndecode > t->options.decode_batch || s->nsamples > s->ndecode+1)
         return -1;
-    t->events[t->nevents++] = (event_t){s->epoch, start, end, s->prefill, s->chunk, s->ndecode};
+    t->events[t->nevents++] = (event_t){s->epoch, start, end, s->prefill, s->chunk, s->ndecode,
+                                      s->layer_begin, s->layer_end};
     if (s->ndecode) {
         memcpy(t->decodes+t->ndecodes, s->decodes, s->ndecode*sizeof(*s->decodes));
         t->ndecodes += s->ndecode;
@@ -214,7 +222,9 @@ static int write_trace(FILE *out, const trace_t *t) {
         const event_t *e = t->events+i;
         uint64_t ns[] = {e->epoch, e->start, e->end};
         uint32_t row[] = {e->prefill, e->chunk, e->ndecode};
+        uint32_t range[] = {e->layer_begin, e->layer_end};
         if (fwrite(ns, sizeof(ns), 1, out) != 1 || fwrite(row, sizeof(row), 1, out) != 1 ||
+            (t->emit_ranges && fwrite(range, sizeof(range), 1, out) != 1) ||
             (e->ndecode && fwrite(t->decodes+offset, sizeof(*t->decodes), e->ndecode, out)
                            != e->ndecode)) return -1;
         offset += e->ndecode;
@@ -247,9 +257,9 @@ int ace_replay(const ace_program_t *program, const char *weights,
            "\"paired_steps\":%zu,\"paired_in_flight_ticks\":%" PRIu64
            ",\"graph_events\":%" PRIu64 ",\"arena_bytes\":%zu,\"commands\":%" PRIu64
            ",\"plan_callbacks\":%" PRIu64 ",\"publications\":%" PRIu64
-           ",\"elapsed_ns\":%" PRIu64 "}\n", s.epochs, s.chunks, s.decode_steps,
+           ",\"prefill_layers\":%zu,\"elapsed_ns\":%" PRIu64 "}\n", s.epochs, s.chunks, s.decode_steps,
            s.paired_steps, s.paired_in_flight_ticks, s.graph_events, s.arena_bytes,
-           s.commands, s.plan_callbacks, s.publications, t.elapsed);
+           s.commands, s.plan_callbacks, s.publications, s.prefill_layers, t.elapsed);
     if (!fflush(stdout) && !ferror(stdout)) rc = EXIT_SUCCESS;
 done:
     if (rc) fprintf(stderr, "ace-run: replay failed for %s\n", input);

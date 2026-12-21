@@ -1,4 +1,6 @@
-# P3 Paper-Grade Evaluation Report: Multi-Core Private-L2 ACE+PIM, Real Qwen2.5-7B Geometry, Azure Traces, Iso-Capacity/Bandwidth/Cost & Energy
+# P3 historical evaluation of multi-core ACE and PIM
+
+> **Reproduction note**　This page records the original P3 results at `96e3215`. See [P4 scheduling and corrections](../../docs/PREFILL_CADENCE.md) before citing them. The 1.80× ratio comes from whole-ROI cycles on the H256 model. The Qwen experiments used two layers with synthetic data. The old 28-layer projections assumed seven Decode opportunities per chunk, even though the P3 runtime allowed one. The 4K KV allocation is 224 MiB per slot. G4 at 32 GiB fits 52 slots. The original 8-channel projections scale the load and SLO as well as latency. The archived JSON remains unchanged.
 
 > **Experimental Environment**: Remote `13950hx` pinned strictly to Gracemont E-cores (`taskset -c 16-31`, **0 hardware MCEs** across **120 / 120** P3 `gem5.fast` O3 simulations; **206 / 206** cumulative P1–P3 simulations with 0 MCEs and 0 JEDEC DDR5 refresh violations), `~/workspace/gem5/build/X86/gem5.fast` (Patches `0001`–`0016`), Pure BF16 precision (no quantization).
 >

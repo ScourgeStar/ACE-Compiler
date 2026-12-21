@@ -21,6 +21,9 @@ typedef struct {
     const ace_decode_command_t *commands;
     uint32_t command_count;
     const ace_graph_template_t *graph;
+    /* Per-run cadence, independent of the compiled weight placement and skew.
+     * Zero or num_layers keeps one Decode opportunity per complete chunk. */
+    uint32_t prefill_slice_layers;
 } ace_program_t;
 
 /* Keep all prompt arrays alive until ace_execute returns. */
@@ -50,6 +53,7 @@ typedef struct {
     uint64_t commands, plan_callbacks, publications;
     uint64_t paired_in_flight_ticks; /* gem5 only, includes host work before wait */
     uint64_t graph_events;
+    size_t prefill_layers; /* Includes layers of subsequently cancelled chunks. */
 } ace_result_t;
 
 /* Optional P3 multi-core & large-model timing controls (default: 1 Prefill core, 0 Decode core, real weights). */
@@ -74,6 +78,7 @@ typedef struct {
     uint32_t prefill, chunk, ndecode, nsamples;
     const uint32_t *decodes;
     const ace_sample_t *samples;
+    uint32_t layer_begin, layer_end; /* Actual Prefill range [begin,end). */
 } ace_step_t;
 ace_stream_t *ace_stream_open(const ace_program_t *program, const char *weights,
                               const ace_batch_t *options);

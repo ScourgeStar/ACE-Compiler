@@ -142,9 +142,13 @@ int ace_graph_sample(ace_graph_slot_t *s, uint32_t step) {
 }
 
 int ace_graph_release(ace_graph_slot_t *s, uint32_t request, int cancelled) {
-    CHECK(s && s->active && s->request == request && !s->in_layer &&
-          s->layer == s->graph->program->layers);
-    CHECK((s->done & D(SAMPLE)) || (cancelled && s->rows < s->prompt && (s->done & D(P_DOWN))));
+    CHECK(s && s->active && s->request == request && !s->in_layer);
+    /* A paused last chunk can already span all prompt rows, but still has
+     * unfinished layers. Never permit partial Decode or partial publication. */
+    int full = s->layer == s->graph->program->layers;
+    CHECK((full && (s->done & D(SAMPLE))) ||
+          (cancelled && !s->decoding && !s->published && (s->done & D(P_DOWN)) &&
+           (!full || s->rows < s->prompt)));
     if (cancelled) CHECK(!mark(s,ACE_G_CANCEL));
     CHECK(!mark(s,ACE_G_RELEASE));
     *s = (ace_graph_slot_t){.graph=s->graph};

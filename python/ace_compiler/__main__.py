@@ -63,6 +63,8 @@ def main():
         command.add_argument("--engine", choices=("host", "sde") if command == live else ("host", "sde", "gem5"),
                              default="sde" if command == execute else "host")
     for command in (execute, timed, plan, live):
+        command.add_argument("--prefill-slice-layers", type=int, default=0,
+                             help="Prefill layers per Decode opportunity (0 = full chunk)")
         command.add_argument("--slots", type=int, default=2)
         command.add_argument("--decode-batch", type=int, default=1, help="maximum ready decoders per epoch")
         command.add_argument("--memory-gib", type=int, choices=GUEST_GIB, help="total guest memory")
@@ -76,6 +78,9 @@ def main():
         command.add_argument("--pim-cacheable-io", action="store_true",
                              help="enable cacheable x/y/KV I/O with CLWB/CLINV latency")
         command.add_argument("--num-cores", type=int, default=1, help="X86 O3 ACE core count")
+        command.add_argument("--prefill-threads", type=int, choices=(1, 2, 4), default=1)
+        command.add_argument("--decode-thread", action="store_true", help="dedicated Decode dispatcher")
+        command.add_argument("--private-l2", action="store_true", help="private L2 per simulated core")
     execute.add_argument("--verify", action="store_true",
                          help="compare logits, token IDs and all valid KV against NumPy and the other policy")
     a = parser.parse_args()
@@ -97,12 +102,14 @@ def main():
             requests = read_requests(a.requests, cfg, a.tokenizer)
             args = (cfg, requests, a.slots, a.verify, a.decode_batch, a.memory_gib)
             if a.placement == "selective" and a.replica_budget_bytes is None:
-                response = fit_replicas(*args, benefits=benefits, fast_runtime=a.fast_runtime)
+                response = fit_replicas(*args, benefits=benefits, fast_runtime=a.fast_runtime,
+                                        prefill_slice_layers=a.prefill_slice_layers)
             else:
                 p = (plan_placement(cfg, a.placement, a.replica_budget_bytes, benefits,
                                     group_size=gs, layer_skew=a.layer_skew)
                      if a.placement else None)
-                response = prepare_batch(*args, placement=p, fast_runtime=a.fast_runtime)
+                response = prepare_batch(*args, placement=p, fast_runtime=a.fast_runtime,
+                                         prefill_slice_layers=a.prefill_slice_layers)
         elif a.action == "graph":
             from .graph import expand_graph, execution_from_result
             from .pipeline import compile_kernels
@@ -129,9 +136,12 @@ def main():
             from .service import serve
             response = serve(a.bundle, a.out, port=a.port, slots=a.slots, capacity=a.capacity,
                              engine=a.engine, tokenizer=a.tokenizer, decode_batch=a.decode_batch,
-                             max_pending=a.max_pending, memory_gib=a.memory_gib, policy=a.policy)
+                             max_pending=a.max_pending, memory_gib=a.memory_gib, policy=a.policy,
+                             prefill_slice_layers=a.prefill_slice_layers)
         else:
             options = dict(slots=a.slots, policy=a.policy, decode_batch=a.decode_batch,
+                           prefill_slice_layers=a.prefill_slice_layers, prefill_threads=a.prefill_threads,
+                           private_l2=a.private_l2, decode_thread=a.decode_thread,
                            memory_gib=a.memory_gib, max_ticks=a.max_ticks, pim_detail=a.pim_detail,
                            pim_quantum_divisor=a.pim_quantum_divisor,
                            pim_cacheable_io=a.pim_cacheable_io, num_cores=a.num_cores,

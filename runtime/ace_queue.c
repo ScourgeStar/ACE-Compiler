@@ -69,6 +69,7 @@ static int allocate_queue(ace_queue_t *q, const ace_queue_request_t *requests,
         .items = items, .requests = online ? live : requests, .owners = owners,
         .decode_indices = indices, .decode_capacity = capacity,
         .count = count, .slot_count = used, .chunk = chunk,
+        .layers = 1, .slice_layers = 1,
         .prefill_index = ACE_QUEUE_NONE, .live = live,
         .next_admit = online ? count : 0, .done = online ? count : 0
     };
@@ -89,6 +90,14 @@ int ace_queue_init(ace_queue_t *q, const ace_queue_request_t *requests,
 int ace_queue_open(ace_queue_t *q, uint32_t slots, uint32_t chunk, uint32_t batch) {
     if (slots > 65536) return -1;
     return allocate_queue(q, NULL, slots, slots, chunk, batch, 1);
+}
+
+int ace_queue_set_prefill_slices(ace_queue_t *q, uint32_t layers, uint32_t slice_layers) {
+    if (!q || !q->chunk || q->started || !layers || slice_layers > layers)
+        return -1;
+    q->layers = layers;
+    q->slice_layers = slice_layers ? slice_layers : layers;
+    return 0;
 }
 
 int ace_queue_offer(ace_queue_t *q, const ace_queue_request_t *r, uint32_t *slot) {
@@ -156,6 +165,7 @@ static uint32_t select_decodes(ace_queue_t *q) {
 
 int ace_queue_next(ace_queue_t *q, ace_queue_plan_t *plan) {
     if (!q || !q->chunk || !plan) return -1;
+    q->started = 1;
     if (q->in_flight) {
         *plan = q->pending;
         return 1;
@@ -172,17 +182,20 @@ int ace_queue_next(ace_queue_t *q, ace_queue_plan_t *plan) {
     }
     admit(q);
     uint32_t i = q->prefill_index;
-    uint32_t rows = 0;
+    uint32_t rows = 0, begin = 0, end = 0;
     if (i != ACE_QUEUE_NONE) {
         uint32_t left = q->requests[i].prompt_len - q->items[i].prefilled;
         rows = left < q->chunk ? left : q->chunk;
+        begin = q->items[i].next_layer;
+        end = q->layers - begin < q->slice_layers ? q->layers : begin + q->slice_layers;
     }
     uint32_t count = select_decodes(q);
     if (!rows && !count) return -1;
     q->pending = (ace_queue_plan_t){
         .epoch = q->epoch, .prefill = i, .chunk = rows,
         .decode = count ? q->decode_indices[0] : ACE_QUEUE_NONE,
-        .decode_count = count, .decodes = count ? q->decode_indices : NULL
+        .decode_count = count, .decodes = count ? q->decode_indices : NULL,
+        .layer_begin = begin, .layer_end = end
     };
     q->in_flight = 1;
     *plan = q->pending;
@@ -209,7 +222,8 @@ int ace_queue_commit_batch(ace_queue_t *q, uint32_t prefill_token,
         n != q->pending.decode_count || (n && !decoded_tokens))
         return -1;
     const uint32_t p = q->pending.prefill;
-    const int final_chunk = p != ACE_QUEUE_NONE &&
+    const int last_slice = p != ACE_QUEUE_NONE && q->pending.layer_end == q->layers;
+    const int final_chunk = last_slice &&
         q->pending.chunk == q->requests[p].prompt_len - q->items[p].prefilled;
     /* Reject partial acknowledgements before advancing any request or slot. */
     if (final_chunk != (prefill_token != ACE_QUEUE_NONE)) return -1;
@@ -217,7 +231,8 @@ int ace_queue_commit_batch(ace_queue_t *q, uint32_t prefill_token,
         if (decoded_tokens[j] == ACE_QUEUE_NONE) return -1;
 
     if (p != ACE_QUEUE_NONE) {
-        q->items[p].prefilled += q->pending.chunk;
+        q->items[p].next_layer = last_slice ? 0 : q->pending.layer_end;
+        if (last_slice) q->items[p].prefilled += q->pending.chunk;
         if (final_chunk) {
             q->prefill_index = ACE_QUEUE_NONE;
             record_token(q, p, prefill_token);

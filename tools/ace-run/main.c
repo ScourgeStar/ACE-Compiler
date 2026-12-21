@@ -10,6 +10,7 @@
 #include "plan.h"
 
 #include <inttypes.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -141,6 +142,9 @@ static int report(const ace_batch_t *batch, const ace_result_t *r) {
             printf("%s%" PRIu32, j ? "," : "", batch->requests[e->decodes[j]].id);
         putchar(']');
     }
+    printf("],\"prefill_layers\":%zu,\"layer_ranges\":[", r->prefill_layers);
+    for (size_t i = 0; i < r->epochs; ++i)
+        printf("%s[%u,%u]", i ? "," : "", r->events[i].layer_begin, r->events[i].layer_end);
     puts("]}");
     return fflush(stdout) || ferror(stdout) ? -1 : 0;
 }
@@ -151,6 +155,7 @@ int ace_live(const ace_program_t *, const char *);
 int main(int argc, char **argv) {
     const uint32_t one = 1;
     int argi = 1;
+    uint32_t slice_layers = 0;
     while (argi < argc) {
         if (!strcmp(argv[argi], "--prefill-threads") && argi + 1 < argc) {
             unsigned pt = (unsigned)strtoul(argv[argi + 1], NULL, 10);
@@ -159,6 +164,15 @@ int main(int argc, char **argv) {
                 return EXIT_FAILURE;
             }
             ace_prefill_threads = pt;
+            argi += 2;
+        } else if (!strcmp(argv[argi], "--prefill-slice-layers") && argi + 1 < argc) {
+            const char *arg = argv[argi+1];
+            char *end;
+            errno = 0;
+            unsigned long k = strtoul(arg, &end, 10);
+            if (errno || arg == end || *end || *arg == '-' || k > UINT32_MAX)
+                return EXIT_FAILURE;
+            slice_layers = (uint32_t)k;
             argi += 2;
         } else if (!strcmp(argv[argi], "--decode-thread")) {
             ace_decode_thread = 1;
@@ -175,7 +189,7 @@ int main(int argc, char **argv) {
     int replay = rem == 4 && !strcmp(rargv[0], "--replay");
     int live = rem == 2 && !strcmp(rargv[0], "--live");
     if (!live && !replay && (rem != 3 || !strcmp(rargv[0], rargv[2]) || !strcmp(rargv[1], rargv[2]))) {
-        fprintf(stderr, "Usage: ace-run [--prefill-threads 1|2|4] [--decode-thread] WEIGHTS REQUESTS OUTPUT\n");
+        fprintf(stderr, "Usage: ace-run [--prefill-slice-layers K] [--prefill-threads 1|2|4] [--decode-thread] WEIGHTS REQUESTS OUTPUT\n");
         return EXIT_FAILURE;
     }
     if (*(const unsigned char *)&one != 1) {
@@ -200,8 +214,10 @@ int main(int argc, char **argv) {
         .pipeline_mode=ACE_PLAN_PIPELINE_MODE, .staged=ACE_PLAN_EPOCH_STAGED_KV,
         .adaptive_min_kv=ace_adaptive_min_kv,
         .commands=ace_program_commands, .command_count=ACE_PLAN_DECODE_COMMANDS_PER_LAYER,
-        .graph=&ace_program_graph
+        .graph=&ace_program_graph, .prefill_slice_layers=slice_layers
     };
+    if (program.cfg.num_layers <= 0 || slice_layers > (uint32_t)program.cfg.num_layers)
+        return EXIT_FAILURE;
     if (live) return ace_live(&program, rargv[1]);
     if (replay) {
         if (!strcmp(rargv[1], rargv[3]) || !strcmp(rargv[2], rargv[3])) return EXIT_FAILURE;

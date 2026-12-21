@@ -20,7 +20,10 @@ class Worker:
     """The scheduler thread exclusively owns both pipes and all device state."""
 
     def __init__(self, bundle, engine, layout, serial, log):
-        cmd = [bundle / f"ace-{engine}", "--live", bundle / "weights.bin"]
+        cmd = [bundle / f"ace-{engine}"]
+        if layout.get("prefill_slice_layers"):
+            cmd.extend(["--prefill-slice-layers", str(layout["prefill_slice_layers"])])
+        cmd.extend(["--live", bundle / "weights.bin"])
         if engine == "sde":
             require("ACE_SDE" in os.environ, "missing ACE_SDE")
             cmd = [os.environ["ACE_SDE"], "-future-ag", "--", *cmd]
@@ -71,13 +74,16 @@ class Session:
     """One session retains the request log for interval auditing after drain."""
 
     def __init__(self, bundle, out, *, engine="host", policy="cross", slots=2, capacity=None,
-                 decode_batch=1, max_pending=256, memory_gib=None, tokenizer=None):
+                 decode_batch=1, max_pending=256, memory_gib=None, tokenizer=None,
+                 prefill_slice_layers=0):
         require(engine in ("sde", "host") and policy in ("serial", "cross", "adaptive"), "bad live policy or engine")
         require(type(slots) is int and 0 < slots <= 65536 and
                 type(max_pending) is int and max_pending > 0, "invalid slot or backlog limit")
         bundle, self.out = Path(bundle).resolve(), Path(out).resolve()
         self.cfg, self.plan, self.manifest = open_bundle(bundle)
         require(self.manifest.get("stream_version") == 1, "rebuild the bundle for serving")
+        require(not prefill_slice_layers or self.manifest.get("prefill_slice_version") == 1,
+                "rebuild the bundle for sliced Prefill")
         self.bundle_hash = digest(bundle / "manifest.json")
         self.engine, self.policy, self.tokenizer = engine, policy, tokenizer
         limit = self.cfg["max_position_embeddings"]
@@ -87,7 +93,8 @@ class Session:
         budget = [dict(prompt=range(self.cap), max_new_tokens=1)]*slots
         fast_rt = bool(self.manifest.get("fast_runtime"))
         self.layout = prepare_batch(self.cfg, budget, slots, False, decode_batch, memory_gib,
-                                    placement=self.plan.get("placement"), fast_runtime=fast_rt)
+                                    placement=self.plan.get("placement"), fast_runtime=fast_rt,
+                                    prefill_slice_layers=prefill_slice_layers)
         if self.manifest.get("tail_tiles"):
             self.layout["tail_tiles"] = True
         self.out.mkdir(parents=True)
@@ -189,7 +196,10 @@ class Session:
             event.pop("ready")
             event.update(start_ns=start, end_ns=end)
             self.events.append(event)
-            if event["prefill"]:
+            # A slice executes prompt rows but commits them only at the last layer.
+            # Unsliced legacy workers report a whole chunk without layer fields.
+            layers = self.plan["layers"]
+            if event["prefill"] and event.get("layer_end", layers) == layers:
                 self.outputs[event["prefill"]]["prefilled"] += event["chunk"]
             for rid, token, done in samples:
                 o, r = self.outputs[rid], self.inputs[rid]

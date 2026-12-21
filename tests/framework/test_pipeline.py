@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 from ace_compiler.pipeline import _parse_plan, _verify_callbacks, compile_kernels
+from ace_compiler.placement import compile_adaptive_policy
 from ace_compiler.weights import normalize_config
 
 
@@ -106,6 +107,7 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(plan.pop("graph")["heads"], len(columns))
                 self.assertEqual(plan, dict(
                     prefill_channel_mask=3, pim_channel_mask=12, pipeline_mode=1, epoch_staged_kv=1,
+                    adaptive_policy=compile_adaptive_policy(self.models[model][0]),
                     chunk_m=64, layers=2, decode_commands_per_layer=len(commands),
                     decode_program=commands))
 

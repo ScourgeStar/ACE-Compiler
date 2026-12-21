@@ -1,6 +1,6 @@
 # ACE-Compiler
 
-**An MLIR/LLVM compiler and microarchitecture co-design framework for BF16 heterogeneous x86 ACE Prefill and DDR/LPDDR DIMM-PIM Decode in LLM inference.**
+**An MLIR/LLVM compiler and microarchitecture co-design framework for BF16 x86 ACE Prefill and DDR5 DIMM-PIM Decode in LLM inference.** The LPDDR5X profiles are analytical scenarios.
 
 ## Overview
 
@@ -8,9 +8,11 @@
 
 - **MLIR `ace` Dialect & LLVM `acev1` Codegen (`include/ace/`, `lib/`)**: Compiles HuggingFace Transformer configs into multi-tile BF16 ACE Prefill GEMM kernels (`TOP2BF16PS` + AVX10 vectorized packing + fused `TCVTROWPS2BF16L/H + VORPS` KV epilogues + instruction scheduling and software prefetching) alongside heterogeneous execution plans.
 - **Unified Heterogeneous Runtime (`runtime/`, `tools/ace-run/`)**: Real BF16 model bundle execution (`config.json`, `weights.bin`, `plan.json`, `ace-host`, `ace-sde`, `ace-gem5`) with addressed DDR DIMM-PIM GEMV/Attention (`ace_addressed_pim.c`), dynamic request queue (`ace_queue.c`), cooperative Prefill/Decode scheduler (`ace_inference.c`, `ace_decode_progress.c`), and AVX10.2 Non-GEMM kernels (`ace_nn_ops_avx10.c`).
-- **Cycle-Accurate Simulation & Calibration (`sim/`, `experiments/calibration/`, `third_party/gem5-patches/`)**: `gem5 v26.0` X86 O3 + ACE v1.15 + functional addressed DDR5 DIMM-PIM (`Patches 0001–0014`), verified bit-exact against NumPy reference oracles and Intel SDE.
+- **Cycle-accurate simulation and calibration** use gem5 v26.0 X86 O3, ACE v1.15 and functional addressed DDR5 DIMM-PIM (patches 0001–0016). The tests compare SDE and gem5 outputs byte for byte and check numerical error against NumPy.
 
 ## Documentation
+
+- [Resumable Prefill and multiple Decode batches per chunk (P4)](docs/PREFILL_CADENCE.md)
 
 - [Framework User & Developer Guide](docs/FRAMEWORK_GUIDE.md)
 - [Inference Framework Architecture](docs/INFERENCE_FRAMEWORK.md)

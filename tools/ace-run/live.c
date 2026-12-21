@@ -41,8 +41,9 @@ int ace_live(const ace_program_t *program, const char *weights) {
         } else if (op == 3) {
             ace_step_t e;
             if (ace_stream_step(s,&e)!=1) break;
-            printf("{\"epoch\":%" PRIu64 ",\"prefill\":%u,\"chunk\":%u,\"decodes\":[",
-                   e.epoch,e.prefill,e.chunk);
+            printf("{\"epoch\":%" PRIu64 ",\"prefill\":%u,\"chunk\":%u,"
+                   "\"layer_begin\":%u,\"layer_end\":%u,\"decodes\":[",
+                   e.epoch,e.prefill,e.chunk,e.layer_begin,e.layer_end);
             for (unsigned i=0;i<e.ndecode;++i) printf("%s%u",i?",":"",e.decodes[i]);
             printf("],\"samples\":[");
             for (unsigned i=0;i<e.nsamples;++i)
@@ -51,10 +52,12 @@ int ace_live(const ace_program_t *program, const char *weights) {
         } else if (op == 4) {
             ace_result_t r = {0};
             if (ace_stream_finish(s,&r)) break;
-            printf("{\"epochs\":%zu,\"chunks\":%zu,\"decode_steps\":%zu,\"paired_steps\":%zu,"
+            printf("{\"epochs\":%zu,\"chunks\":%zu,\"prefill_layers\":%zu,"
+                   "\"decode_steps\":%zu,\"paired_steps\":%zu,"
                    "\"graph_events\":%" PRIu64 ",\"commands\":%" PRIu64 ",\"publications\":%" PRIu64
                    ",\"arena_bytes\":%zu,\"plan_callbacks\":%" PRIu64 ",\"paired_in_flight_ticks\":%" PRIu64 "}\n",
-                   r.epochs,r.chunks,r.decode_steps,r.paired_steps,r.graph_events,r.commands,r.publications,
+                   r.epochs,r.chunks,r.prefill_layers,r.decode_steps,r.paired_steps,
+                   r.graph_events,r.commands,r.publications,
                    r.arena_bytes,r.plan_callbacks,r.paired_in_flight_ticks);
             rc = fflush(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
             break;

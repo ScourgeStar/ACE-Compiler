@@ -29,6 +29,7 @@ static void expect_drained(ace_queue_t *q) {
     ace_queue_plan_t p;
     assert(ace_queue_next(q, &p) == 0);
     assert(p.prefill == NONE && p.decode == NONE && !p.chunk);
+    assert(!p.layer_begin && !p.layer_end);
     assert(!p.decode_count && !p.decodes);
     assert(q->done == q->count);
     for (uint32_t slot = 0; slot < q->slot_count; ++slot)
@@ -211,7 +212,7 @@ static void test_validation(void) {
 }
 
 /* Check invariants across many arrivals, large slot counts and ring wraps. */
-static void test_drain(uint32_t slots, uint32_t batch_size) {
+static void test_drain(uint32_t slots, uint32_t batch_size, int sliced) {
     enum { N = 137 };
     ace_queue_request_t req[N];
     uint32_t skipped[N] = {0};
@@ -224,11 +225,13 @@ static void test_drain(uint32_t slots, uint32_t batch_size) {
     }
     ace_queue_t q = {0};
     assert(ace_queue_init_batch(&q, req, N, slots, 5, batch_size) == 0);
+    if (sliced) assert(ace_queue_set_prefill_slices(&q, 5, 2) == 0);
+    uint32_t layers = sliced ? 5 : 1, begin = 0;
     ace_queue_plan_t p;
     uint32_t cursor = 0;
     int rc;
     while ((rc = ace_queue_next(&q, &p)) == 1) {
-        assert(++epochs <= expected_tokens + 4 * N);
+        assert(++epochs <= expected_tokens + (sliced ? 12 : 4) * N);
         assert(p.decode_count <= batch_size && p.decode_count <= q.slot_count);
         assert(p.decode == (p.decode_count ? p.decodes[0] : NONE));
         assert((p.decodes == NULL) == (p.decode_count == 0));
@@ -267,12 +270,17 @@ static void test_drain(uint32_t slots, uint32_t batch_size) {
         uint32_t a = NONE;
         if (p.prefill != NONE) {
             assert(p.prefill == next && p.chunk > 0 && p.chunk <= 5);
+            assert(p.layer_begin == begin && q.items[next].next_layer == begin);
+            assert(p.layer_end == (begin + 2 < layers ? begin + 2 : layers));
+            begin = p.layer_end == layers ? 0 : p.layer_end;
             uint32_t end = q.items[next].prefilled + p.chunk;
             assert(end <= req[next].prompt_len);
-            if (end == req[next].prompt_len) {
+            if (!begin && end == req[next].prompt_len) {
                 a = ++samples;
                 ++next;
             }
+        } else {
+            assert(!p.layer_begin && !p.layer_end && !begin);
         }
         assert(ace_queue_commit_batch(&q, a, tokens, p.decode_count) == 0);
         for (uint32_t j = 0; j < p.decode_count; ++j) {
@@ -354,7 +362,94 @@ static void test_online_boundaries(void) {
     expect_drained(&q);
 }
 
+static void test_slice_boundaries(void) {
+    ace_queue_t q = {0};
+    ace_queue_request_t req = {8, 0, 1, 1, NONE};
+    ace_queue_plan_t plan;
+    assert(ace_queue_set_prefill_slices(NULL, 4, 2) < 0);
+    assert(ace_queue_set_prefill_slices(&q, 4, 2) < 0);
+    for (unsigned k = 0; k <= 4; k += 4) {
+        assert(!ace_queue_init(&q, &req, 1, 1, 1));
+        assert(!ace_queue_set_prefill_slices(&q, 4, k));
+        assert(ace_queue_set_prefill_slices(&q, 0, 0) < 0);
+        assert(ace_queue_set_prefill_slices(&q, 4, 5) < 0);
+        assert(ace_queue_next(&q, &plan) == 1);
+        assert(!plan.layer_begin && plan.layer_end == 4 && plan.chunk == 1);
+        assert(ace_queue_set_prefill_slices(&q, 4, 1) < 0);
+        assert(!ace_queue_commit(&q, 9, NONE));
+        assert(ace_queue_set_prefill_slices(&q, 4, 1) < 0);
+        expect_drained(&q);
+    }
+    assert(!ace_queue_init(&q, &req, 1, 1, 1));
+    assert(!ace_queue_set_prefill_slices(&q, UINT32_MAX, UINT32_MAX - 1));
+    assert(ace_queue_next(&q, &plan) == 1 && plan.layer_end == UINT32_MAX - 1);
+    assert(!ace_queue_commit(&q, NONE, NONE));
+    assert(ace_queue_next(&q, &plan) == 1 && plan.layer_begin == UINT32_MAX - 1);
+    assert(plan.layer_end == UINT32_MAX);
+    assert(!ace_queue_commit(&q, 9, NONE));
+    expect_drained(&q);
+}
+
+static void test_online_slices(void) {
+    ace_queue_t q = {0};
+    ace_queue_request_t a = {1, 0, 1, 10, 77};
+    ace_queue_request_t b = {2, 0, 3, 1, NONE};
+    ace_queue_request_t c = {3, 0, 1, 1, NONE};
+    ace_queue_plan_t p;
+    uint32_t slot;
+    assert(!ace_queue_open(&q, 2, 2, 1));
+    assert(!ace_queue_set_prefill_slices(&q, 3, 2));
+    assert(!ace_queue_next(&q, &p) && !p.layer_begin && !p.layer_end);
+    assert(ace_queue_set_prefill_slices(&q, 3, 1) < 0);
+    assert(ace_queue_offer(&q, &a, &slot) == 1 && !slot);
+    expect_plan(&q, 0, 0, NONE, 1);
+    assert(ace_queue_commit(&q, 10, NONE) < 0);
+    assert(!ace_queue_commit(&q, NONE, NONE));
+    assert(!q.items[0].prefilled && q.items[0].next_layer == 2);
+    expect_plan(&q, 1, 0, NONE, 1);
+    assert(!ace_queue_commit(&q, 10, NONE));
+
+    /* Three Decode steps across two chunks. A failed ack advances neither
+     * the decoder nor the prompt. EOS frees a slot during a partial chunk. */
+    assert(ace_queue_offer(&q, &b, &slot) == 1 && slot == 1);
+    expect_plan(&q, 2, 1, 0, 2);
+    assert(!ace_queue_commit(&q, NONE, 11));
+    assert(!q.items[1].prefilled && q.items[1].next_layer == 2);
+    expect_plan(&q, 3, 1, 0, 2);
+    assert(ace_queue_commit(&q, NONE, NONE) < 0);
+    assert(!q.items[1].prefilled && q.items[0].produced == 2);
+    expect_plan(&q, 3, 1, 0, 2);
+    assert(!ace_queue_commit(&q, NONE, 12));
+    assert(q.items[1].prefilled == 2 && !q.items[1].next_layer);
+    expect_plan(&q, 4, 1, 0, 1);
+    assert(ace_queue_commit(&q, 21, 77) < 0);
+    assert(!q.items[1].next_layer && q.items[0].last_token == 12);
+    assert(!ace_queue_commit(&q, NONE, 77));
+    assert(q.items[0].state == ACE_QUEUE_DONE && q.items[0].produced == 4);
+    assert(!ace_queue_offer(&q, &c, &slot));
+    assert(ace_queue_cancel(&q, b.id, &slot) == 1 && slot == 1);
+    assert(q.items[slot].next_layer == 2 && q.items[slot].prefilled == 2);
+
+    /* Cancel the first slice before any entire chunk has committed, then
+     * reopen the same slot. The replacement starts at layer zero. */
+    assert(ace_queue_offer(&q, &c, &slot) == 1 && slot == 0);
+    expect_plan(&q, 5, 0, NONE, 1);
+    assert(ace_queue_cancel(&q, c.id, &slot) < 0);
+    assert(!ace_queue_commit(&q, NONE, NONE));
+    assert(ace_queue_cancel(&q, c.id, &slot) == 1 && slot == 0);
+    assert(!q.items[slot].prefilled && q.items[slot].next_layer == 2);
+    assert(ace_queue_offer(&q, &c, &slot) == 1 && slot == 0);
+    assert(ace_queue_next(&q, &p) == 1 && !p.layer_begin && p.layer_end == 2);
+    assert(!ace_queue_commit(&q, NONE, NONE));
+    assert(ace_queue_next(&q, &p) == 1 && p.layer_begin == 2 && p.layer_end == 3);
+    assert(ace_queue_commit(&q, NONE, NONE) < 0);
+    assert(!ace_queue_commit(&q, 32, NONE));
+    expect_drained(&q);
+}
+
 int main(void) {
+    test_slice_boundaries();
+    test_online_slices();
     test_online();
     test_online_boundaries();
     test_validation();
@@ -363,8 +458,10 @@ int main(void) {
     test_batch_commit_and_reuse();
     const uint32_t sizes[] = {1, 2, 3, 65, UINT32_MAX};
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i)
-        for (unsigned j = 0; j < sizeof(sizes) / sizeof(sizes[0]); ++j)
-            test_drain(sizes[i], sizes[j]);
+        for (unsigned j = 0; j < sizeof(sizes) / sizeof(sizes[0]); ++j) {
+            test_drain(sizes[i], sizes[j], 0);
+            test_drain(sizes[i], sizes[j], 1);
+        }
     puts("ACE_QUEUE_PASS");
     return 0;
 }

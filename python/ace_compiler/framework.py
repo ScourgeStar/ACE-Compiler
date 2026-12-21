@@ -162,7 +162,7 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     manifest = dict(abi=2, source="checkpoint" if model else "synthetic",
                     doorbell_va=WIDE_DOORBELL,
                     rope="fp64-pow-sin-cos-rounded-to-fp32",
-                    graph_version=plan["graph"]["version"], stream_version=1,
+                    graph_version=plan["graph"]["version"], stream_version=1, prefill_slice_version=1,
                     ace_opt_sha256=digest(ace_opt), sha256={p: digest(out / p) for p in CURRENT})
     if fast_runtime:
         manifest["fast_runtime"] = True
@@ -194,12 +194,14 @@ def open_bundle(bundle):
 
 
 def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2,
-                  placement=None, fast_runtime=False):
+                  placement=None, fast_runtime=False, prefill_slice_layers=0):
     require(1 <= len(requests) <= 65536 and type(slots) is int and slots > 0,
             "invalid number of requests or slots")
     require(type(decode_batch) is int and decode_batch > 0 and abi in (1, 2),
             "invalid Decode batch or ABI")
     require(memory_gib is None or memory_gib in GUEST_GIB, "unsupported guest memory size")
+    require(type(prefill_slice_layers) is int and 0 <= prefill_slice_layers <= cfg["num_hidden_layers"],
+            "prefill_slice_layers must be in [0, num_hidden_layers]")
     rows = max(len(r["prompt"]) + r["max_new_tokens"] - 1 for r in requests)
     require(rows <= cfg["max_position_embeddings"], "capacity exceeds model context")
     require(not placement or abi == 2, "placement requires ABI 2")
@@ -228,7 +230,10 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
         host += 2 * ring_x_batch + 8 * lanes * hkv
     if placement and placement["policy"] == "cpu_ace":
         host += 16 * max(d, f) * 6
-    host += sum(512 + 4*len(r["prompt"]) + 48*((len(r["prompt"])+63)//64)
+    if prefill_slice_layers:
+        layout["prefill_slice_layers"] = prefill_slice_layers
+    slices = 1 + (l-1)//(prefill_slice_layers or l)
+    host += sum(512 + 4*len(r["prompt"]) + 48*slices*((len(r["prompt"])+63)//64)
                 + 64*r["max_new_tokens"] for r in requests)
     if capture:
         host += sum(4*v*r["max_new_tokens"] + history for r in requests)
@@ -258,16 +263,18 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
 
 
 def fit_replicas(cfg, requests, slots, capture, decode_batch, memory_gib, benefits=None, *,
-                 fast_runtime=False):
+                 fast_runtime=False, prefill_slice_layers=0):
     """Fit persistent replicas after reserving both KV regions and CPU workspace."""
     require(memory_gib in GUEST_GIB, "automatic selective placement requires --memory-gib")
     zero = plan_placement(cfg, "selective", 0)
     args = (cfg, requests, slots, capture, decode_batch, memory_gib)
-    fixed = prepare_batch(*args, placement=zero, fast_runtime=fast_runtime)
+    fixed = prepare_batch(*args, placement=zero, fast_runtime=fast_runtime,
+                          prefill_slice_layers=prefill_slice_layers)
     residual = fixed["host_budget_bytes"] - fixed["host_estimate_bytes"]
     budget = min(zero["projection_bytes"], residual)
     plan = plan_placement(cfg, "selective", budget, benefits)
-    layout = prepare_batch(*args, placement=plan, fast_runtime=fast_runtime)
+    layout = prepare_batch(*args, placement=plan, fast_runtime=fast_runtime,
+                           prefill_slice_layers=prefill_slice_layers)
     layout.update(replica_budget_bytes=budget, unallocated_host_bytes=residual-plan["replica_bytes"])
     return layout
 
@@ -286,6 +293,10 @@ def encode(path, requests, layout, capture, serial):
 
 
 def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, replay=False):
+    if engine == "gem5":
+        threads = layout.get("prefill_threads", 1) + int(layout.get("decode_thread", False))
+        require(layout.get("num_cores", 1) >= threads,
+                "gem5 needs one CPU per Prefill thread plus the dedicated Decode thread")
     args = [bundle / "weights.bin", directory / "batch.bin", directory / "actual.bin"]
     if replay:
         args.insert(0, "--replay")
@@ -295,6 +306,8 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
         args.insert(0, "--decode-thread")
     if layout.get("prefill_threads", 1) > 1:
         args[0:0] = ["--prefill-threads", str(layout["prefill_threads"])]
+    if layout.get("prefill_slice_layers"):
+        args[0:0] = ["--prefill-slice-layers", str(layout["prefill_slice_layers"])]
     if engine == "host":
         command = [bundle / "ace-host", *args]
     elif engine == "sde":
@@ -377,6 +390,33 @@ def decode_output(path, requests, cfg, capture, tokenizer):
     return results
 
 
+def check_slice(plan, layout, rid, begin, observed):
+    """Return the exclusive endpoint after checking a guest's layer interval."""
+    layers = plan["layers"]
+    width = layout.get("prefill_slice_layers", 0)
+    require(type(width) is int and 0 <= width <= layers, "invalid Prefill cadence")
+    end = min(layers, begin + (width or layers)) if rid else 0
+    if observed is None and not width:  # Legacy unsliced bundle.
+        return end
+    require(observed == [begin, end] and all(type(v) is int for v in observed),
+            "missing or disordered Prefill layer range")
+    return end
+
+
+def serial_epoch(plan, mode, begin, rows, batch, kv_sum):
+    """Mirror the runtime's dispatch decision for auditing and DAG expansion."""
+    if not batch or not rows or mode == 1:
+        return True
+    if begin + plan.get("layer_skew", 0) >= plan["layers"]:
+        return True
+    ap = plan.get("adaptive_policy")
+    if mode != 2 or not ap:
+        return False
+    mb = 0 if rows <= 16 else (1 if rows <= 32 else 2)
+    bb = min(len(batch), 3) - 1
+    return kv_sum // len(batch) < ap["min_kv_for_cross"][mb][bb]
+
+
 def audit_execution(g, requests, results, plan, layout, serial, host=False):
     """Replay logical dependencies independently of the queue implementation."""
     require(len(g["slots"]) == len(requests), "missing slot assignment")
@@ -394,8 +434,11 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
         batches = [[d] if d else [] for _, _, d, _ in g["events"]]
     limit = layout.get("decode_batch", 1)
     require(len(batches) == len(g["events"]), "incomplete Decode batches")
-    cursor = admitted = current = 0
-    for (epoch, p, d, valid), batch in zip(g["events"], batches):
+    ranges = g.get("layer_ranges", [None] * len(batches))
+    require(len(ranges) == len(batches), "incomplete Prefill layer ranges")
+    cursor = admitted = current = begin = 0
+    layers = plan["layers"]
+    for (epoch, p, d, valid), batch, observed in zip(g["events"], batches, ranges):
         due = last + 1
         if not active and admitted < len(requests):
             due = max(due, requests[admitted]["arrival_epoch"])
@@ -411,6 +454,7 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
                 current = req["id"]
                 admitted += 1
         require(p == current, "out-of-order Prefill")
+        end = check_slice(plan, layout, p, begin, observed)
         ready = sorted((s for s, i in active.items() if count[i]),
                        key=lambda s: (s-cursor) % layout["slots"])
         require(batch == [active[s] for s in ready[:limit]], "incorrect Decode rotation")
@@ -425,11 +469,12 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
                     "invalid admission, ownership or slot reuse")
             require(valid == min(plan["chunk_m"], len(req["prompt"])-pre[p]),
                     "incorrect tail length")
-            pre[p] += valid
-            chunks += 1
-            if pre[p] == len(req["prompt"]):
-                count[p] += 1
-                current = 0
+            chunks += begin == 0
+            if end == layers:
+                pre[p] += valid
+                if pre[p] == len(req["prompt"]):
+                    count[p] += 1
+                    current = 0
         else:
             require(valid == 0, "spurious Prefill rows")
         for i in batch:
@@ -438,24 +483,15 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
             count[i] += 1
             steps += 1
         peak = max(peak, len(batch))
-        mode_code = int(serial)
-        if batch and p:
-            do_serial = (mode_code == 1)
-            if mode_code == 2:
-                ap = plan.get("adaptive_policy")
-                if ap:
-                    mb = 0 if valid <= 16 else (1 if valid <= 32 else 2)
-                    bb = 0 if len(batch) <= 1 else (1 if len(batch) == 2 else 2)
-                    mean_kv = sum(pre[i] + count[i] - 1 for i in batch) // len(batch)
-                    do_serial = mean_kv < ap["min_kv_for_cross"][mb][bb]
-            if not do_serial:
-                pairs += 1
-                paired_decodes += len(batch)
+        if not serial_epoch(plan, int(serial), begin, valid, batch,
+                            sum(pre[i] + count[i] - 1 for i in batch)):
+            pairs += 1
+            paired_decodes += len(batch)
+        begin = 0 if end == layers else end
         for i in (p, *batch):
             if i and count[i] == lengths[i]:
                 del active[slots[i]]
     require(not active and count == lengths, "queue did not drain")
-    layers = plan["layers"]
     if layout.get("fast_runtime"):
         hkv = len({cmd[3] for cmd in plan["decode_program"] if cmd[0] == 2})
         exp_cmds = layers * sum(7 + 2 * len(b) * hkv for b in batches if b)
@@ -467,6 +503,8 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
                     arena_bytes=layout["arena_bytes"])
     if layout.get("abi") == 2 or "decode_batches" in g:
         expected.update(peak_decode_batch=peak, paired_decode_steps=paired_decodes)
+    if layout.get("prefill_slice_layers") or "prefill_layers" in g:
+        expected["prefill_layers"] = chunks * layers
     if "graph" in plan:
         expected["graph_events"] = graph_events(plan, chunks, steps, len(inputs), len(inputs))
     in_flight = g.get("paired_in_flight_ticks", 0)
@@ -475,9 +513,10 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
         require(g.get(field) == value, f"execution counter mismatch: {field}")
 
 
-def graph_events(plan, chunks, steps, published, released, cancelled=0):
+def graph_events(plan, chunks, steps, published, released, cancelled=0, prefill_layers=None):
     layers, heads = plan["layers"], plan["graph"]["heads"]
-    return (chunks * (1+13*layers) + steps * (1+(16+3*heads)*layers)
+    executed = chunks*layers if prefill_layers is None else prefill_layers
+    return (chunks + 13*executed + steps * (1+(16+3*heads)*layers)
             + 2*published*layers + 3*(published+steps) + released + cancelled)
 
 
@@ -539,15 +578,18 @@ def check_device(directory, cfg, results, requests, execution, layout):
     macs = layers*(matrices*execution["decode_steps"] + 2*d*positions)
     matrix_ops = sum(v for k, v in values.items()
                      if k.endswith(".commitStats0.committedInstType::MatrixOP"))
-    if layout.get("tail_tiles"):
-        eff_rows = sum(16 if v <= 16 else (32 if v <= 32 else 64)
-                       for _, p, _, v in execution["events"] if p)
-    else:
-        eff_rows = execution["chunks"] * 64
+    # Layer-weighted padded row counts include cancelled partial prompts.
+    ranges = execution.get("layer_ranges")
+    row_layers = 0
+    for i, (_, p, _, v) in enumerate(execution["events"]):
+        if p:
+            begin, end = ranges[i] if ranges else (0, layers)
+            m = (16 if v <= 16 else 32 if v <= 32 else 64) if layout.get("tail_tiles") else 64
+            row_layers += m * (end - begin)
     if layout.get("placement") == "cpu_ace":
         batches = execution.get("decode_batches") or []
-        eff_rows += sum(((len(b) + 15) // 16) * 16 for b in batches if b)
-    require(matrix_ops == eff_rows*layers*matrices//512, "ACE work mismatch")
+        row_layers += layers * sum(((len(b) + 15) // 16) * 16 for b in batches if b)
+    require(matrix_ops == row_layers*matrices//512, "ACE work mismatch")
     counters = [{name: values[f"board.memory.mem_ctrl{i}.dram.pim{name}"]
                  for name in ("MacOps", "MatrixBytes", "OpsSubmitted", "ChunksCompleted",
                               "QuantaCompleted", "MaxQuantumTicks", "RefreshDeadlineMisses",
@@ -615,7 +657,7 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         verify=False, tokenizer=None, simulator=GEM5, decode_batch=1, memory_gib=None,
         max_ticks=MAX_TICKS, pim_detail=False, pim_quantum_divisor=2,
         pim_cacheable_io=False, num_cores=1, private_l2=False,
-        prefill_threads=1, decode_thread=False, fast_zero_weights=False):
+        prefill_threads=1, decode_thread=False, fast_zero_weights=False, prefill_slice_layers=0):
     """Run new requests without rebuilding the kernels or changing the bundle."""
     require(engine in ("sde", "gem5", "host") and policy in ("cross", "serial", "adaptive"), "invalid execution mode")
     require(0 < max_ticks < 2**64, "invalid simulation tick limit")
@@ -623,10 +665,12 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     require(prefill_threads in (1, 2, 4), "prefill_threads must be 1, 2, or 4")
     bundle, out = bundle.resolve(), out.resolve()
     cfg, plan, manifest = open_bundle(bundle)
+    require(not prefill_slice_layers or manifest.get("prefill_slice_version") == 1,
+            "rebuild the bundle for sliced Prefill")
     requests = read_requests(requests_path, cfg, tokenizer)
     fast_rt = bool(manifest.get("fast_runtime"))
     layout = prepare_batch(cfg, requests, slots, verify, decode_batch, memory_gib, manifest["abi"],
-                           plan.get("placement"), fast_runtime=fast_rt)
+                           plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers)
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
     if prefill_threads > 1:

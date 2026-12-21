@@ -29,9 +29,10 @@ typedef enum {
 typedef struct {
     ace_queue_state_t state;
     uint32_t slot; /* DONE keeps its former slot for backend cleanup. */
-    uint32_t prefilled;
+    uint32_t prefilled; /* Rows that have finished every Prefill layer. */
     uint32_t produced;
     uint32_t last_token;
+    uint32_t next_layer; /* Progress within the current chunk, retained on cancel. */
 } ace_queue_item_t;
 
 typedef struct {
@@ -43,6 +44,9 @@ typedef struct {
     /* Distinct request indices in execution order, NULL for an empty batch.
      * Queue-owned through commit, until the next ace_queue_next or destroy. */
     const uint32_t *decodes;
+    /* Half-open Prefill range for this epoch. All slices of a chunk report
+     * the same row count. Both endpoints are zero without Prefill. */
+    uint32_t layer_begin, layer_end;
 } ace_queue_plan_t;
 
 /* Single scheduler thread. Inspect items[index] before and after commit.
@@ -59,6 +63,8 @@ typedef struct {
     ace_queue_plan_t pending;
     int in_flight;
     ace_queue_request_t *live; /* online mode, one request record per slot */
+    uint32_t layers, slice_layers;
+    int started;
 } ace_queue_t;
 
 /* Start with ace_queue_t q = {0}. Keep requests alive and unchanged through
@@ -82,7 +88,14 @@ int ace_queue_open(ace_queue_t *q, uint32_t slots, uint32_t chunk, uint32_t batc
 int ace_queue_offer(ace_queue_t *q, const ace_queue_request_t *r, uint32_t *slot);
 int ace_queue_cancel(ace_queue_t *q, uint32_t id, uint32_t *slot);
 
-/* Reserve at most one FIFO prompt chunk and one step each for up to batch_size
+/* Configure after init/open and before the first next. Each epoch runs up
+ * to slice_layers of the current Prefill chunk and a full Decode step.
+ * layers must be positive. Zero slice_layers means all layers, and values
+ * above layers are invalid. Without configuration each chunk is one epoch
+ * with a single logical layer. Returns 0 on success or -1 on error. */
+int ace_queue_set_prefill_slices(ace_queue_t *q, uint32_t layers, uint32_t slice_layers);
+
+/* Reserve at most one FIFO Prefill slice and one step each for up to batch_size
  * independent decoders, in round-robin slot order. A final prompt sample
  * becomes eligible for decode in the next epoch. Skip fully idle epochs.
  * Repeated calls before commit return the same plan. Returns 1 for work,
@@ -90,7 +103,8 @@ int ace_queue_cancel(ace_queue_t *q, uint32_t id, uint32_t *slot);
 int ace_queue_next(ace_queue_t *q, ace_queue_plan_t *plan);
 
 /* Call only after all work in the plan has completed. Supply a prefill token
- * on the final prompt chunk and ACE_QUEUE_NONE otherwise. Supply exactly
+ * on the last slice of the final prompt chunk and ACE_QUEUE_NONE otherwise.
+ * Only the last slice commits the chunk's rows. Supply exactly
  * decode_count tokens in decodes order (NULL allowed when n = 0). Invalid
  * input returns -1 without advancing any request. Success returns 0. Release
  * backend KV for every newly DONE item after commit and before the next
