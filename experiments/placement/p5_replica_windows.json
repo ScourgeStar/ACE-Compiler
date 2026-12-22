@@ -1,0 +1,238 @@
+{
+  "exploratory": true,
+  "profile": "9e93367c616c24d82af716d9bb42c05d1b6685591829957106fc1f4d5db186ad",
+  "provenance": "71f3f10159008e9c163e3b39630738c1a7fae83449179712a8ef03b57b076669",
+  "revision": "385b4bd36a68d8aa9bdb4660530f04b3b15fb29f",
+  "dirty": true,
+  "tools": {
+    "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+    "gem5.fast": "502feb04861e4ff558a03656da95f796ae7a7235ba1d33d3c688a4d3885f1410",
+    "se": "73c311334f494f31c891c9856927cc2d5bff83fca72fec1ca481cc69c72fdcdc",
+    "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+    "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+    "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+  },
+  "sources": {
+    "experiments/placement/p5_replica_windows.py": "e55534976125369a49d2acca2913e20c7209601ef0315a7a3380bc2ee5575881",
+    "python/ace_compiler/replica_windows.py": "cdf6280278200ab3210667256dc4124a1ead90de91c1fffe18e1dc6c8eb9338a"
+  },
+  "placement": {
+    "policy": "selective",
+    "masks": [
+      15,
+      1,
+      0,
+      0
+    ],
+    "matrix_order": [
+      "q",
+      "k",
+      "v",
+      "o",
+      "gate",
+      "up",
+      "down"
+    ],
+    "matrix_bytes": [
+      8192,
+      4096,
+      4096,
+      8192,
+      16384,
+      16384,
+      16384
+    ],
+    "projection_bytes": 294912,
+    "replica_budget_bytes": 36864,
+    "replica_bytes": 32768,
+    "benefits": [
+      [
+        1641,
+        1907,
+        1404,
+        1118,
+        991,
+        921,
+        1251
+      ],
+      [
+        1212,
+        0,
+        0,
+        726,
+        2262,
+        0,
+        1230
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "benefit_source": "profile",
+    "objective": "max_sum_benefit_then_min_bytes_then_min_bitmap",
+    "score": 7282,
+    "group_size": 2,
+    "layer_skew": 2
+  },
+  "samples": {
+    "train": {
+      "identity": {
+        "model": "0822fe26e59bf46373fc17e882f798c36305903154dc99ca7dd7c6b9f4f814eb",
+        "weights": "d1bb713cae75a824f726ce2ef80c9ee552bbfadf5bcdf6f8b063cdaac6be13a8",
+        "provenance": "71f3f10159008e9c163e3b39630738c1a7fae83449179712a8ef03b57b076669",
+        "schedule": "0b5ca497e700745d7a225c31923c52ee0e17657d6a7bba401420df57ea223616",
+        "hardware": {
+          "channels": 4,
+          "geometry": {
+            "bank_groups_per_rank": 8,
+            "banks_per_rank": 32,
+            "ranks_per_channel": 2,
+            "device_bus_width": 8,
+            "devices_per_rank": 4,
+            "burst_length": 16,
+            "tCK": 454,
+            "tREFI": 3900000,
+            "tRFC": 295000,
+            "tRP": 14545,
+            "pim_granularity": "rank",
+            "pim_cmd_launch_lat": 150000,
+            "pim_internal_bw_mult": 4.0,
+            "pim_quantum_divisor": 8
+          },
+          "doorbell": {
+            "pim_cacheable_io": "true",
+            "pim_detail": "true",
+            "pim_reduction_lanes": 16,
+            "pim_kv_fence": 20000,
+            "pim_reduction_stage": 1000,
+            "pim_clwb_lat_per_line": 4000
+          },
+          "clock_ps": 500,
+          "private_l2_bytes": 524288,
+          "cores": 2,
+          "precision": "BF16 with FP32 accumulation",
+          "dram": "ddr5_4ch"
+        }
+      },
+      "work": {
+        "requests": "ccf954336dd991e844d1e167bbfbadc8bc6d0f303cfba234a7816c44af88f88d",
+        "output": "f23aba3ae9462ba33e4f0f2348031b22ae685d6a8a16f83131601666bd15848b",
+        "events": "2809ea3ef27157f3bd4f6a7d8f09badeae4a0db7626630aecbc0e78d58c15f03",
+        "matrix_ops": 9216,
+        "pim_macs": 302592,
+        "commands": 88,
+        "chunks": 2,
+        "split": "train"
+      },
+      "masks": [
+        15,
+        1,
+        0,
+        0
+      ],
+      "replica_bytes": 32768,
+      "receipt": "ebf06d3b4ba33af7c90c983fa65f9672ab87543639d9d3304103c26d92994953",
+      "elf": "f21299a0049f2ac75ab1c4f78f8ccb9c42c92648b099d9df48953aa343a48acc",
+      "roi_ticks": 386790500,
+      "dispatch_windows": 4,
+      "paired_steps": 2,
+      "overlap_ticks": 6965784,
+      "rank_jobs": 144,
+      "kv_visibility_ticks": 1088000,
+      "coherence_ticks": 2624000,
+      "max_quantum_ticks": 339460,
+      "refresh_misses": 0,
+      "host_blocks": 0,
+      "host_read_bytes": 518400,
+      "max_abs_logits": 2.9802322387695312e-08,
+      "max_abs_kv": 0.0
+    },
+    "holdout": {
+      "identity": {
+        "model": "0822fe26e59bf46373fc17e882f798c36305903154dc99ca7dd7c6b9f4f814eb",
+        "weights": "d1bb713cae75a824f726ce2ef80c9ee552bbfadf5bcdf6f8b063cdaac6be13a8",
+        "provenance": "71f3f10159008e9c163e3b39630738c1a7fae83449179712a8ef03b57b076669",
+        "schedule": "0b5ca497e700745d7a225c31923c52ee0e17657d6a7bba401420df57ea223616",
+        "hardware": {
+          "channels": 4,
+          "geometry": {
+            "bank_groups_per_rank": 8,
+            "banks_per_rank": 32,
+            "ranks_per_channel": 2,
+            "device_bus_width": 8,
+            "devices_per_rank": 4,
+            "burst_length": 16,
+            "tCK": 454,
+            "tREFI": 3900000,
+            "tRFC": 295000,
+            "tRP": 14545,
+            "pim_granularity": "rank",
+            "pim_cmd_launch_lat": 150000,
+            "pim_internal_bw_mult": 4.0,
+            "pim_quantum_divisor": 8
+          },
+          "doorbell": {
+            "pim_cacheable_io": "true",
+            "pim_detail": "true",
+            "pim_reduction_lanes": 16,
+            "pim_kv_fence": 20000,
+            "pim_reduction_stage": 1000,
+            "pim_clwb_lat_per_line": 4000
+          },
+          "clock_ps": 500,
+          "private_l2_bytes": 524288,
+          "cores": 2,
+          "precision": "BF16 with FP32 accumulation",
+          "dram": "ddr5_4ch"
+        }
+      },
+      "work": {
+        "requests": "7afb13729298c169c3e6143ecb33424d16b7fe5d35aa3c59cae9c80089d8c65a",
+        "output": "65b7beaf027da582fdce73930ddd4bd1b4bba9cc7ca014ff31134c5cbf1bbc17",
+        "events": "0fb338a77c4f45274a2b789d4422a2afc5883373463d4e0cd9fa663013dc8201",
+        "matrix_ops": 9216,
+        "pim_macs": 310784,
+        "commands": 88,
+        "chunks": 2,
+        "split": "holdout"
+      },
+      "masks": [
+        15,
+        1,
+        0,
+        0
+      ],
+      "replica_bytes": 32768,
+      "receipt": "2e14f1637b14ae4c3cbb93db7684542ee62328475c6bf30322efda10f17f86cc",
+      "elf": "f21299a0049f2ac75ab1c4f78f8ccb9c42c92648b099d9df48953aa343a48acc",
+      "roi_ticks": 389849500,
+      "dispatch_windows": 4,
+      "paired_steps": 2,
+      "overlap_ticks": 7929726,
+      "rank_jobs": 144,
+      "kv_visibility_ticks": 1120000,
+      "coherence_ticks": 2720000,
+      "max_quantum_ticks": 339460,
+      "refresh_misses": 0,
+      "host_blocks": 0,
+      "host_read_bytes": 515584,
+      "max_abs_logits": 2.9802322387695312e-08,
+      "max_abs_kv": 0.0
+    }
+  }
+}

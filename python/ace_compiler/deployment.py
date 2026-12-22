@@ -97,11 +97,81 @@ def _rows(m):
 
 
 _CONTEXTS = (128, 512, 1024, 2048, 4096)
+_PAIR_BATCHES = {"1x4": (1, 3), "2x4": (1, 3, 4)}
+
+
+def _pair_costs(rows, standalone):
+    """Keep two-layer pairs separate from full-model service observations."""
+    require(len(rows) == 11, "expected a complete TP4 pair sweep and one 8P tail")
+    indexed = {r.get("tag"): r for r in rows}
+    ref = next(r for r in standalone if r["tag"] == "cal_dec_shared_t4_b1_s128")
+    source = ref["source"]
+    provenance = rows[0]["source"]
+    require(provenance["ddr"] == dict(ranks_per_channel=2, banks_per_rank=32,
+            bank_groups_per_rank=8, tREFI=3900000, tRFC=295000, pim_quantum_divisor=8),
+            "unexpected DDR geometry")
+    binary = {}
+    for r in standalone:
+        src = r["source"]
+        require(r["roi_2l_us"] == (r["roi_end_tick"]-r["roi_begin_tick"])/1e6
+                and binary.setdefault(r["placement"], r["elf_sha256"]) == r["elf_sha256"],
+                "inconsistent standalone ROI or executable")
+        if r["mode"] == "decode":
+            require(src["tools"] == source["tools"] and src["driver_sha256"] == source["driver_sha256"]
+                    and r["commands"] == 14+16*r["b"] and r["kv_publications"] == 2*r["b"]
+                    and r["max_quantum_ns"] > 0, "incompatible Decode calibration")
+        elif "sha256" in src:
+            require(src["sha256"]["gem5.fast"] == source["tools"]["gem5.fast"]
+                    and src["sha256"]["se_ace_pim.py"] == source["tools"]["se"]
+                    and src["sha256"]["qwen7b_tp_driver.c"] == source["driver_sha256"],
+                    "incompatible Prefill calibration")
+        else:
+            require(src["tools"] == source["tools"] and src["driver_sha256"] == source["driver_sha256"],
+                    "incompatible Prefill calibration")
+
+    def timing(grid, batch, mode):
+        paired = mode != "prefill"
+        tag = f"cal_pair_{grid}_b{batch}_s128_{mode}" if paired else "cal_pre_2x4_m16_pos0"
+        r = indexed.get(tag)
+        pt = int(grid[0])*4
+        m = 64 if paired else 16
+        active = pt if paired else 4
+        nc = pt+int(paired)
+        args = [mode, str(m), str(batch), "128", "0", str(pt), str(int(paired)), "fused", "1", "1342177280"]
+        expected = dict(grid=grid, bundle="shared_t4", placement="shared", tp=4, b=batch, m=m,
+                        mode=mode, pos_offset=0, s_kv=128, prefill_threads=pt, num_cores=nc,
+                        decode_thread=int(paired), guest_path_bytes=46, guest_args=args,
+                        active_grid=grid if paired else "1x4", dec_batches=1, attn_order="fused",
+                        refresh_deadline_misses=0, commands=14+16*batch if paired else 0,
+                        rank_jobs=108+72*batch if paired else 0,
+                        kv_publications=2*batch if paired else 0, elf_sha256=ref["elf_sha256"],
+                        matrix_ops=[910336*m//active]*active + [0]*(nc-active))
+        require(r and all(r.get(k) == v for k, v in expected.items()) and r["source"] == provenance
+                and provenance["tools"] == source["tools"] and provenance["driver_sha256"] == source["driver_sha256"]
+                and r["roi_2l_us"] == (r["roi_end_tick"]-r["roi_begin_tick"])/1e6
+                and (r["max_quantum_ns"] > 0 if paired else r["max_quantum_ns"] == 0)
+                and 0 <= r["pre_ovlp_2l_us"] <= r["active_2l_us"]
+                and (r["pre_ovlp_2l_us"] > 0) == (mode == "cross"), f"incompatible 2L observation {tag}")
+        return _positive(r["roi_2l_us"], "2L pair ROI")/1000
+
+    pairs = {g: {str(b): [timing(g, b, p) for p in ("serial", "cross")] for b in batches}
+             for g, batches in _PAIR_BATCHES.items()}
+    return dict(tail_8p=timing("2x4", 4, "prefill"), pairs=pairs)
 
 
 def shape_costs(rows):
-    """Compact the verified P4 standalone sweep for a self-contained decision."""
-    require(isinstance(rows, list), "expected 2L shape rows")
+    """Compact P4 standalone timings, optionally combined with the P5 pair sweep."""
+    require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), "expected 2L shape rows")
+    if len(rows) == 53:
+        base = [r for r in rows if r.get("grid") == "1x4" and r.get("mode") in ("decode", "prefill")]
+        extra = [r for r in rows if r.get("grid") != "1x4" or r.get("mode") not in ("decode", "prefill")]
+        require(len(base) == 42, "need the full standalone sweep")
+        costs = shape_costs(base)
+        try:
+            costs.update(_pair_costs(extra, base), rows_sha256=_key(rows), kind="qwen7b_2l_paired")
+        except (KeyError, TypeError) as exc:
+            raise ValueError("malformed pair sweep") from exc
+        return costs
     timings = {}
     for r in rows:
         require(isinstance(r, dict) and r.get("grid") == "1x4" and r.get("pos_offset") == 0
@@ -130,11 +200,23 @@ def _validate_costs(cfg, costs):
              cfg["intermediate_size"], cfg["num_attention_heads"], cfg["num_key_value_heads"],
              cfg["head_dim"]) == ("qwen2", 28, 3584, 18944, 28, 4, 128),
             "standalone shape costs require Qwen2.5-7B dimensions")
-    require(isinstance(costs, dict) and costs.get("kind") == "qwen7b_2l_standalone"
+    require(isinstance(costs, dict) and costs.get("kind") in ("qwen7b_2l_standalone", "qwen7b_2l_paired")
             and isinstance(costs.get("rows_sha256"), str) and len(costs["rows_sha256"]) == 64
             and isinstance(costs.get("pre"), list) and len(costs["pre"]) == 2
             and isinstance(costs.get("dec"), dict) and set(costs["dec"]) == {"shared", "full"},
             "invalid standalone timing table")
+    if costs["kind"] == "qwen7b_2l_paired":
+        _positive(costs.get("tail_8p"), "8P tail")
+        pairs = costs.get("pairs")
+        require(isinstance(pairs, dict) and pairs.keys() == _PAIR_BATCHES.keys(), "invalid pair grids")
+        for g, batches in _PAIR_BATCHES.items():
+            require(isinstance(pairs[g], dict) and set(pairs[g]) == set(map(str, batches)), "invalid pair batches")
+            for obs in pairs[g].values():
+                require(isinstance(obs, list) and len(obs) == 2, "missing serial/cross control")
+                for value in obs:
+                    _positive(value, "paired ROI")
+    else:
+        require("pairs" not in costs and "tail_8p" not in costs, "pairs in a standalone table")
     for p in costs["pre"]:
         _positive(p, "Prefill timing")
     for curves in costs["dec"].values():
@@ -244,7 +326,7 @@ def _grids(cfg, cores, max_seq):
             yield pt, tp, f"{pt//tp}x{tp}"
 
 
-def _base_latency(cfg, pl, grid, rows, kv, batch, benefits, costs=None):
+def _base_latency(cfg, pl, grid, rows, kv, batch, benefits, costs=None, *, dedicated=False):
     # A weight pass is a lower bound even for one valid row. The ranking
     # proxy uses the same DDR5-4400 transfer floor as the service model.
     m = _rows(rows)
@@ -271,9 +353,21 @@ def _base_latency(cfg, pl, grid, rows, kv, batch, benefits, costs=None):
         curve = costs["dec"]["shared" if pl["policy"] == "shared" else "full"][batch-1]
         dec = _context_cost(curve, kv) * scale
         if grid != "1x4":
-            # No observed cross/serial pair for these grids in this sweep.
-            # Matched observations can still supply the total in _estimate.
             efficiency = 0.0
+        if costs.get("pairs") and pl["policy"] == "shared":
+            if grid == "2x4" and m == 16:
+                pre = costs["tail_8p"] * scale
+            # Match the actual grid and launch mode. Never borrow the 8P
+            # overlap coefficient for cooperative dispatch or a tail kernel.
+            # B2 is equidistant between B1 and B3. Use B3, as in trace replay.
+            anchor = 3 if batch == 2 else batch
+            pair = costs["pairs"].get(grid, {}).get(str(anchor))
+            if pair and rows == 64 and dedicated:
+                serial, cross = pair
+                standalone = costs["dec"]["shared"][anchor-1][0]
+                possible = min(serial-standalone, standalone)
+                require(possible > 0, "paired ROI must include Prefill")
+                efficiency = min(1.0, (serial-cross)/possible)
     pre *= factor
     if pl["policy"] == "selective" and benefits is not None:
         # Measured net avoided nanoseconds, not a read-byte proxy.
@@ -303,8 +397,8 @@ def _overlap_shape(depth, pl, k, dedicated):
 def _estimate(cfg, pl, grid, batch, shape, rows, kv, policy, points, slots, benefits, goal, costs):
     """Saturated service proxy. Each eligible slice admits at most one batch."""
     layers = cfg["num_hidden_layers"]
-    pre, dec, eff = _base_latency(cfg, pl, grid, rows, kv, batch, benefits, costs)
     dedicated = policy["decode_thread"]
+    pre, dec, eff = _base_latency(cfg, pl, grid, rows, kv, batch, benefits, costs, dedicated=dedicated)
     if not dedicated:
         eff *= 0.5
     table = policy["min_kv_for_cross_dedicated" if dedicated else "min_kv_for_cross"]
@@ -330,6 +424,7 @@ def _estimate(cfg, pl, grid, batch, shape, rows, kv, policy, points, slots, bene
     score = (chunk**w * interval**(1-w) if slots > 1 else chunk) * footprint
     return dict(score=score, chunk_ms=chunk, token_interval_ms=interval,
                 source=("matched-profile" if hits and slots > 1 else
+                        "analytical-with-2l-calibration" if costs and costs.get("pairs") else
                         "analytical-with-standalone-costs" if costs else "analytical"),
                 sample_count=len(hits) if slots > 1 else 0,
                 modeled_policy="serial" if serial or slots == 1 else "cross")
@@ -339,7 +434,7 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
               decode_batch=4, tpot_slo_ms=None, ttft_slo_ms=None, l2_bytes=512*1024,
               strict_channel_isolation=False, latency_goal="balanced", generation=128,
               rows=64, kv=None, private_l2=True, replica_budgets=None, benefits=None,
-              profile=None, capture=False, measured_only=False, costs=None):
+              profile=None, capture=False, measured_only=False, costs=None, preserve_pairing=False):
     """Enumerate executable, memory-legal grid/placement/cadence/batch candidates.
 
     An unsatisfied hard memory constraint raises. SLOs are soft surrogate
@@ -353,7 +448,8 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
         _validate_costs(cfg, costs)
         require(decode_batch <= 4 and private_l2 and l2_bytes == 512*1024,
                 "P4 shape calibration requires B<=4 and private 512 KiB L2")
-    require(all(type(v) is bool for v in (strict_channel_isolation, private_l2, capture, measured_only)),
+    require(all(type(v) is bool for v in (strict_channel_isolation, private_l2, capture, measured_only,
+                                         preserve_pairing)),
             "invalid boolean deployment constraint")
     require(latency_goal in ("balanced", "ttft", "tpot"), "invalid latency_goal")
     max_seq = min(4096, cfg["max_position_embeddings"]) if max_seq is None else max_seq
@@ -373,6 +469,8 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
                   latency_goal=latency_goal, generation=generation, rows=rows, kv=kv,
                   private_l2=private_l2, replica_budgets=replica_budgets, benefits=benefits,
                   profile=profile, capture=capture, measured_only=measured_only, costs=costs)
+    if preserve_pairing:
+        inputs["preserve_pairing"] = True
     depth = cfg["num_hidden_layers"]
     total = plan_placement(cfg, "shared")["projection_bytes"]
     if replica_budgets is None:
@@ -396,10 +494,21 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
          *(p["k"] for p in records)})
     options, rejected = [], Counter()
     best = best_key = None
-    for pl in _placements(cfg, strict_channel_isolation, budgets, benefits):
+    seen = set()
+    for original in _placements(cfg, strict_channel_isolation, budgets, benefits):
         for k in steps:
-            shapes = {w: _overlap_shape(depth, pl, k, w) for w in workers}
+            variants = {w: original for w in workers}
+            if preserve_pairing and True in workers and original["policy"] == "selective":
+                from .replica_windows import conservative_plan
+                variants[True] = conservative_plan(cfg, original, k)
+            shapes = {w: _overlap_shape(depth, candidate, k, w) for w, candidate in variants.items()}
             for worker, pt, tp, grid in grids:
+                pl = variants[worker]
+                if preserve_pairing and worker and pl["policy"] == "selective":
+                    identity = (k, grid, pl.get("group_size", 1), tuple(pl["masks"]))
+                    if not pl["replica_bytes"] or identity in seen:
+                        continue
+                    seen.add(identity)
                 points = _matching(records, grid, pl, k, worker, private_l2)
                 policy = _trained_policy(cfg, pl, points, worker, private_l2, latency_goal, l2_bytes)
                 for b in batches:
@@ -420,6 +529,12 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
                                 replica_bytes=pl["replica_bytes"], k=k, batch=b, decode_thread=worker,
                                 replica_budget_bytes=pl["replica_budget_bytes"],
                                 violation=violation, **est)
+                    if costs and costs.get("pairs") and not est["sample_count"]:
+                        anchor = 3 if b == 2 else b
+                        if (worker and pl["policy"] == "shared" and rows == 64
+                                and str(anchor) in costs["pairs"].get(grid, {})):
+                            item["pair_anchor"] = dict(grid=grid, layers=2, k=0, rows=64, batch=anchor,
+                                                       kv=129, borrowed_batch=anchor != b)
                     options.append(item)
                     # Deterministic tie break. A tie favors the lower memory/core demand.
                     rank = (violation, est["score"], pl["replica_bytes"], pt+int(worker), k)
@@ -449,8 +564,12 @@ def validate_deployment(cfg, plan):
     args = plan.get("inputs")
     require(isinstance(args, dict), "deployment has no inputs")
     try:
-        rebuilt = recommend(cfg, **args)
-    except TypeError as e:
+        if "training" in args:
+            from .cadence import fit_cadence
+            rebuilt = fit_cadence(cfg, args["training"], args["design"])
+        else:
+            rebuilt = recommend(cfg, **args)
+    except (KeyError, TypeError) as e:
         raise ValueError("invalid deployment inputs") from e
     require(_key(plan) == _key(rebuilt), "cannot reproduce deployment decision")
     require(not rebuilt["capacity_only"], "24 GiB is for capacity analysis only")
@@ -459,7 +578,8 @@ def validate_deployment(cfg, plan):
 def runtime_options(deployment, engine, *, live=False):
     """Resolve exactly the launch options owned by a compiled deployment."""
     c = deployment["inputs"]
-    options = dict(policy="adaptive", slots=c["slots_required"], memory_gib=c["mem_gib"],
+    options = dict(policy=deployment.get("runtime_policy", "adaptive"),
+                   slots=c["slots_required"], memory_gib=c["mem_gib"],
                    decode_batch=deployment["decode_batch"], decode_thread=deployment["decode_thread"],
                    prefill_slice_layers=deployment["prefill_slice_layers"],
                    prefill_threads=deployment["prefill_threads"], attention_order=deployment["attention_order"])
@@ -480,6 +600,16 @@ def apply_compiled_options(args):
             "expected an intact deployment bundle")
     d = read(plan)["deployment"]
     require(args.engine != "host", "deployment requires sde or gem5")
+    if "training" in d["inputs"]:
+        from .framework import SE
+        training = d["inputs"]["training"]
+        require(not getattr(args, "fast_zero_weights", False), "cadence requires training weights")
+        require(manifest["sha256"]["weights.bin"] == training["weights_sha256"] and
+                manifest["sha256"]["ace-gem5"] == training["elf_sha256"], "cadence bundle changed")
+        if args.engine == "gem5":
+            require(digest(args.simulator) == training["tools"]["gem5.fast"]
+                    and digest(SE) == training["tools"]["se"], "cadence simulator changed")
+            args.stable_argv = True
     for key, value in runtime_options(d, args.engine, live=args.action == "serve").items():
         specified = getattr(args, key)
         require(specified is None or specified == value,

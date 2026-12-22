@@ -1,0 +1,1858 @@
+{
+  "version": 1,
+  "kind": "matched_service_epochs",
+  "split": "test",
+  "model_sha256": "745e02bbe45096e6fba6fb38baac2e3f06630e122718095a6ea28172d2a0f1ca",
+  "workload_sha256": "bdcc8afdd2f6c8a9d94e76558049b85372392c2d5b80e4c5a062151316ce9834",
+  "summary_sha256": "6d291be821c5a9a3167830a85d223a777b07a37bd80f273a7c8317bea2380c23",
+  "provenance_sha256": "d841d391aa33c8138b42fd196467d27e06d9c8dfa06672cd04874852976aa70f",
+  "tools": {
+    "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+    "gem5.fast": "502feb04861e4ff558a03656da95f796ae7a7235ba1d33d3c688a4d3885f1410",
+    "se": "73c311334f494f31c891c9856927cc2d5bff83fca72fec1ca481cc69c72fdcdc",
+    "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+    "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+    "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+  },
+  "elf_sha256": "dddcd80c3dc39f7b5a3f1d262bf8908231e696f1927d9e71294a951e41c0fb9c",
+  "weights_sha256": "817f1e31c994284561cec0b2ddbbf803267d8b06fac786c99a90780e56cb3a79",
+  "revision": "385b4bd36a68d8aa9bdb4660530f04b3b15fb29f",
+  "dirty": false,
+  "tokens_sha256": "52dd606b1e46d00e551c6b875e0e2380a10d9d5bdd68a92d6dfe866246c743f1",
+  "total_tokens": 119,
+  "reference": {
+    "atol": 0.01,
+    "max_abs_logits": 1.1920928955078125e-07,
+    "max_abs_kv": 0.0,
+    "greedy_match": true,
+    "tensor_parallel": 4
+  },
+  "unsplit_reference": {
+    "atol": 0.01,
+    "max_abs_logits": 1.1375591158866882,
+    "max_abs_kv": 3.984375,
+    "greedy_match": false,
+    "passed": false
+  },
+  "hardware": {
+    "cores": 5,
+    "private_l2": true,
+    "dram": "ddr5_4ch",
+    "memory_gib": 2,
+    "pim_detail": true,
+    "quantum_divisor": 8,
+    "cacheable_io": true
+  },
+  "execution": {
+    "slots": 5,
+    "placement": "shared",
+    "grid": "1x4",
+    "decode_thread": true,
+    "max_seq": 256,
+    "rows": 64
+  },
+  "cases": [
+    {
+      "k": 2,
+      "batch": 3,
+      "serial": {
+        "receipt_sha256": "0b4fa0f1e5507be91a56812cce2fe90c3f3eb857c6ead6379c8b59d4d06f84c7",
+        "policy": "serial",
+        "elapsed_ns": 60937589,
+        "ttft_p99_ns": 60428605,
+        "tpot_p99_ns": 1798144.5,
+        "itl_p99_ns": 2954134,
+        "good_requests": 4,
+        "tokens_per_second": 1952.8176607052833,
+        "paired_steps": 0,
+        "host_blocks": 38,
+        "matrix_ops": 1304576,
+        "pim_macs": 398297088,
+        "commands": 35924,
+        "dispatch_windows": 0,
+        "max_quantum_ns": 527.416,
+        "refresh_misses": 0,
+        "kv_visibility_ticks": 307664000,
+        "overlap_us": 0.0,
+        "dram_read_mib": 42.08135986328125
+      },
+      "cross": {
+        "receipt_sha256": "0d6b559a44bec63c8e46bb726dcebd5e7c01684249075e45d31b0c6161fb3942",
+        "policy": "cross",
+        "elapsed_ns": 50766311,
+        "ttft_p99_ns": 50259271,
+        "tpot_p99_ns": 1442401.875,
+        "itl_p99_ns": 2381908,
+        "good_requests": 4,
+        "tokens_per_second": 2344.0742030674633,
+        "paired_steps": 52,
+        "host_blocks": 236402,
+        "matrix_ops": 1304576,
+        "pim_macs": 398297088,
+        "commands": 35924,
+        "dispatch_windows": 52,
+        "max_quantum_ns": 515.87,
+        "refresh_misses": 0,
+        "kv_visibility_ticks": 307664000,
+        "overlap_us": 1971.001374,
+        "dram_read_mib": 42.12103271484375
+      },
+      "batch_histogram": {
+        "1": 15,
+        "2": 15,
+        "3": 23
+      },
+      "speedup": 1.2003548770758623,
+      "schedule_sha256": "f5b48447ed633b9c2aceb6b6828d02dc91ecbf7c2717da92387099c4e82c3732",
+      "samples": [
+        {
+          "epoch": 14,
+          "rows": 19,
+          "batch": 1,
+          "kv": 15,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 678459,
+          "cross_ns": 534709
+        },
+        {
+          "epoch": 15,
+          "rows": 19,
+          "batch": 1,
+          "kv": 16,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 589499,
+          "cross_ns": 459403
+        },
+        {
+          "epoch": 16,
+          "rows": 19,
+          "batch": 1,
+          "kv": 17,
+          "begin": 4,
+          "end": 6,
+          "serial_ns": 596089,
+          "cross_ns": 467706
+        },
+        {
+          "epoch": 17,
+          "rows": 19,
+          "batch": 1,
+          "kv": 18,
+          "begin": 6,
+          "end": 8,
+          "serial_ns": 594541,
+          "cross_ns": 466474
+        },
+        {
+          "epoch": 18,
+          "rows": 19,
+          "batch": 1,
+          "kv": 19,
+          "begin": 8,
+          "end": 10,
+          "serial_ns": 597114,
+          "cross_ns": 467274
+        },
+        {
+          "epoch": 19,
+          "rows": 19,
+          "batch": 1,
+          "kv": 20,
+          "begin": 10,
+          "end": 12,
+          "serial_ns": 597249,
+          "cross_ns": 469311
+        },
+        {
+          "epoch": 20,
+          "rows": 19,
+          "batch": 1,
+          "kv": 21,
+          "begin": 12,
+          "end": 14,
+          "serial_ns": 598033,
+          "cross_ns": 472451
+        },
+        {
+          "epoch": 21,
+          "rows": 19,
+          "batch": 1,
+          "kv": 22,
+          "begin": 14,
+          "end": 16,
+          "serial_ns": 596202,
+          "cross_ns": 472221
+        },
+        {
+          "epoch": 22,
+          "rows": 19,
+          "batch": 1,
+          "kv": 23,
+          "begin": 16,
+          "end": 18,
+          "serial_ns": 598883,
+          "cross_ns": 473157
+        },
+        {
+          "epoch": 23,
+          "rows": 19,
+          "batch": 1,
+          "kv": 24,
+          "begin": 18,
+          "end": 20,
+          "serial_ns": 601383,
+          "cross_ns": 472678
+        },
+        {
+          "epoch": 24,
+          "rows": 19,
+          "batch": 1,
+          "kv": 25,
+          "begin": 20,
+          "end": 22,
+          "serial_ns": 600101,
+          "cross_ns": 473467
+        },
+        {
+          "epoch": 25,
+          "rows": 19,
+          "batch": 1,
+          "kv": 26,
+          "begin": 22,
+          "end": 24,
+          "serial_ns": 604290,
+          "cross_ns": 479402
+        },
+        {
+          "epoch": 26,
+          "rows": 19,
+          "batch": 1,
+          "kv": 27,
+          "begin": 24,
+          "end": 26,
+          "serial_ns": 605355,
+          "cross_ns": 480601
+        },
+        {
+          "epoch": 27,
+          "rows": 19,
+          "batch": 1,
+          "kv": 28,
+          "begin": 26,
+          "end": 28,
+          "serial_ns": 953192,
+          "cross_ns": 821110
+        },
+        {
+          "epoch": 28,
+          "rows": 31,
+          "batch": 2,
+          "kv": 24,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 944246,
+          "cross_ns": 800236
+        },
+        {
+          "epoch": 29,
+          "rows": 31,
+          "batch": 2,
+          "kv": 25,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 919870,
+          "cross_ns": 779641
+        },
+        {
+          "epoch": 30,
+          "rows": 31,
+          "batch": 2,
+          "kv": 26,
+          "begin": 4,
+          "end": 6,
+          "serial_ns": 919544,
+          "cross_ns": 778582
+        },
+        {
+          "epoch": 31,
+          "rows": 31,
+          "batch": 2,
+          "kv": 27,
+          "begin": 6,
+          "end": 8,
+          "serial_ns": 919553,
+          "cross_ns": 779804
+        },
+        {
+          "epoch": 32,
+          "rows": 31,
+          "batch": 2,
+          "kv": 28,
+          "begin": 8,
+          "end": 10,
+          "serial_ns": 920499,
+          "cross_ns": 779496
+        },
+        {
+          "epoch": 33,
+          "rows": 31,
+          "batch": 2,
+          "kv": 29,
+          "begin": 10,
+          "end": 12,
+          "serial_ns": 920435,
+          "cross_ns": 779518
+        },
+        {
+          "epoch": 34,
+          "rows": 31,
+          "batch": 2,
+          "kv": 30,
+          "begin": 12,
+          "end": 14,
+          "serial_ns": 918912,
+          "cross_ns": 779564
+        },
+        {
+          "epoch": 35,
+          "rows": 31,
+          "batch": 2,
+          "kv": 31,
+          "begin": 14,
+          "end": 16,
+          "serial_ns": 921464,
+          "cross_ns": 779773
+        },
+        {
+          "epoch": 36,
+          "rows": 31,
+          "batch": 2,
+          "kv": 32,
+          "begin": 16,
+          "end": 18,
+          "serial_ns": 923394,
+          "cross_ns": 779826
+        },
+        {
+          "epoch": 37,
+          "rows": 31,
+          "batch": 2,
+          "kv": 33,
+          "begin": 18,
+          "end": 20,
+          "serial_ns": 927982,
+          "cross_ns": 783896
+        },
+        {
+          "epoch": 38,
+          "rows": 31,
+          "batch": 2,
+          "kv": 34,
+          "begin": 20,
+          "end": 22,
+          "serial_ns": 927578,
+          "cross_ns": 787344
+        },
+        {
+          "epoch": 39,
+          "rows": 31,
+          "batch": 2,
+          "kv": 35,
+          "begin": 22,
+          "end": 24,
+          "serial_ns": 932175,
+          "cross_ns": 790948
+        },
+        {
+          "epoch": 40,
+          "rows": 31,
+          "batch": 2,
+          "kv": 36,
+          "begin": 24,
+          "end": 26,
+          "serial_ns": 932971,
+          "cross_ns": 791596
+        },
+        {
+          "epoch": 41,
+          "rows": 31,
+          "batch": 2,
+          "kv": 37,
+          "begin": 26,
+          "end": 28,
+          "serial_ns": 1469677,
+          "cross_ns": 1329806
+        },
+        {
+          "epoch": 42,
+          "rows": 38,
+          "batch": 3,
+          "kv": 36,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 1452793,
+          "cross_ns": 1167786
+        },
+        {
+          "epoch": 43,
+          "rows": 38,
+          "batch": 3,
+          "kv": 37,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 1378055,
+          "cross_ns": 1126683
+        },
+        {
+          "epoch": 44,
+          "rows": 38,
+          "batch": 3,
+          "kv": 38,
+          "begin": 4,
+          "end": 6,
+          "serial_ns": 1387098,
+          "cross_ns": 1138871
+        },
+        {
+          "epoch": 45,
+          "rows": 38,
+          "batch": 3,
+          "kv": 39,
+          "begin": 6,
+          "end": 8,
+          "serial_ns": 1388449,
+          "cross_ns": 1138320
+        },
+        {
+          "epoch": 46,
+          "rows": 38,
+          "batch": 3,
+          "kv": 40,
+          "begin": 8,
+          "end": 10,
+          "serial_ns": 1396437,
+          "cross_ns": 1141948
+        },
+        {
+          "epoch": 47,
+          "rows": 38,
+          "batch": 3,
+          "kv": 41,
+          "begin": 10,
+          "end": 12,
+          "serial_ns": 1396161,
+          "cross_ns": 1145918
+        },
+        {
+          "epoch": 48,
+          "rows": 38,
+          "batch": 3,
+          "kv": 42,
+          "begin": 12,
+          "end": 14,
+          "serial_ns": 1401718,
+          "cross_ns": 1149983
+        },
+        {
+          "epoch": 49,
+          "rows": 38,
+          "batch": 3,
+          "kv": 43,
+          "begin": 14,
+          "end": 16,
+          "serial_ns": 1408023,
+          "cross_ns": 1160074
+        },
+        {
+          "epoch": 50,
+          "rows": 38,
+          "batch": 3,
+          "kv": 44,
+          "begin": 16,
+          "end": 18,
+          "serial_ns": 1414475,
+          "cross_ns": 1159231
+        },
+        {
+          "epoch": 51,
+          "rows": 38,
+          "batch": 3,
+          "kv": 45,
+          "begin": 18,
+          "end": 20,
+          "serial_ns": 1415439,
+          "cross_ns": 1166178
+        },
+        {
+          "epoch": 52,
+          "rows": 38,
+          "batch": 3,
+          "kv": 46,
+          "begin": 20,
+          "end": 22,
+          "serial_ns": 1419267,
+          "cross_ns": 1165582
+        },
+        {
+          "epoch": 53,
+          "rows": 38,
+          "batch": 3,
+          "kv": 47,
+          "begin": 22,
+          "end": 24,
+          "serial_ns": 1420605,
+          "cross_ns": 1169454
+        },
+        {
+          "epoch": 54,
+          "rows": 38,
+          "batch": 3,
+          "kv": 48,
+          "begin": 24,
+          "end": 26,
+          "serial_ns": 1422357,
+          "cross_ns": 1171612
+        },
+        {
+          "epoch": 55,
+          "rows": 38,
+          "batch": 3,
+          "kv": 49,
+          "begin": 26,
+          "end": 28,
+          "serial_ns": 2020197,
+          "cross_ns": 1764849
+        },
+        {
+          "epoch": 56,
+          "rows": 53,
+          "batch": 3,
+          "kv": 44,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 1505564,
+          "cross_ns": 1194153
+        },
+        {
+          "epoch": 57,
+          "rows": 53,
+          "batch": 3,
+          "kv": 51,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 1466676,
+          "cross_ns": 1184716
+        },
+        {
+          "epoch": 58,
+          "rows": 53,
+          "batch": 3,
+          "kv": 49,
+          "begin": 4,
+          "end": 6,
+          "serial_ns": 1464473,
+          "cross_ns": 1182153
+        },
+        {
+          "epoch": 59,
+          "rows": 53,
+          "batch": 3,
+          "kv": 49,
+          "begin": 6,
+          "end": 8,
+          "serial_ns": 1457276,
+          "cross_ns": 1175807
+        },
+        {
+          "epoch": 60,
+          "rows": 53,
+          "batch": 3,
+          "kv": 47,
+          "begin": 8,
+          "end": 10,
+          "serial_ns": 1450778,
+          "cross_ns": 1172304
+        },
+        {
+          "epoch": 61,
+          "rows": 53,
+          "batch": 3,
+          "kv": 54,
+          "begin": 10,
+          "end": 12,
+          "serial_ns": 1472013,
+          "cross_ns": 1188569
+        },
+        {
+          "epoch": 62,
+          "rows": 53,
+          "batch": 3,
+          "kv": 52,
+          "begin": 12,
+          "end": 14,
+          "serial_ns": 1471762,
+          "cross_ns": 1189385
+        },
+        {
+          "epoch": 63,
+          "rows": 53,
+          "batch": 3,
+          "kv": 52,
+          "begin": 14,
+          "end": 16,
+          "serial_ns": 1475033,
+          "cross_ns": 1190921
+        },
+        {
+          "epoch": 64,
+          "rows": 53,
+          "batch": 3,
+          "kv": 54,
+          "begin": 16,
+          "end": 18,
+          "serial_ns": 1477429,
+          "cross_ns": 1196353
+        },
+        {
+          "epoch": 65,
+          "rows": 53,
+          "batch": 2,
+          "kv": 55,
+          "begin": 18,
+          "end": 20,
+          "serial_ns": 1135363,
+          "cross_ns": 855959
+        }
+      ]
+    },
+    {
+      "k": 2,
+      "batch": 4,
+      "serial": {
+        "receipt_sha256": "d6d18323acc92314e5ed21f245f6e4438270ea959041537aaf5e7094e4a27003",
+        "policy": "serial",
+        "elapsed_ns": 60735526,
+        "ttft_p99_ns": 60228039,
+        "tpot_p99_ns": 1704903.375,
+        "itl_p99_ns": 2020430,
+        "good_requests": 4,
+        "tokens_per_second": 1959.3145533966397,
+        "paired_steps": 0,
+        "host_blocks": 323,
+        "matrix_ops": 1304576,
+        "pim_macs": 398297088,
+        "commands": 35532,
+        "dispatch_windows": 0,
+        "max_quantum_ns": 526.37,
+        "refresh_misses": 0,
+        "kv_visibility_ticks": 307664000,
+        "overlap_us": 0.0,
+        "dram_read_mib": 42.0748291015625
+      },
+      "cross": {
+        "receipt_sha256": "aca9c8ae9c3455ea1122de42f48c39cfa4a5a2d312960a80305231d96e0dd3ba",
+        "policy": "cross",
+        "elapsed_ns": 51059644,
+        "ttft_p99_ns": 50549836,
+        "tpot_p99_ns": 1416942.25,
+        "itl_p99_ns": 1765747,
+        "good_requests": 4,
+        "tokens_per_second": 2330.60771046504,
+        "paired_steps": 50,
+        "host_blocks": 212521,
+        "matrix_ops": 1304576,
+        "pim_macs": 398297088,
+        "commands": 35532,
+        "dispatch_windows": 50,
+        "max_quantum_ns": 526.37,
+        "refresh_misses": 0,
+        "kv_visibility_ticks": 307664000,
+        "overlap_us": 1849.630622,
+        "dram_read_mib": 42.10687255859375
+      },
+      "batch_histogram": {
+        "1": 15,
+        "2": 15,
+        "3": 15,
+        "4": 6
+      },
+      "speedup": 1.1895015562584024,
+      "schedule_sha256": "b6df43b658c38123777e3ecd2ec6ff747a36c792a5051a649aabe665e95da31c",
+      "samples": [
+        {
+          "epoch": 14,
+          "rows": 19,
+          "batch": 1,
+          "kv": 15,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 674149,
+          "cross_ns": 531961
+        },
+        {
+          "epoch": 15,
+          "rows": 19,
+          "batch": 1,
+          "kv": 16,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 587562,
+          "cross_ns": 460324
+        },
+        {
+          "epoch": 16,
+          "rows": 19,
+          "batch": 1,
+          "kv": 17,
+          "begin": 4,
+          "end": 6,
+          "serial_ns": 593323,
+          "cross_ns": 468469
+        },
+        {
+          "epoch": 17,
+          "rows": 19,
+          "batch": 1,
+          "kv": 18,
+          "begin": 6,
+          "end": 8,
+          "serial_ns": 594346,
+          "cross_ns": 465638
+        },
+        {
+          "epoch": 18,
+          "rows": 19,
+          "batch": 1,
+          "kv": 19,
+          "begin": 8,
+          "end": 10,
+          "serial_ns": 593555,
+          "cross_ns": 465177
+        },
+        {
+          "epoch": 19,
+          "rows": 19,
+          "batch": 1,
+          "kv": 20,
+          "begin": 10,
+          "end": 12,
+          "serial_ns": 596947,
+          "cross_ns": 468286
+        },
+        {
+          "epoch": 20,
+          "rows": 19,
+          "batch": 1,
+          "kv": 21,
+          "begin": 12,
+          "end": 14,
+          "serial_ns": 598149,
+          "cross_ns": 468069
+        },
+        {
+          "epoch": 21,
+          "rows": 19,
+          "batch": 1,
+          "kv": 22,
+          "begin": 14,
+          "end": 16,
+          "serial_ns": 595590,
+          "cross_ns": 469982
+        },
+        {
+          "epoch": 22,
+          "rows": 19,
+          "batch": 1,
+          "kv": 23,
+          "begin": 16,
+          "end": 18,
+          "serial_ns": 598898,
+          "cross_ns": 471195
+        },
+        {
+          "epoch": 23,
+          "rows": 19,
+          "batch": 1,
+          "kv": 24,
+          "begin": 18,
+          "end": 20,
+          "serial_ns": 600782,
+          "cross_ns": 470222
+        },
+        {
+          "epoch": 24,
+          "rows": 19,
+          "batch": 1,
+          "kv": 25,
+          "begin": 20,
+          "end": 22,
+          "serial_ns": 599136,
+          "cross_ns": 474081
+        },
+        {
+          "epoch": 25,
+          "rows": 19,
+          "batch": 1,
+          "kv": 26,
+          "begin": 22,
+          "end": 24,
+          "serial_ns": 604930,
+          "cross_ns": 477352
+        },
+        {
+          "epoch": 26,
+          "rows": 19,
+          "batch": 1,
+          "kv": 27,
+          "begin": 24,
+          "end": 26,
+          "serial_ns": 600971,
+          "cross_ns": 478361
+        },
+        {
+          "epoch": 27,
+          "rows": 19,
+          "batch": 1,
+          "kv": 28,
+          "begin": 26,
+          "end": 28,
+          "serial_ns": 958701,
+          "cross_ns": 822909
+        },
+        {
+          "epoch": 28,
+          "rows": 31,
+          "batch": 2,
+          "kv": 24,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 946838,
+          "cross_ns": 797804
+        },
+        {
+          "epoch": 29,
+          "rows": 31,
+          "batch": 2,
+          "kv": 25,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 919381,
+          "cross_ns": 776761
+        },
+        {
+          "epoch": 30,
+          "rows": 31,
+          "batch": 2,
+          "kv": 26,
+          "begin": 4,
+          "end": 6,
+          "serial_ns": 918322,
+          "cross_ns": 775340
+        },
+        {
+          "epoch": 31,
+          "rows": 31,
+          "batch": 2,
+          "kv": 27,
+          "begin": 6,
+          "end": 8,
+          "serial_ns": 919989,
+          "cross_ns": 776126
+        },
+        {
+          "epoch": 32,
+          "rows": 31,
+          "batch": 2,
+          "kv": 28,
+          "begin": 8,
+          "end": 10,
+          "serial_ns": 919951,
+          "cross_ns": 779133
+        },
+        {
+          "epoch": 33,
+          "rows": 31,
+          "batch": 2,
+          "kv": 29,
+          "begin": 10,
+          "end": 12,
+          "serial_ns": 920531,
+          "cross_ns": 776142
+        },
+        {
+          "epoch": 34,
+          "rows": 31,
+          "batch": 2,
+          "kv": 30,
+          "begin": 12,
+          "end": 14,
+          "serial_ns": 920480,
+          "cross_ns": 776066
+        },
+        {
+          "epoch": 35,
+          "rows": 31,
+          "batch": 2,
+          "kv": 31,
+          "begin": 14,
+          "end": 16,
+          "serial_ns": 921816,
+          "cross_ns": 779570
+        },
+        {
+          "epoch": 36,
+          "rows": 31,
+          "batch": 2,
+          "kv": 32,
+          "begin": 16,
+          "end": 18,
+          "serial_ns": 918325,
+          "cross_ns": 779965
+        },
+        {
+          "epoch": 37,
+          "rows": 31,
+          "batch": 2,
+          "kv": 33,
+          "begin": 18,
+          "end": 20,
+          "serial_ns": 921105,
+          "cross_ns": 779692
+        },
+        {
+          "epoch": 38,
+          "rows": 31,
+          "batch": 2,
+          "kv": 34,
+          "begin": 20,
+          "end": 22,
+          "serial_ns": 925032,
+          "cross_ns": 784050
+        },
+        {
+          "epoch": 39,
+          "rows": 31,
+          "batch": 2,
+          "kv": 35,
+          "begin": 22,
+          "end": 24,
+          "serial_ns": 927974,
+          "cross_ns": 788487
+        },
+        {
+          "epoch": 40,
+          "rows": 31,
+          "batch": 2,
+          "kv": 36,
+          "begin": 24,
+          "end": 26,
+          "serial_ns": 932270,
+          "cross_ns": 790267
+        },
+        {
+          "epoch": 41,
+          "rows": 31,
+          "batch": 2,
+          "kv": 37,
+          "begin": 26,
+          "end": 28,
+          "serial_ns": 1473010,
+          "cross_ns": 1334243
+        },
+        {
+          "epoch": 42,
+          "rows": 38,
+          "batch": 3,
+          "kv": 36,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 1447290,
+          "cross_ns": 1160166
+        },
+        {
+          "epoch": 43,
+          "rows": 38,
+          "batch": 3,
+          "kv": 37,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 1379217,
+          "cross_ns": 1124643
+        },
+        {
+          "epoch": 44,
+          "rows": 38,
+          "batch": 3,
+          "kv": 38,
+          "begin": 4,
+          "end": 6,
+          "serial_ns": 1386521,
+          "cross_ns": 1135600
+        },
+        {
+          "epoch": 45,
+          "rows": 38,
+          "batch": 3,
+          "kv": 39,
+          "begin": 6,
+          "end": 8,
+          "serial_ns": 1392648,
+          "cross_ns": 1137682
+        },
+        {
+          "epoch": 46,
+          "rows": 38,
+          "batch": 3,
+          "kv": 40,
+          "begin": 8,
+          "end": 10,
+          "serial_ns": 1392309,
+          "cross_ns": 1141805
+        },
+        {
+          "epoch": 47,
+          "rows": 38,
+          "batch": 3,
+          "kv": 41,
+          "begin": 10,
+          "end": 12,
+          "serial_ns": 1397641,
+          "cross_ns": 1144115
+        },
+        {
+          "epoch": 48,
+          "rows": 38,
+          "batch": 3,
+          "kv": 42,
+          "begin": 12,
+          "end": 14,
+          "serial_ns": 1404439,
+          "cross_ns": 1148185
+        },
+        {
+          "epoch": 49,
+          "rows": 38,
+          "batch": 3,
+          "kv": 43,
+          "begin": 14,
+          "end": 16,
+          "serial_ns": 1412715,
+          "cross_ns": 1159951
+        },
+        {
+          "epoch": 50,
+          "rows": 38,
+          "batch": 3,
+          "kv": 44,
+          "begin": 16,
+          "end": 18,
+          "serial_ns": 1415266,
+          "cross_ns": 1163299
+        },
+        {
+          "epoch": 51,
+          "rows": 38,
+          "batch": 3,
+          "kv": 45,
+          "begin": 18,
+          "end": 20,
+          "serial_ns": 1417692,
+          "cross_ns": 1166359
+        },
+        {
+          "epoch": 52,
+          "rows": 38,
+          "batch": 3,
+          "kv": 46,
+          "begin": 20,
+          "end": 22,
+          "serial_ns": 1420571,
+          "cross_ns": 1165858
+        },
+        {
+          "epoch": 53,
+          "rows": 38,
+          "batch": 3,
+          "kv": 47,
+          "begin": 22,
+          "end": 24,
+          "serial_ns": 1419727,
+          "cross_ns": 1168347
+        },
+        {
+          "epoch": 54,
+          "rows": 38,
+          "batch": 3,
+          "kv": 48,
+          "begin": 24,
+          "end": 26,
+          "serial_ns": 1422322,
+          "cross_ns": 1170777
+        },
+        {
+          "epoch": 55,
+          "rows": 38,
+          "batch": 3,
+          "kv": 49,
+          "begin": 26,
+          "end": 28,
+          "serial_ns": 2020087,
+          "cross_ns": 1765398
+        },
+        {
+          "epoch": 56,
+          "rows": 53,
+          "batch": 4,
+          "kv": 47,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 1876056,
+          "cross_ns": 1565565
+        },
+        {
+          "epoch": 57,
+          "rows": 53,
+          "batch": 4,
+          "kv": 48,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 1816246,
+          "cross_ns": 1531531
+        },
+        {
+          "epoch": 58,
+          "rows": 53,
+          "batch": 4,
+          "kv": 49,
+          "begin": 4,
+          "end": 6,
+          "serial_ns": 1823415,
+          "cross_ns": 1535386
+        },
+        {
+          "epoch": 59,
+          "rows": 53,
+          "batch": 4,
+          "kv": 50,
+          "begin": 6,
+          "end": 8,
+          "serial_ns": 1829130,
+          "cross_ns": 1543651
+        },
+        {
+          "epoch": 60,
+          "rows": 53,
+          "batch": 4,
+          "kv": 51,
+          "begin": 8,
+          "end": 10,
+          "serial_ns": 1831647,
+          "cross_ns": 1548453
+        },
+        {
+          "epoch": 61,
+          "rows": 53,
+          "batch": 4,
+          "kv": 52,
+          "begin": 10,
+          "end": 12,
+          "serial_ns": 1835813,
+          "cross_ns": 1554409
+        },
+        {
+          "epoch": 62,
+          "rows": 53,
+          "batch": 3,
+          "kv": 54,
+          "begin": 12,
+          "end": 14,
+          "serial_ns": 1482948,
+          "cross_ns": 1195385
+        },
+        {
+          "epoch": 63,
+          "rows": 53,
+          "batch": 2,
+          "kv": 55,
+          "begin": 14,
+          "end": 16,
+          "serial_ns": 1139806,
+          "cross_ns": 856689
+        }
+      ]
+    },
+    {
+      "k": 4,
+      "batch": 3,
+      "serial": {
+        "receipt_sha256": "774a9455ccbf6550497c8f3899495adac454a1b19c45953a075491a1f77a34cd",
+        "policy": "serial",
+        "elapsed_ns": 61064400,
+        "ttft_p99_ns": 39844771,
+        "tpot_p99_ns": 2181887.5,
+        "itl_p99_ns": 3741806,
+        "good_requests": 5,
+        "tokens_per_second": 1948.7622903033518,
+        "paired_steps": 0,
+        "host_blocks": 459,
+        "matrix_ops": 1304576,
+        "pim_macs": 398297088,
+        "commands": 35924,
+        "dispatch_windows": 0,
+        "max_quantum_ns": 527.416,
+        "refresh_misses": 0,
+        "kv_visibility_ticks": 307664000,
+        "overlap_us": 0.0,
+        "dram_read_mib": 42.2603759765625
+      },
+      "cross": {
+        "receipt_sha256": "b68b51e5b98c76188a19baf7e52027cac83b74d7b52b27b65e2b5d6d37dd4d2a",
+        "policy": "cross",
+        "elapsed_ns": 49649100,
+        "ttft_p99_ns": 28423329,
+        "tpot_p99_ns": 1680724.875,
+        "itl_p99_ns": 3153471,
+        "good_requests": 5,
+        "tokens_per_second": 2396.820888998995,
+        "paired_steps": 28,
+        "host_blocks": 279269,
+        "matrix_ops": 1304576,
+        "pim_macs": 398297088,
+        "commands": 35924,
+        "dispatch_windows": 28,
+        "max_quantum_ns": 527.416,
+        "refresh_misses": 0,
+        "kv_visibility_ticks": 307664000,
+        "overlap_us": 2254.572561,
+        "dram_read_mib": 42.3133544921875
+      },
+      "batch_histogram": {
+        "1": 15,
+        "2": 15,
+        "3": 23
+      },
+      "speedup": 1.2299195755814305,
+      "schedule_sha256": "de113bb743e6c8fdf70e49ce8ffea96505644f45991f05403085d7a1caa5b1f4",
+      "samples": [
+        {
+          "epoch": 7,
+          "rows": 19,
+          "batch": 1,
+          "kv": 15,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 804256,
+          "cross_ns": 536574
+        },
+        {
+          "epoch": 8,
+          "rows": 19,
+          "batch": 1,
+          "kv": 16,
+          "begin": 4,
+          "end": 8,
+          "serial_ns": 722338,
+          "cross_ns": 470645
+        },
+        {
+          "epoch": 9,
+          "rows": 19,
+          "batch": 1,
+          "kv": 17,
+          "begin": 8,
+          "end": 12,
+          "serial_ns": 728592,
+          "cross_ns": 475540
+        },
+        {
+          "epoch": 10,
+          "rows": 19,
+          "batch": 1,
+          "kv": 18,
+          "begin": 12,
+          "end": 16,
+          "serial_ns": 726248,
+          "cross_ns": 472327
+        },
+        {
+          "epoch": 11,
+          "rows": 19,
+          "batch": 1,
+          "kv": 19,
+          "begin": 16,
+          "end": 20,
+          "serial_ns": 726805,
+          "cross_ns": 473714
+        },
+        {
+          "epoch": 12,
+          "rows": 19,
+          "batch": 1,
+          "kv": 20,
+          "begin": 20,
+          "end": 24,
+          "serial_ns": 727849,
+          "cross_ns": 476175
+        },
+        {
+          "epoch": 13,
+          "rows": 19,
+          "batch": 1,
+          "kv": 21,
+          "begin": 24,
+          "end": 28,
+          "serial_ns": 1073509,
+          "cross_ns": 811795
+        },
+        {
+          "epoch": 14,
+          "rows": 31,
+          "batch": 2,
+          "kv": 21,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 1080284,
+          "cross_ns": 798449
+        },
+        {
+          "epoch": 15,
+          "rows": 31,
+          "batch": 2,
+          "kv": 22,
+          "begin": 4,
+          "end": 8,
+          "serial_ns": 1062113,
+          "cross_ns": 777338
+        },
+        {
+          "epoch": 16,
+          "rows": 31,
+          "batch": 2,
+          "kv": 23,
+          "begin": 8,
+          "end": 12,
+          "serial_ns": 1064277,
+          "cross_ns": 779209
+        },
+        {
+          "epoch": 17,
+          "rows": 31,
+          "batch": 2,
+          "kv": 24,
+          "begin": 12,
+          "end": 16,
+          "serial_ns": 1068142,
+          "cross_ns": 779736
+        },
+        {
+          "epoch": 18,
+          "rows": 31,
+          "batch": 2,
+          "kv": 25,
+          "begin": 16,
+          "end": 20,
+          "serial_ns": 1066764,
+          "cross_ns": 779157
+        },
+        {
+          "epoch": 19,
+          "rows": 31,
+          "batch": 2,
+          "kv": 26,
+          "begin": 20,
+          "end": 24,
+          "serial_ns": 1065659,
+          "cross_ns": 779514
+        },
+        {
+          "epoch": 20,
+          "rows": 31,
+          "batch": 2,
+          "kv": 27,
+          "begin": 24,
+          "end": 28,
+          "serial_ns": 1597240,
+          "cross_ns": 1307463
+        },
+        {
+          "epoch": 21,
+          "rows": 38,
+          "batch": 3,
+          "kv": 29,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 1697825,
+          "cross_ns": 1151484
+        },
+        {
+          "epoch": 22,
+          "rows": 38,
+          "batch": 3,
+          "kv": 30,
+          "begin": 4,
+          "end": 8,
+          "serial_ns": 1626333,
+          "cross_ns": 1114308
+        },
+        {
+          "epoch": 23,
+          "rows": 38,
+          "batch": 3,
+          "kv": 31,
+          "begin": 8,
+          "end": 12,
+          "serial_ns": 1625420,
+          "cross_ns": 1113952
+        },
+        {
+          "epoch": 24,
+          "rows": 38,
+          "batch": 3,
+          "kv": 32,
+          "begin": 12,
+          "end": 16,
+          "serial_ns": 1624966,
+          "cross_ns": 1111097
+        },
+        {
+          "epoch": 25,
+          "rows": 38,
+          "batch": 3,
+          "kv": 33,
+          "begin": 16,
+          "end": 20,
+          "serial_ns": 1629462,
+          "cross_ns": 1119721
+        },
+        {
+          "epoch": 26,
+          "rows": 38,
+          "batch": 3,
+          "kv": 34,
+          "begin": 20,
+          "end": 24,
+          "serial_ns": 1628592,
+          "cross_ns": 1122477
+        },
+        {
+          "epoch": 27,
+          "rows": 38,
+          "batch": 3,
+          "kv": 35,
+          "begin": 24,
+          "end": 28,
+          "serial_ns": 2230362,
+          "cross_ns": 1718045
+        },
+        {
+          "epoch": 28,
+          "rows": 53,
+          "batch": 3,
+          "kv": 37,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 1757057,
+          "cross_ns": 1158164
+        },
+        {
+          "epoch": 29,
+          "rows": 53,
+          "batch": 3,
+          "kv": 37,
+          "begin": 4,
+          "end": 8,
+          "serial_ns": 1689486,
+          "cross_ns": 1122997
+        },
+        {
+          "epoch": 30,
+          "rows": 53,
+          "batch": 3,
+          "kv": 37,
+          "begin": 8,
+          "end": 12,
+          "serial_ns": 1693600,
+          "cross_ns": 1126007
+        },
+        {
+          "epoch": 31,
+          "rows": 53,
+          "batch": 3,
+          "kv": 40,
+          "begin": 12,
+          "end": 16,
+          "serial_ns": 1710811,
+          "cross_ns": 1136923
+        },
+        {
+          "epoch": 32,
+          "rows": 53,
+          "batch": 3,
+          "kv": 40,
+          "begin": 16,
+          "end": 20,
+          "serial_ns": 1711776,
+          "cross_ns": 1141303
+        },
+        {
+          "epoch": 33,
+          "rows": 53,
+          "batch": 3,
+          "kv": 40,
+          "begin": 20,
+          "end": 24,
+          "serial_ns": 1710288,
+          "cross_ns": 1140925
+        },
+        {
+          "epoch": 34,
+          "rows": 53,
+          "batch": 3,
+          "kv": 40,
+          "begin": 24,
+          "end": 28,
+          "serial_ns": 2578666,
+          "cross_ns": 2010692
+        }
+      ]
+    },
+    {
+      "k": 4,
+      "batch": 4,
+      "serial": {
+        "receipt_sha256": "43052cb34eb24dd91602f0a3d0d66a6be0ce449c7b42f07c263debad171c376d",
+        "policy": "serial",
+        "elapsed_ns": 60779445,
+        "ttft_p99_ns": 42162674,
+        "tpot_p99_ns": 2093075.375,
+        "itl_p99_ns": 2934548,
+        "good_requests": 5,
+        "tokens_per_second": 1957.898760016647,
+        "paired_steps": 0,
+        "host_blocks": 640,
+        "matrix_ops": 1304576,
+        "pim_macs": 398297088,
+        "commands": 35532,
+        "dispatch_windows": 0,
+        "max_quantum_ns": 526.37,
+        "refresh_misses": 0,
+        "kv_visibility_ticks": 307664000,
+        "overlap_us": 0.0,
+        "dram_read_mib": 42.17059326171875
+      },
+      "cross": {
+        "receipt_sha256": "14b46696e550c5cd7a6a013fcc3e57c126c785890bf2c8b93fb7e7547d481a7a",
+        "policy": "cross",
+        "elapsed_ns": 49442121,
+        "ttft_p99_ns": 30834906,
+        "tpot_p99_ns": 1598106.625,
+        "itl_p99_ns": 2363191,
+        "good_requests": 5,
+        "tokens_per_second": 2406.854673568717,
+        "paired_steps": 28,
+        "host_blocks": 268216,
+        "matrix_ops": 1304576,
+        "pim_macs": 398297088,
+        "commands": 35532,
+        "dispatch_windows": 28,
+        "max_quantum_ns": 526.37,
+        "refresh_misses": 0,
+        "kv_visibility_ticks": 307664000,
+        "overlap_us": 2222.67178,
+        "dram_read_mib": 42.2254638671875
+      },
+      "batch_histogram": {
+        "1": 16,
+        "2": 15,
+        "3": 12,
+        "4": 8
+      },
+      "speedup": 1.2293049685307798,
+      "schedule_sha256": "8916f1247037a4cda037ca19427f23370d59e5237aa1dc2fdc2d713311cbc095",
+      "samples": [
+        {
+          "epoch": 7,
+          "rows": 19,
+          "batch": 1,
+          "kv": 15,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 804253,
+          "cross_ns": 533458
+        },
+        {
+          "epoch": 8,
+          "rows": 19,
+          "batch": 1,
+          "kv": 16,
+          "begin": 4,
+          "end": 8,
+          "serial_ns": 720254,
+          "cross_ns": 468094
+        },
+        {
+          "epoch": 9,
+          "rows": 19,
+          "batch": 1,
+          "kv": 17,
+          "begin": 8,
+          "end": 12,
+          "serial_ns": 729092,
+          "cross_ns": 472074
+        },
+        {
+          "epoch": 10,
+          "rows": 19,
+          "batch": 1,
+          "kv": 18,
+          "begin": 12,
+          "end": 16,
+          "serial_ns": 729412,
+          "cross_ns": 472700
+        },
+        {
+          "epoch": 11,
+          "rows": 19,
+          "batch": 1,
+          "kv": 19,
+          "begin": 16,
+          "end": 20,
+          "serial_ns": 727099,
+          "cross_ns": 475382
+        },
+        {
+          "epoch": 12,
+          "rows": 19,
+          "batch": 1,
+          "kv": 20,
+          "begin": 20,
+          "end": 24,
+          "serial_ns": 730430,
+          "cross_ns": 472911
+        },
+        {
+          "epoch": 13,
+          "rows": 19,
+          "batch": 1,
+          "kv": 21,
+          "begin": 24,
+          "end": 28,
+          "serial_ns": 1078737,
+          "cross_ns": 817159
+        },
+        {
+          "epoch": 14,
+          "rows": 31,
+          "batch": 2,
+          "kv": 21,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 1077822,
+          "cross_ns": 798164
+        },
+        {
+          "epoch": 15,
+          "rows": 31,
+          "batch": 2,
+          "kv": 22,
+          "begin": 4,
+          "end": 8,
+          "serial_ns": 1061633,
+          "cross_ns": 779523
+        },
+        {
+          "epoch": 16,
+          "rows": 31,
+          "batch": 2,
+          "kv": 23,
+          "begin": 8,
+          "end": 12,
+          "serial_ns": 1064582,
+          "cross_ns": 779795
+        },
+        {
+          "epoch": 17,
+          "rows": 31,
+          "batch": 2,
+          "kv": 24,
+          "begin": 12,
+          "end": 16,
+          "serial_ns": 1067450,
+          "cross_ns": 779249
+        },
+        {
+          "epoch": 18,
+          "rows": 31,
+          "batch": 2,
+          "kv": 25,
+          "begin": 16,
+          "end": 20,
+          "serial_ns": 1067063,
+          "cross_ns": 780411
+        },
+        {
+          "epoch": 19,
+          "rows": 31,
+          "batch": 2,
+          "kv": 26,
+          "begin": 20,
+          "end": 24,
+          "serial_ns": 1065368,
+          "cross_ns": 780041
+        },
+        {
+          "epoch": 20,
+          "rows": 31,
+          "batch": 2,
+          "kv": 27,
+          "begin": 24,
+          "end": 28,
+          "serial_ns": 1597446,
+          "cross_ns": 1309265
+        },
+        {
+          "epoch": 21,
+          "rows": 38,
+          "batch": 3,
+          "kv": 29,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 1688733,
+          "cross_ns": 1154269
+        },
+        {
+          "epoch": 22,
+          "rows": 38,
+          "batch": 3,
+          "kv": 30,
+          "begin": 4,
+          "end": 8,
+          "serial_ns": 1621839,
+          "cross_ns": 1114858
+        },
+        {
+          "epoch": 23,
+          "rows": 38,
+          "batch": 3,
+          "kv": 31,
+          "begin": 8,
+          "end": 12,
+          "serial_ns": 1618981,
+          "cross_ns": 1115895
+        },
+        {
+          "epoch": 24,
+          "rows": 38,
+          "batch": 3,
+          "kv": 32,
+          "begin": 12,
+          "end": 16,
+          "serial_ns": 1622758,
+          "cross_ns": 1114736
+        },
+        {
+          "epoch": 25,
+          "rows": 38,
+          "batch": 3,
+          "kv": 33,
+          "begin": 16,
+          "end": 20,
+          "serial_ns": 1621072,
+          "cross_ns": 1116175
+        },
+        {
+          "epoch": 26,
+          "rows": 38,
+          "batch": 3,
+          "kv": 34,
+          "begin": 20,
+          "end": 24,
+          "serial_ns": 1622629,
+          "cross_ns": 1119065
+        },
+        {
+          "epoch": 27,
+          "rows": 38,
+          "batch": 3,
+          "kv": 35,
+          "begin": 24,
+          "end": 28,
+          "serial_ns": 2225368,
+          "cross_ns": 1719100
+        },
+        {
+          "epoch": 28,
+          "rows": 53,
+          "batch": 4,
+          "kv": 37,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 2081156,
+          "cross_ns": 1499694
+        },
+        {
+          "epoch": 29,
+          "rows": 53,
+          "batch": 4,
+          "kv": 38,
+          "begin": 4,
+          "end": 8,
+          "serial_ns": 2022852,
+          "cross_ns": 1469725
+        },
+        {
+          "epoch": 30,
+          "rows": 53,
+          "batch": 4,
+          "kv": 39,
+          "begin": 8,
+          "end": 12,
+          "serial_ns": 2032321,
+          "cross_ns": 1470293
+        },
+        {
+          "epoch": 31,
+          "rows": 53,
+          "batch": 4,
+          "kv": 40,
+          "begin": 12,
+          "end": 16,
+          "serial_ns": 2043703,
+          "cross_ns": 1483135
+        },
+        {
+          "epoch": 32,
+          "rows": 53,
+          "batch": 4,
+          "kv": 41,
+          "begin": 16,
+          "end": 20,
+          "serial_ns": 2049074,
+          "cross_ns": 1484712
+        },
+        {
+          "epoch": 33,
+          "rows": 53,
+          "batch": 4,
+          "kv": 42,
+          "begin": 20,
+          "end": 24,
+          "serial_ns": 2055531,
+          "cross_ns": 1490267
+        },
+        {
+          "epoch": 34,
+          "rows": 53,
+          "batch": 4,
+          "kv": 43,
+          "begin": 24,
+          "end": 28,
+          "serial_ns": 2934041,
+          "cross_ns": 2362694
+        }
+      ]
+    }
+  ]
+}

@@ -37,14 +37,21 @@ def main():
     propose.add_argument("--ttft-slo-ms", type=float, help="single chunk planning target")
     propose.add_argument("--tpot-slo-ms", type=float, help="token interval planning target")
     propose.add_argument("--strict-channel-isolation", action="store_true")
+    propose.add_argument("--preserve-pairing", action="store_true",
+                         help="retain staggered dispatch windows when placing dedicated Decode replicas")
     propose.add_argument("--shared-l2", action="store_true")
     propose.add_argument("--replica-budget-bytes", action="append", type=int, help="repeat for several budgets")
     propose.add_argument("--benefits", type=Path, help="net avoided ns per projection and chunk")
     propose.add_argument("--profile", type=Path, help="paired serial/cross observations for this model")
     propose.add_argument("--shape-calibration", type=Path,
-                         help="use the 42 standalone Qwen2.5-7B timings for analytical ranking")
+                         help="analytical Qwen2.5-7B ranking with 42 standalone or 53 combined timings")
     propose.add_argument("--measured-only", action="store_true", help="require paired timing for each candidate")
     propose.add_argument("--verify", action="store_true", help="reserve logit and KV capture memory")
+    cadence = actions.add_parser("fit-cadence", help="choose a fixed K/B from matched TP4 service controls")
+    cadence.add_argument("--config", type=Path, required=True)
+    cadence.add_argument("--training", type=Path, required=True, help="audited training cohort JSON")
+    cadence.add_argument("--design", type=Path, required=True, help="fixed workload, SLO and candidate definitions")
+    cadence.add_argument("--out", type=Path, required=True, help="new deployment JSON")
     compile_model.add_argument("--out", type=Path, required=True, help="new bundle directory")
     compile_model.add_argument("--fast-runtime", action="store_true",
                                help="enable Depth-64 async ring, batched/GQA multi-vector PIM, and AVX10.2 Non-GEMM")
@@ -128,19 +135,24 @@ def main():
         command.set_defaults(**dict.fromkeys(defaults[command.prog]))
     a = parser.parse_args()
     try:
-        if a.action == "recommend":
+        if a.action == "fit-cadence":
+            from .cadence import fit_cadence
+            response = fit_cadence(normalize_config(read(a.config)), read(a.training), read(a.design))
+        elif a.action == "recommend":
             from .deployment import recommend, shape_costs
             response = recommend(normalize_config(read(a.config)), mem_gib=a.memory_gib, cores=a.cores,
                                  slots_required=a.slots, max_seq=a.max_seq, generation=a.generation,
                                  decode_batch=a.decode_batch, rows=a.rows, kv=a.kv, capture=a.verify,
                                  tpot_slo_ms=a.tpot_slo_ms, ttft_slo_ms=a.ttft_slo_ms,
                                  strict_channel_isolation=a.strict_channel_isolation,
+                                 preserve_pairing=a.preserve_pairing,
                                  latency_goal=a.latency_goal, private_l2=not a.shared_l2,
                                  measured_only=a.measured_only,
                                  costs=shape_costs(read(a.shape_calibration)) if a.shape_calibration else None,
                                  replica_budgets=a.replica_budget_bytes,
                                  benefits=read(a.benefits) if a.benefits else None,
                                  profile=read(a.profile) if a.profile else None)
+        if a.action in ("recommend", "fit-cadence"):
             with a.out.open("x", encoding="utf-8") as f:
                 json.dump(response, f, indent=2, allow_nan=False)
             print(json.dumps(dict(path=str(a.out), selected=response["selected"],
@@ -228,6 +240,8 @@ def main():
                 response = run(a.bundle, a.requests, a.out, verify=a.verify, **options)
             else:
                 from .replay import replay
+                if getattr(a, "stable_argv", False):
+                    options["stable_argv"] = True
                 response = replay(a.bundle, a.requests, a.out, **options)
         print(json.dumps(response, ensure_ascii=False, allow_nan=False, indent=2))
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:

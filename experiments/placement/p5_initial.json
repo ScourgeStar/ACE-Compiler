@@ -1,0 +1,104 @@
+{
+  "kind": "excluded_initial_attempt",
+  "source": {
+    "provenance_sha256": "db5f90610175b6ebd73cd8ce127874b260c545a0cb54010bc847a4c535a6d4fb",
+    "tools": {
+      "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+      "gem5.fast": "502feb04861e4ff558a03656da95f796ae7a7235ba1d33d3c688a4d3885f1410",
+      "se": "73c311334f494f31c891c9856927cc2d5bff83fca72fec1ca481cc69c72fdcdc",
+      "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+      "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+      "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+    },
+    "revision": "385b4bd36a68d8aa9bdb4660530f04b3b15fb29f",
+    "dirty": false,
+    "max_positions": 8192,
+    "driver_sha256": "bf7f618d1322ff67d078e05449e551cdb2d824a820434f0d7f1b54be62165696",
+    "runner_sha256": "685b089edacea43bfd73af61f60de6b9d7e8fb4aa677382097783b95b3524fc4",
+    "ddr": {
+      "ranks_per_channel": 2,
+      "banks_per_rank": 32,
+      "bank_groups_per_rank": 8,
+      "tREFI": 3900000,
+      "tRFC": 295000,
+      "pim_quantum_divisor": 8
+    }
+  },
+  "runs": [
+    {
+      "tag": "cal_pair_1x4_b1_s128_cross",
+      "log_sha256": "c9c9af6c57b2a935c62014473fe74385378ae9e20d97b73db55adb43c5c7c9a0",
+      "status": "MemWrite panic"
+    },
+    {
+      "tag": "cal_pair_1x4_b1_s128_serial",
+      "log_sha256": "059fcc59aac916541ff87b2d4528894e860ff87c955cf517054c31fcf1822648",
+      "status": "complete",
+      "path_bytes": 134,
+      "receipt_sha256": "5d0aa6559c006d79380cbaba9eb983dde43af2d0bfa214d261ae3ffe34765a7e",
+      "roi_2l_us": 55724.439,
+      "delta_pct": -0.012135608938113052
+    },
+    {
+      "tag": "cal_pair_1x4_b3_s128_cross",
+      "log_sha256": "d40e2178f29593a9ec8829b196b7fa4c81156e66da8f59321a2d7fa814d498a2",
+      "status": "complete",
+      "path_bytes": 134,
+      "receipt_sha256": "5cdf238e472d1caedf058db1969cd83762e032a38fcccadac016e08f1b41ea82",
+      "roi_2l_us": 56308.8645,
+      "delta_pct": -0.3984470331487633
+    },
+    {
+      "tag": "cal_pair_1x4_b3_s128_serial",
+      "log_sha256": "3d127605d72f846ee1d58b37d83a245f6c27ac5982a37193ea06fc13a935e832",
+      "status": "BaseCache"
+    },
+    {
+      "tag": "cal_pair_2x4_b1_s128_cross",
+      "log_sha256": "363750eb6a29c5392f82079ec2270069f60f4a69f656cabaf054128610271239",
+      "status": "segmentation fault"
+    },
+    {
+      "tag": "cal_pair_2x4_b1_s128_serial",
+      "log_sha256": "2230bc9f36c1bf610e04c2e5e130ac29ce700bcb769f638cecce408a926d6446",
+      "status": "BaseCache"
+    },
+    {
+      "tag": "cal_pair_2x4_b3_s128_cross",
+      "log_sha256": "6201e717d75c3320a4135459b3da1a71804d6d546f1031c52260deaa61f2708b",
+      "status": "complete",
+      "path_bytes": 134,
+      "receipt_sha256": "89397d009b42ea80dde85294495292149d600c8ee0b4b16c747d5f7749879a98",
+      "roi_2l_us": 48129.0695,
+      "delta_pct": -0.21894460270003302
+    },
+    {
+      "tag": "cal_pair_2x4_b3_s128_serial",
+      "log_sha256": "f3871e73f7c39c8e2b09ab70538cd529c491936cca5f2a40d804b77325f718e1",
+      "status": "complete",
+      "path_bytes": 134,
+      "receipt_sha256": "44f0661a8f7c8a096620c359edf9876c8349a266246b02cc4b34401c63b87390",
+      "roi_2l_us": 49781.6085,
+      "delta_pct": -0.1836069640056004
+    },
+    {
+      "tag": "cal_pair_2x4_b4_s128_cross",
+      "log_sha256": "5ef442412fa9e6361129b15a339ed8c7ed74c1c2fdf3dae27d63093dfb071af3",
+      "status": "segmentation fault"
+    },
+    {
+      "tag": "cal_pair_2x4_b4_s128_serial",
+      "log_sha256": "58c4ed0092122ecf44df7486e483715b6e8e8683fb2d3d05c4fd7ab8da1c0288",
+      "status": "complete",
+      "path_bytes": 134,
+      "receipt_sha256": "3c6bf33bbc9b67652d3e2feeb886cd2d8715f724daf006f653203205dd836baa",
+      "roi_2l_us": 51275.2785,
+      "delta_pct": -0.040849119912633736
+    },
+    {
+      "tag": "cal_pre_2x4_m16_pos0",
+      "log_sha256": "574687d869853fe96fa33a4f2fdc3e2fa1189e2ce288386e8e75593b4c447348",
+      "status": "Rename"
+    }
+  ]
+}

@@ -2,7 +2,8 @@
 
 编译器把 Prefill 的网格、权重布局、切片层数 K、最大 Decode 批量 B、调度线程和 Serial/Cross 阈值写入同一个模型包。ACE 对请求 A 的一个块执行 K 层时，PIM 可以推进已完成 Prefill 的其他请求。对同一请求，所有 Prompt 块完成后才能开始自回归 Decode。一个切片至多接纳一批 Decode，没有就绪请求时只运行 Prefill。
 
-- [验收记录及实验边界](../experiments/placement/P4_JOINT_VALIDATION.md)
+- [P5 实测、留出验证与实验边界](../experiments/placement/P5_VALIDATION.md)
+- [P4 验收记录](../experiments/placement/P4_JOINT_VALIDATION.md)
 - [切片、队列和事件格式](PREFILL_CADENCE.md)
 - [推荐器](../python/ace_compiler/deployment.py) 和 [运行时窗口重建](../python/ace_compiler/dispatch.py)
 
@@ -43,12 +44,13 @@ python3 -B -m ace_compiler recommend --config models/qwen2.5-7b.json \
 
 这里 KV=129 表示本轮追加后共 129 行，微基准的 `s_kv` 为追加前的 128 行。该命令检查 2,880 个可行候选，优先推荐单份共享、1×4、专用 Decode 线程、K=2、B=3。它是这个工作点的**待测方案**。SLO 和性能仍需独立回放。K、网格和 B 上限在部署时选定，运行时按实际 M、就绪批量和平均 KV 选择 Serial/Cross。当前没有逐请求改变 K 或迁移权重。
 
-三类输入可以分开使用。
+根据证据范围选择推荐输入。
 
 | 入口 | 作用 | 证据范围 |
 | --- | --- | --- |
 | 无额外输入 | 用 P3/P4 参考点、权重字节和带宽近似排序 | `analytical`，未知网格、其他模型的结果需实测 |
 | `--shape-calibration` | 导入 2 个 Prefill 尾块和 40 个独立 Decode 观测，按真实批量和上下文插值 | `analytical-with-standalone-costs`，限 28 层 Qwen2.5-7B 维度、私有 512 KiB L2、B≤4。两层乘 14，分组及复制布局借用双通道 Decode，1×4 以外不计配对收益 |
+| `--shape-calibration` 加载 P5 的 53 行文件 | 另外导入 8P 尾块及 5 对 Serial/Cross，分网格估计配对收益 | `analytical-with-2l-calibration`，只为 Shared、专用 Decode、64 行提供新的重叠系数。B2 借用 B3，候选的 `pair_anchor.borrowed_batch` 会记录该情况 |
 | `--profile` | 以相同模型、网格、布局、掩码、K、线程和 L2 拓扑的配对观测拟合阈值 | 精确匹配 M/B/KV 后以观测中位数校准整个块的时间，标为 `matched-profile`。再加 `--measured-only` 可排除其他候选 |
 
 `--measured-only` 只约束候选是否有配对观测。各切片的时间分配、排队和 token 间隔仍为模型估计。以下命令仅使用两层驱动的 3 对等工作量测量。两层画像不能用于 28 层模型。
@@ -61,6 +63,12 @@ python3 -B -m ace_compiler recommend --config "$w/pairs/config.json" \
 ```
 
 每个 M 桶（≤16、≤32、≤64）和 B 桶（1、2、≥3）各拟合一个单调阈值。候选阈值取 0 和观测 KV 加一，最小化训练点上 Serial 与 Cross 所选时间之和，平局选较小值。未观测的桶沿用编译器默认表。balanced、私有 L2、专用线程的默认阈值为零，所有合法配对都选 Cross。评估自适应收益时须保留同 K、同布局的固定 Cross 对照。
+
+## 保留并行窗口与固定 K/B
+
+在 `recommend` 上增加 `--preserve-pairing` 可以保护专用 Decode 线程的分层交错窗口。编译器在每个 K 下检查同一组宽的无副本布局。如果选择性复制导致原来的并发范围缩短或消失，就屏蔽会改变层读取通道的候选并重新解背包。无副本方案仍然参与排序。该选项不会强制复制，也不承诺更短的时延。[独立确认实验](../experiments/placement/P5_REPLICA.md)包含一组回退的输入。
+
+`fit-cadence` 为已有完整请求组对照的 TP4 合成模型选择固定 Cross 参数。它核对模型、工作量、请求组、门槛和计数，先要求所有训练请求均达标，再按总时长选最短的 K/B。与 `recommend` 的单块画像分开使用。该路径限定 4P+1D、2 GiB、私有 L2 和 Shared，构建时复核训练权重与 guest ELF。换工具链或模拟器后需要新证据。部署只接收不超过本次 KV 预留的请求。见 [P5 复现命令](../experiments/placement/P5_VALIDATION.md)。
 
 ## 搜索范围和约束
 

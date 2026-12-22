@@ -15,8 +15,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
@@ -144,14 +146,20 @@ def run_case(args, *, read_only=False):
             mapping.extend(["--pim-window-base", str(MEM_BYTES - WIN_BYTES)])
         elif place == "staggered":
             mapping.extend(["--pim-window-base", str((MEM_BYTES // 2) - (WIN_BYTES // 2))])
-        cmd = [
-            str(GEM5), "-d", str(outdir), str(SE), *mapping,
-            str(elf), *guest_args,
-        ]
-        with log.open("w") as f:
-            proc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT)
+        # Match the 46-byte absolute guest path of the retained shared P4
+        # driver. Both argv[0] and readlink("/proc/self/exe") affect SE startup.
+        # Symlinks resolve to the variable-length working tree path.
+        with TemporaryDirectory(dir="/tmp", prefix="ace-tp-calibrated-") as stage:
+            guest = Path(stage) / "qwen7b-tp-gem5"
+            shutil.copy(elf, guest)
+            if len(bytes(guest.resolve())) != 46 or digest(guest) != inputs["elf"]:
+                raise ValueError("unexpected staged TP executable or path length")
+            cmd = [str(GEM5), "-d", str(outdir), str(SE), *mapping, str(guest), *guest_args]
+            with log.open("x") as f:
+                proc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT)
         if proc.returncode != 0:
-            raise RuntimeError(f"7B TP run {tag} failed: {log.read_text(errors='replace')[-700:]}")
+            context = log.read_text(errors="replace").partition("--- BEGIN LIBC BACKTRACE ---")[0]
+            raise RuntimeError(f"7B TP run {tag} failed: {context[-440:]}")
     raw = read(summary_p)
     rc = raw.get("ring_counters", {})
     rm = raw.get("roi_metrics", {})
@@ -301,11 +309,16 @@ def main():
     build_drivers(root, cfg_path, {t[2] for t in tasks})
 
     print(f"Launching {len(tasks)} timing-only Qwen2.5-7B 2L TP gem5 O3 runs (--jobs {args.jobs})", flush=True)
-    results = []
+    results, failures = [], []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futs = [pool.submit(run_case, t) for t in tasks]
+        futs = {pool.submit(run_case, t): t[1] for t in tasks}
         for f in as_completed(futs):
-            r = f.result()
+            try:
+                r = f.result()
+            except Exception as exc:
+                failures.append(futs[f])
+                print(f"FAILED {futs[f]} {exc}", file=sys.stderr, flush=True)
+                continue
             results.append(r)
             pp = r["phase_prof"]
             print(
@@ -320,6 +333,10 @@ def main():
 
     results.sort(key=lambda x: x["tag"])
     out_json = cache.result_path(root, f"p4_7b_tp_{args.suite}", tasks)
+    if failures:
+        partial = out_json.with_suffix(".incomplete.json")
+        write(partial, dict(failed=sorted(failures), completed=results))
+        raise SystemExit(f"Missing {len(failures)} cases, incomplete report at {partial}")
     write(out_json, results)
     print(f"Saved {out_json}", flush=True)
 

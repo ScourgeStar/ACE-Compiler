@@ -1,0 +1,682 @@
+{
+  "design": {
+    "profile": "9e93367c616c24d82af716d9bb42c05d1b6685591829957106fc1f4d5db186ad",
+    "validation": "4747838c6b7e3081796f87d21cd99dee201aeac60e0c7031bc6d3fc0d0008e48",
+    "exploratory": "86e11207b2fc4856608097539a9e06d5c5fe8d072a5b05867511555f4ec30986",
+    "candidates": {
+      "baseline": {
+        "masks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "replica_bytes": 0,
+        "elf": "add8617c4a7da9d0aec28756a0060400e7bef281290eeabc6a9d696de9a6f6fe"
+      },
+      "measured": {
+        "masks": [
+          7,
+          0,
+          1,
+          10
+        ],
+        "replica_bytes": 36864,
+        "elf": "dd6cac796e3dfb52ae17a24723340e50994589f143d056f21c687ea684e6f0ae"
+      },
+      "byte_control": {
+        "masks": [
+          27,
+          0,
+          0,
+          0
+        ],
+        "replica_bytes": 36864,
+        "elf": "f0d0f5914543f7f3fbbeb199beb613dc6637e37cf2bf0ed51da456672ff23f60"
+      },
+      "guarded": {
+        "masks": [
+          15,
+          1,
+          0,
+          0
+        ],
+        "replica_bytes": 32768,
+        "elf": "f21299a0049f2ac75ab1c4f78f8ccb9c42c92648b099d9df48953aa343a48acc"
+      }
+    },
+    "cases": [
+      {
+        "seed": 1103,
+        "lengths": [
+          6,
+          16
+        ],
+        "inputs": "584651484c3df4965b1398b757cccbd050d08985472ab5cc6826e79a7f346630"
+      },
+      {
+        "seed": 2207,
+        "lengths": [
+          14,
+          9
+        ],
+        "inputs": "4dedfaa353c4160442abc1e25f1b71933de34954712247a89cf9c15ccf6ddb25"
+      },
+      {
+        "seed": 3301,
+        "lengths": [
+          8,
+          12
+        ],
+        "inputs": "26180c1b25180e86e79c1586b3deb0e68f5f5c73fbbf0c34bc3de59d6ec39f0d"
+      },
+      {
+        "seed": 4409,
+        "lengths": [
+          10,
+          14
+        ],
+        "inputs": "b8db027bbe6a6258d7bd39f2aba318c9d936130bb39cbf7f6452b0607b7ef9e2"
+      },
+      {
+        "seed": 5519,
+        "lengths": [
+          12,
+          10
+        ],
+        "inputs": "da98e2d58dac690fc8951c67aa7f35d4127e0881b290dfe35be6448d9ab45d24"
+      }
+    ],
+    "schedule": {
+      "slots": 2,
+      "policy": "cross",
+      "engine": "gem5",
+      "verify": true,
+      "decode_batch": 1,
+      "memory_gib": 2,
+      "pim_detail": true,
+      "pim_quantum_divisor": 8,
+      "pim_cacheable_io": true,
+      "num_cores": 2,
+      "private_l2": true,
+      "prefill_threads": 1,
+      "decode_thread": true,
+      "prefill_slice_layers": 2
+    },
+    "primary": "guarded",
+    "control": "baseline",
+    "metric": "paired_roi_ticks",
+    "selection": false
+  },
+  "design_sha256": "791e3295adaec236b7d3812b802da8c53b73557ddfc8fed916429b79a475532f",
+  "provenance": "95c32ccaf75222ac1c45158330df12eb821702c0a5bb11eee1d1bc7e6bd46545",
+  "revision": "385b4bd36a68d8aa9bdb4660530f04b3b15fb29f",
+  "dirty": true,
+  "tools": {
+    "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+    "gem5.fast": "502feb04861e4ff558a03656da95f796ae7a7235ba1d33d3c688a4d3885f1410",
+    "se": "73c311334f494f31c891c9856927cc2d5bff83fca72fec1ca481cc69c72fdcdc",
+    "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+    "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+    "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+  },
+  "driver": "21262841af64b108decabb21f17f0b5b4fe3d18f19515b2624a2623cc98b5fa7",
+  "audit": "453bde57dc9d87bf905bed224651f55baaf395c4ef2a7e7e1be467cc1c7c2346",
+  "groups": [
+    {
+      "seed": 1103,
+      "work": {
+        "requests": "25b3600016d867f314d65c8fb04f1f1e761bebaa121fe147a079a6643f26c73e",
+        "output": "081900ac41347bc0e6af7f7354d3f1a9b7001b6be5e4a02e1294419615b76a9a",
+        "events": "2809ea3ef27157f3bd4f6a7d8f09badeae4a0db7626630aecbc0e78d58c15f03",
+        "matrix_ops": 9216,
+        "pim_macs": 302592,
+        "commands": 88,
+        "chunks": 2,
+        "decode_steps": 2
+      },
+      "rows": {
+        "baseline": {
+          "masks": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 0,
+          "elf": "add8617c4a7da9d0aec28756a0060400e7bef281290eeabc6a9d696de9a6f6fe",
+          "sde": "6b1eb0bdced7ba2b28bce876513ddf1bbb88fa1f610307e4624b7044ace17ab5",
+          "receipt": "5e7bd84ab69e85d14916760440d670ec2badb325cc6d1bde0e7992545e68d69b",
+          "roi_ticks": 389650500,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7192127,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1088000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 2,
+          "host_read_bytes": 543360,
+          "max_abs_logits": 7.450580596923828e-09,
+          "max_abs_kv": 0.0
+        },
+        "measured": {
+          "masks": [
+            7,
+            0,
+            1,
+            10
+          ],
+          "replica_bytes": 36864,
+          "elf": "dd6cac796e3dfb52ae17a24723340e50994589f143d056f21c687ea684e6f0ae",
+          "sde": "00dcbf5d97b8b16c56a963167eb728dca837cbd1c4c6994d5ad35353000d06df",
+          "receipt": "be989b951a592e0bf51dcced72eaa43f692003ec3191844b3343bb1d5a3db54d",
+          "roi_ticks": 408922000,
+          "dispatch_windows": 2,
+          "paired_steps": 1,
+          "overlap_ticks": 3471169,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1088000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 517248,
+          "max_abs_logits": 7.450580596923828e-09,
+          "max_abs_kv": 0.0
+        },
+        "byte_control": {
+          "masks": [
+            27,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 36864,
+          "elf": "f0d0f5914543f7f3fbbeb199beb613dc6637e37cf2bf0ed51da456672ff23f60",
+          "sde": "129445e9e0b3ffc480dc3d9786e987de099507dd72f4cbca001c19ee352c936a",
+          "receipt": "ab8a96ed9ca143d13b49e81a11ab19db357cc87bc9e11988fa07200f926cd3d7",
+          "roi_ticks": 387528000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 6965784,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1088000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 521216,
+          "max_abs_logits": 7.450580596923828e-09,
+          "max_abs_kv": 0.0
+        },
+        "guarded": {
+          "masks": [
+            15,
+            1,
+            0,
+            0
+          ],
+          "replica_bytes": 32768,
+          "elf": "f21299a0049f2ac75ab1c4f78f8ccb9c42c92648b099d9df48953aa343a48acc",
+          "sde": "1faf95c6e0e5df66d609ad210d3f7a7310d320c54d022611b559d52295046a23",
+          "receipt": "24c9975aa27f135a4af87f575cd4ce942e9895551709bc4ceddfcb2a81c394c7",
+          "roi_ticks": 386979000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 6950785,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1088000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 515328,
+          "max_abs_logits": 7.450580596923828e-09,
+          "max_abs_kv": 0.0
+        }
+      }
+    },
+    {
+      "seed": 2207,
+      "work": {
+        "requests": "cafcac2b14f5876386a04ae7e8cf129af06f41879cb743390490b214d25ea428",
+        "output": "de6d22c310d5f5589e306b70ce2029c0f6a7f8af292f1907224cb30a1bac96be",
+        "events": "0fb338a77c4f45274a2b789d4422a2afc5883373463d4e0cd9fa663013dc8201",
+        "matrix_ops": 9216,
+        "pim_macs": 310784,
+        "commands": 88,
+        "chunks": 2,
+        "decode_steps": 2
+      },
+      "rows": {
+        "baseline": {
+          "masks": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 0,
+          "elf": "add8617c4a7da9d0aec28756a0060400e7bef281290eeabc6a9d696de9a6f6fe",
+          "sde": "6b1eb0bdced7ba2b28bce876513ddf1bbb88fa1f610307e4624b7044ace17ab5",
+          "receipt": "c3832bab2168c0a0de6c6f88761f40c96473b34e631c12d3d6df7757eb819774",
+          "roi_ticks": 392658000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7812234,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1120000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 549824,
+          "max_abs_logits": 2.9802322387695312e-08,
+          "max_abs_kv": 0.0
+        },
+        "measured": {
+          "masks": [
+            7,
+            0,
+            1,
+            10
+          ],
+          "replica_bytes": 36864,
+          "elf": "dd6cac796e3dfb52ae17a24723340e50994589f143d056f21c687ea684e6f0ae",
+          "sde": "00dcbf5d97b8b16c56a963167eb728dca837cbd1c4c6994d5ad35353000d06df",
+          "receipt": "bd7aa6c3dc4a5da0f2cbed86fdc180fb6afc6c3552d4f26269a05108d2d767db",
+          "roi_ticks": 414579000,
+          "dispatch_windows": 2,
+          "paired_steps": 1,
+          "overlap_ticks": 3856324,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1120000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 515712,
+          "max_abs_logits": 2.9802322387695312e-08,
+          "max_abs_kv": 0.0
+        },
+        "byte_control": {
+          "masks": [
+            27,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 36864,
+          "elf": "f0d0f5914543f7f3fbbeb199beb613dc6637e37cf2bf0ed51da456672ff23f60",
+          "sde": "129445e9e0b3ffc480dc3d9786e987de099507dd72f4cbca001c19ee352c936a",
+          "receipt": "1981aeb93f08e98c67e11c61f821ed0775ff944396e32585eb25e370707bbd15",
+          "roi_ticks": 393369500,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7381141,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1120000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 524992,
+          "max_abs_logits": 2.9802322387695312e-08,
+          "max_abs_kv": 0.0
+        },
+        "guarded": {
+          "masks": [
+            15,
+            1,
+            0,
+            0
+          ],
+          "replica_bytes": 32768,
+          "elf": "f21299a0049f2ac75ab1c4f78f8ccb9c42c92648b099d9df48953aa343a48acc",
+          "sde": "1faf95c6e0e5df66d609ad210d3f7a7310d320c54d022611b559d52295046a23",
+          "receipt": "7119fd18f9b38c76ae725ed5ed01aa8badb694cb002cf96d6fa53e9911f873a0",
+          "roi_ticks": 391963000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7796301,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1120000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 513920,
+          "max_abs_logits": 2.9802322387695312e-08,
+          "max_abs_kv": 0.0
+        }
+      }
+    },
+    {
+      "seed": 3301,
+      "work": {
+        "requests": "2de5fc9db346ddd726ecae0e715659267858b4815ab7475453c4f3e20d661782",
+        "output": "93b6c90ded77bbcb171f4c4e155660aad00ed81b990b183a8b0c06745ec8619a",
+        "events": "a28860ec17e8ec852b649d6ef48492087b0b72267cbbac86521b86fe5f4a461f",
+        "matrix_ops": 9216,
+        "pim_macs": 304640,
+        "commands": 88,
+        "chunks": 2,
+        "decode_steps": 2
+      },
+      "rows": {
+        "baseline": {
+          "masks": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 0,
+          "elf": "add8617c4a7da9d0aec28756a0060400e7bef281290eeabc6a9d696de9a6f6fe",
+          "sde": "6b1eb0bdced7ba2b28bce876513ddf1bbb88fa1f610307e4624b7044ace17ab5",
+          "receipt": "c35304e45e5da6caaaaa7fcc2548fbe0a41d9bff9e92a9d9f470281c6eecb6e0",
+          "roi_ticks": 375973000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7053533,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1024000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 522816,
+          "max_abs_logits": 0.0,
+          "max_abs_kv": 0.0
+        },
+        "measured": {
+          "masks": [
+            7,
+            0,
+            1,
+            10
+          ],
+          "replica_bytes": 36864,
+          "elf": "dd6cac796e3dfb52ae17a24723340e50994589f143d056f21c687ea684e6f0ae",
+          "sde": "00dcbf5d97b8b16c56a963167eb728dca837cbd1c4c6994d5ad35353000d06df",
+          "receipt": "171e3c185bd727ab578a04d0801393d0556fab91487e9f02b5b774cd60cc91fd",
+          "roi_ticks": 397589000,
+          "dispatch_windows": 2,
+          "paired_steps": 1,
+          "overlap_ticks": 3585015,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1024000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 521408,
+          "max_abs_logits": 0.0,
+          "max_abs_kv": 0.0
+        },
+        "byte_control": {
+          "masks": [
+            27,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 36864,
+          "elf": "f0d0f5914543f7f3fbbeb199beb613dc6637e37cf2bf0ed51da456672ff23f60",
+          "sde": "129445e9e0b3ffc480dc3d9786e987de099507dd72f4cbca001c19ee352c936a",
+          "receipt": "f2cec2254b7717cf9b4121faa937071d8ce06865e92362d18ea8fa581f6320cf",
+          "roi_ticks": 375846000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7472554,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1024000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 526144,
+          "max_abs_logits": 0.0,
+          "max_abs_kv": 0.0
+        },
+        "guarded": {
+          "masks": [
+            15,
+            1,
+            0,
+            0
+          ],
+          "replica_bytes": 32768,
+          "elf": "f21299a0049f2ac75ab1c4f78f8ccb9c42c92648b099d9df48953aa343a48acc",
+          "sde": "1faf95c6e0e5df66d609ad210d3f7a7310d320c54d022611b559d52295046a23",
+          "receipt": "f9322adc8b0ca69253bb96dc3e5f5732c1974483cb0622a35c7a1b890af5c45e",
+          "roi_ticks": 375555000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7524840,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1024000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 85,
+          "host_read_bytes": 521344,
+          "max_abs_logits": 0.0,
+          "max_abs_kv": 0.0
+        }
+      }
+    },
+    {
+      "seed": 4409,
+      "work": {
+        "requests": "6451cc2c40f5e28171791df7217e19d9e033d931ed333e3f9773f3f9d7972b28",
+        "output": "c31ac3160d2e3d1222a44990b6cfdb358cc828c523f59f3b88cb0b34fb79c509",
+        "events": "232d02a8ab43a7bb35dd34b992e919c0f8ca59ae24adb33347f10a63556d1a57",
+        "matrix_ops": 9216,
+        "pim_macs": 306688,
+        "commands": 88,
+        "chunks": 2,
+        "decode_steps": 2
+      },
+      "rows": {
+        "baseline": {
+          "masks": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 0,
+          "elf": "add8617c4a7da9d0aec28756a0060400e7bef281290eeabc6a9d696de9a6f6fe",
+          "sde": "6b1eb0bdced7ba2b28bce876513ddf1bbb88fa1f610307e4624b7044ace17ab5",
+          "receipt": "22ccd28a52eb396f01aed8bcdc5ac829ac955e4a54ae9301e66f8e4960cefda3",
+          "roi_ticks": 393498000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7614232,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1152000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 2,
+          "host_read_bytes": 532096,
+          "max_abs_logits": 7.450580596923828e-09,
+          "max_abs_kv": 0.0
+        },
+        "measured": {
+          "masks": [
+            7,
+            0,
+            1,
+            10
+          ],
+          "replica_bytes": 36864,
+          "elf": "dd6cac796e3dfb52ae17a24723340e50994589f143d056f21c687ea684e6f0ae",
+          "sde": "00dcbf5d97b8b16c56a963167eb728dca837cbd1c4c6994d5ad35353000d06df",
+          "receipt": "143bb9883328b7938ba36170424941b9e9768faa93edce659c73f39db5836ec1",
+          "roi_ticks": 415058500,
+          "dispatch_windows": 2,
+          "paired_steps": 1,
+          "overlap_ticks": 3746060,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1152000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 531200,
+          "max_abs_logits": 7.450580596923828e-09,
+          "max_abs_kv": 0.0
+        },
+        "byte_control": {
+          "masks": [
+            27,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 36864,
+          "elf": "f0d0f5914543f7f3fbbeb199beb613dc6637e37cf2bf0ed51da456672ff23f60",
+          "sde": "129445e9e0b3ffc480dc3d9786e987de099507dd72f4cbca001c19ee352c936a",
+          "receipt": "9bcf191b2ead12ffc000634c802e1e390e035b638a8f8b17bd26a2ecceec5c75",
+          "roi_ticks": 393338000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7660731,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1152000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 529472,
+          "max_abs_logits": 7.450580596923828e-09,
+          "max_abs_kv": 0.0
+        },
+        "guarded": {
+          "masks": [
+            15,
+            1,
+            0,
+            0
+          ],
+          "replica_bytes": 32768,
+          "elf": "f21299a0049f2ac75ab1c4f78f8ccb9c42c92648b099d9df48953aa343a48acc",
+          "sde": "1faf95c6e0e5df66d609ad210d3f7a7310d320c54d022611b559d52295046a23",
+          "receipt": "2624181011f669209025943da1ed1688ffb5b43b11190969c742d10aaba18dd8",
+          "roi_ticks": 392532000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7677660,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1152000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 527616,
+          "max_abs_logits": 7.450580596923828e-09,
+          "max_abs_kv": 0.0
+        }
+      }
+    },
+    {
+      "seed": 5519,
+      "work": {
+        "requests": "3149e0c7964be3d62654ae42e3d33a29aeba9057fdf7b909b3b642b8f2946efa",
+        "output": "1e25fd8388f666e36ffcca14ab2518dac2f374b22f8cc21195d90758c326a4db",
+        "events": "4e9a88f2009ef1209e351b7ff2c3375d90f0afb76abfa04056cf46b028400f19",
+        "matrix_ops": 9216,
+        "pim_macs": 308736,
+        "commands": 88,
+        "chunks": 2,
+        "decode_steps": 2
+      },
+      "rows": {
+        "baseline": {
+          "masks": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 0,
+          "elf": "add8617c4a7da9d0aec28756a0060400e7bef281290eeabc6a9d696de9a6f6fe",
+          "sde": "6b1eb0bdced7ba2b28bce876513ddf1bbb88fa1f610307e4624b7044ace17ab5",
+          "receipt": "62b2382a81209a3636591c7bb90745f64bc02268faf377ba2ac8fc11580d8f77",
+          "roi_ticks": 384875000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7318469,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1088000,
+          "max_quantum_ticks": 351260,
+          "refresh_misses": 0,
+          "host_blocks": 124,
+          "host_read_bytes": 527936,
+          "max_abs_logits": 0.0,
+          "max_abs_kv": 0.0
+        },
+        "measured": {
+          "masks": [
+            7,
+            0,
+            1,
+            10
+          ],
+          "replica_bytes": 36864,
+          "elf": "dd6cac796e3dfb52ae17a24723340e50994589f143d056f21c687ea684e6f0ae",
+          "sde": "00dcbf5d97b8b16c56a963167eb728dca837cbd1c4c6994d5ad35353000d06df",
+          "receipt": "452ad3f1157a766534c140298519b587745d2da54aa16e0b1e8aecd8cec12d75",
+          "roi_ticks": 407991000,
+          "dispatch_windows": 2,
+          "paired_steps": 1,
+          "overlap_ticks": 3512328,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1088000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 527360,
+          "max_abs_logits": 0.0,
+          "max_abs_kv": 0.0
+        },
+        "byte_control": {
+          "masks": [
+            27,
+            0,
+            0,
+            0
+          ],
+          "replica_bytes": 36864,
+          "elf": "f0d0f5914543f7f3fbbeb199beb613dc6637e37cf2bf0ed51da456672ff23f60",
+          "sde": "129445e9e0b3ffc480dc3d9786e987de099507dd72f4cbca001c19ee352c936a",
+          "receipt": "f7525a776e668dc84492f7cb12b36ad3a3b454343e168f59184daa35e0fd1433",
+          "roi_ticks": 386937500,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7236725,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1088000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 524992,
+          "max_abs_logits": 0.0,
+          "max_abs_kv": 0.0
+        },
+        "guarded": {
+          "masks": [
+            15,
+            1,
+            0,
+            0
+          ],
+          "replica_bytes": 32768,
+          "elf": "f21299a0049f2ac75ab1c4f78f8ccb9c42c92648b099d9df48953aa343a48acc",
+          "sde": "1faf95c6e0e5df66d609ad210d3f7a7310d320c54d022611b559d52295046a23",
+          "receipt": "aa5045af033cb5a8d0ce8b47d308e33d152b9ffd164873147ef9791ccb4ac251",
+          "roi_ticks": 386358000,
+          "dispatch_windows": 4,
+          "paired_steps": 2,
+          "overlap_ticks": 7563087,
+          "rank_jobs": 144,
+          "kv_visibility_ticks": 1088000,
+          "max_quantum_ticks": 339460,
+          "refresh_misses": 0,
+          "host_blocks": 0,
+          "host_read_bytes": 525056,
+          "max_abs_logits": 0.0,
+          "max_abs_kv": 0.0
+        }
+      }
+    }
+  ]
+}

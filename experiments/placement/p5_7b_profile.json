@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "model_sha256": "ea4e220109fa05a8c4a71b42981b4be4c34d84a056658e724b4449c2c6bd9049",
+  "source": {
+    "timings_sha256": "8dbe3146f7306b74a1abd2f9d84d176f2f320b1c5aa76a726238ce38fa1aa198",
+    "kind": "gem5_2l_timing_only",
+    "dram": "ddr5_4ch",
+    "kv_definition": "s_kv + 1, including current input",
+    "layers": 2,
+    "provenance_sha256": "a1ef977a15067600e59a6f747cf0b0cd3a4e5ca9a05b23de76a169960866573a",
+    "tools": {
+      "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+      "gem5.fast": "502feb04861e4ff558a03656da95f796ae7a7235ba1d33d3c688a4d3885f1410",
+      "se": "73c311334f494f31c891c9856927cc2d5bff83fca72fec1ca481cc69c72fdcdc",
+      "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+      "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+      "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+    }
+  },
+  "points": [
+    {
+      "grid": "1x4",
+      "k": 0,
+      "batch": 1,
+      "rows": 64,
+      "kv": 129,
+      "serial_ms": 55.7176765,
+      "cross_ms": 55.0302225,
+      "private_l2": true,
+      "decode_thread": true,
+      "placement": "shared",
+      "group_size": 1,
+      "replica_bytes": 0,
+      "source_tags": [
+        "cal_pair_1x4_b1_s128_serial",
+        "cal_pair_1x4_b1_s128_cross"
+      ]
+    },
+    {
+      "grid": "1x4",
+      "k": 0,
+      "batch": 3,
+      "rows": 64,
+      "kv": 129,
+      "serial_ms": 58.0407365,
+      "cross_ms": 56.0845035,
+      "private_l2": true,
+      "decode_thread": true,
+      "placement": "shared",
+      "group_size": 1,
+      "replica_bytes": 0,
+      "source_tags": [
+        "cal_pair_1x4_b3_s128_serial",
+        "cal_pair_1x4_b3_s128_cross"
+      ]
+    },
+    {
+      "grid": "2x4",
+      "k": 0,
+      "batch": 1,
+      "rows": 64,
+      "kv": 129,
+      "serial_ms": 47.447382499999996,
+      "cross_ms": 47.026340499999996,
+      "private_l2": true,
+      "decode_thread": true,
+      "placement": "shared",
+      "group_size": 1,
+      "replica_bytes": 0,
+      "source_tags": [
+        "cal_pair_2x4_b1_s128_serial",
+        "cal_pair_2x4_b1_s128_cross"
+      ]
+    },
+    {
+      "grid": "2x4",
+      "k": 0,
+      "batch": 3,
+      "rows": 64,
+      "kv": 129,
+      "serial_ms": 49.690205999999996,
+      "cross_ms": 48.0236935,
+      "private_l2": true,
+      "decode_thread": true,
+      "placement": "shared",
+      "group_size": 1,
+      "replica_bytes": 0,
+      "source_tags": [
+        "cal_pair_2x4_b3_s128_serial",
+        "cal_pair_2x4_b3_s128_cross"
+      ]
+    },
+    {
+      "grid": "2x4",
+      "k": 0,
+      "batch": 4,
+      "rows": 64,
+      "kv": 129,
+      "serial_ms": 51.254332999999995,
+      "cross_ms": 48.989923000000005,
+      "private_l2": true,
+      "decode_thread": true,
+      "placement": "shared",
+      "group_size": 1,
+      "replica_bytes": 0,
+      "source_tags": [
+        "cal_pair_2x4_b4_s128_serial",
+        "cal_pair_2x4_b4_s128_cross"
+      ]
+    }
+  ]
+}

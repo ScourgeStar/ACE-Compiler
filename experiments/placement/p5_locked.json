@@ -1,0 +1,12 @@
+{
+  "objective": "all_good_then_min_elapsed_cross",
+  "k": 4,
+  "batch": 4,
+  "policy": "cross",
+  "train_sha256": "c1a82c056809e84e3396c513b0b511abdd40f26dda7d651bc78ea4cc3cd50e59",
+  "baseline": {
+    "k": 2,
+    "batch": 3,
+    "policy": "cross"
+  }
+}

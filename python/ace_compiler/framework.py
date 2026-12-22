@@ -116,6 +116,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
                 and group_size == 1 and layer_skew is None and tensor_parallel == 1,
                 "deployment owns weight placement and tensor parallelism")
         deployment = validate_deployment(cfg, deployment)
+        if "training" in deployment["inputs"]:
+            require(not skip_weights and not model, "matched cadence requires the synthetic training weights")
         pl = deployment["placement"]
         placement, tensor_parallel = pl["policy"], deployment["tensor_parallel"]
         group_size, layer_skew = pl.get("group_size", 1), pl.get("layer_skew")
@@ -193,6 +195,11 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     if fast_runtime:
         manifest["fast_runtime"] = True
     if deployment is not None:
+        if "training" in deployment["inputs"]:
+            training = deployment["inputs"]["training"]
+            require(training["weights_sha256"] == manifest["sha256"]["weights.bin"]
+                    and training["elf_sha256"] == manifest["sha256"]["ace-gem5"],
+                    "cadence training weights or guest executable changed")
         manifest["deployment_version"] = deployment["version"]
     if tensor:
         manifest["tensor_parallel"] = tensor_parallel

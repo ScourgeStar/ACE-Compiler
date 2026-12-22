@@ -12,6 +12,9 @@
 
 ## Documentation
 
+- [P5 validation and scheduling results, including the 7B numerical check](experiments/placement/P5_VALIDATION.md)
+- [Preserving concurrent dispatch during replica selection](experiments/placement/P5_REPLICA.md)
+- [Trace tuning and held-out comparisons](experiments/placement/P5_TRACE_TUNING.md)
 - [Joint deployment search, compilation and runtime dispatch](docs/JOINT_DEPLOYMENT.md)
 - [Validation, measured capacity tradeoffs and open experiments](experiments/placement/P4_JOINT_VALIDATION.md)
 - [Calibrated 28-layer service projections and assumptions](experiments/placement/P4_PROJECTION.md)

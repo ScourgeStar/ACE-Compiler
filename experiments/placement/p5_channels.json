@@ -1,0 +1,3163 @@
+{
+  "version": 1,
+  "ddr": {
+    "ranks_per_channel": 2,
+    "banks_per_rank": 32,
+    "bank_groups_per_rank": 8,
+    "tREFI": 3900000,
+    "tRFC": 295000,
+    "pim_quantum_divisor": 8
+  },
+  "rows": {
+    "cal_pair_1x4_b1_s128_cross": {
+      "receipt_sha256": "8976ed930ac6be9f486664b3a16e5765dc991b4e2498f98562176a56c7a225a1",
+      "ticks": 55030222500,
+      "pimRefreshCount": [
+        28222,
+        28222,
+        28222,
+        28222
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        110752,
+        118339,
+        114946,
+        114409
+      ],
+      "pimMaxQuantumTicks": [
+        522292,
+        538624,
+        518091,
+        519651
+      ],
+      "pimOpsSubmitted": [
+        45,
+        45,
+        45,
+        45
+      ],
+      "pimChunksCompleted": [
+        45,
+        45,
+        45,
+        45
+      ],
+      "pimQuantaCompleted": [
+        7998,
+        7998,
+        7998,
+        7998
+      ],
+      "pimMacOps": [
+        116988928,
+        116988928,
+        116981760,
+        116981760
+      ],
+      "pimWaitHostTicks": [
+        232733324,
+        231354735,
+        228230476,
+        230427246
+      ],
+      "pimWaitRefreshTicks": [
+        658746440,
+        662280418,
+        661208121,
+        658203303
+      ],
+      "hostPktsBlockedByPim": [
+        231216,
+        242146,
+        231366,
+        234079
+      ]
+    },
+    "cal_pair_1x4_b1_s128_serial": {
+      "receipt_sha256": "8f015d66919a6c4ade95d2f458ab61bcee59129f7549ef3cc680b88cf9ac64f4",
+      "ticks": 55717676500,
+      "pimRefreshCount": [
+        28574,
+        28574,
+        28574,
+        28574
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        109339,
+        105752,
+        100856,
+        116988
+      ],
+      "pimMaxQuantumTicks": [
+        496468,
+        496468,
+        496468,
+        496468
+      ],
+      "pimOpsSubmitted": [
+        45,
+        45,
+        45,
+        45
+      ],
+      "pimChunksCompleted": [
+        45,
+        45,
+        45,
+        45
+      ],
+      "pimQuantaCompleted": [
+        7998,
+        7998,
+        7998,
+        7998
+      ],
+      "pimMacOps": [
+        116988928,
+        116988928,
+        116981760,
+        116981760
+      ],
+      "pimWaitHostTicks": [
+        34090,
+        52789,
+        29090,
+        29090
+      ],
+      "pimWaitRefreshTicks": [
+        518448375,
+        518381522,
+        518454178,
+        518486376
+      ],
+      "hostPktsBlockedByPim": [
+        1,
+        0,
+        1,
+        1
+      ]
+    },
+    "cal_pair_1x4_b3_s128_cross": {
+      "receipt_sha256": "1fc1827afa9a7c5c2976e70de9b7cb496a9d3371d3a72692d8d202a47c6466d9",
+      "ticks": 56084503500,
+      "pimRefreshCount": [
+        28762,
+        28762,
+        28762,
+        28762
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        98443,
+        111061,
+        110648,
+        109488
+      ],
+      "pimMaxQuantumTicks": [
+        545119,
+        517521,
+        551987,
+        541074
+      ],
+      "pimOpsSubmitted": [
+        81,
+        81,
+        81,
+        81
+      ],
+      "pimChunksCompleted": [
+        81,
+        81,
+        81,
+        81
+      ],
+      "pimQuantaCompleted": [
+        12583,
+        12583,
+        12583,
+        12583
+      ],
+      "pimMacOps": [
+        350966784,
+        350966784,
+        350945280,
+        350945280
+      ],
+      "pimWaitHostTicks": [
+        398555956,
+        400274940,
+        405089643,
+        401921866
+      ],
+      "pimWaitRefreshTicks": [
+        1101901231,
+        1102914880,
+        1097060424,
+        1100619954
+      ],
+      "hostPktsBlockedByPim": [
+        437021,
+        424174,
+        444823,
+        456140
+      ]
+    },
+    "cal_pair_1x4_b3_s128_serial": {
+      "receipt_sha256": "0b9ab76a4c446ef8f78161695c7507987882470119e87775435253a3032b7df0",
+      "ticks": 58040736500,
+      "pimRefreshCount": [
+        29764,
+        29764,
+        29764,
+        29764
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        94929,
+        103350,
+        113988,
+        114339
+      ],
+      "pimMaxQuantumTicks": [
+        548752,
+        548752,
+        545252,
+        545252
+      ],
+      "pimOpsSubmitted": [
+        81,
+        81,
+        81,
+        81
+      ],
+      "pimChunksCompleted": [
+        81,
+        81,
+        81,
+        81
+      ],
+      "pimQuantaCompleted": [
+        12583,
+        12583,
+        12583,
+        12583
+      ],
+      "pimMacOps": [
+        350966784,
+        350966784,
+        350945280,
+        350945280
+      ],
+      "pimWaitHostTicks": [
+        119538,
+        166351,
+        75903,
+        142784
+      ],
+      "pimWaitRefreshTicks": [
+        895986090,
+        866022028,
+        901731124,
+        901531228
+      ],
+      "hostPktsBlockedByPim": [
+        4,
+        2,
+        5,
+        7
+      ]
+    },
+    "cal_pair_2x4_b1_s128_cross": {
+      "receipt_sha256": "c3db9135afb8f1231488178db65cd0f4b328c61eb4a1043066e690452aa3fd56",
+      "ticks": 47026340500,
+      "pimRefreshCount": [
+        24116,
+        24116,
+        24116,
+        24116
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        86737,
+        87745,
+        95856,
+        89135
+      ],
+      "pimMaxQuantumTicks": [
+        513919,
+        514965,
+        517195,
+        517859
+      ],
+      "pimOpsSubmitted": [
+        45,
+        45,
+        45,
+        45
+      ],
+      "pimChunksCompleted": [
+        45,
+        45,
+        45,
+        45
+      ],
+      "pimQuantaCompleted": [
+        7998,
+        7998,
+        7998,
+        7998
+      ],
+      "pimMacOps": [
+        116988928,
+        116988928,
+        116981760,
+        116981760
+      ],
+      "pimWaitHostTicks": [
+        366875870,
+        369229475,
+        367422422,
+        368369432
+      ],
+      "pimWaitRefreshTicks": [
+        723529230,
+        720071173,
+        724278477,
+        723840228
+      ],
+      "hostPktsBlockedByPim": [
+        718300,
+        747174,
+        707808,
+        712411
+      ]
+    },
+    "cal_pair_2x4_b1_s128_serial": {
+      "receipt_sha256": "83ab9143fd2c03740c9bfe1f9b3a754ff71050f440cc5475e58651b689773f25",
+      "ticks": 47447382500,
+      "pimRefreshCount": [
+        24332,
+        24332,
+        24332,
+        24332
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        88367,
+        98120,
+        99665,
+        102620
+      ],
+      "pimMaxQuantumTicks": [
+        496468,
+        496468,
+        496468,
+        496468
+      ],
+      "pimOpsSubmitted": [
+        45,
+        45,
+        45,
+        45
+      ],
+      "pimChunksCompleted": [
+        45,
+        45,
+        45,
+        45
+      ],
+      "pimQuantaCompleted": [
+        7998,
+        7998,
+        7998,
+        7998
+      ],
+      "pimMacOps": [
+        116988928,
+        116988928,
+        116981760,
+        116981760
+      ],
+      "pimWaitHostTicks": [
+        34090,
+        52993,
+        29090,
+        47267
+      ],
+      "pimWaitRefreshTicks": [
+        516668576,
+        516601519,
+        516681198,
+        516664290
+      ],
+      "hostPktsBlockedByPim": [
+        1,
+        0,
+        1,
+        0
+      ]
+    },
+    "cal_pair_2x4_b3_s128_cross": {
+      "receipt_sha256": "d0b18a5b38463e73c19df74495bae82e49f4f9c24ecd82e9cc6f230921add37f",
+      "ticks": 48023693500,
+      "pimRefreshCount": [
+        24628,
+        24628,
+        24628,
+        24628
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        86926,
+        100915,
+        87272,
+        85634
+      ],
+      "pimMaxQuantumTicks": [
+        545119,
+        556587,
+        558323,
+        546517
+      ],
+      "pimOpsSubmitted": [
+        81,
+        81,
+        81,
+        81
+      ],
+      "pimChunksCompleted": [
+        81,
+        81,
+        81,
+        81
+      ],
+      "pimQuantaCompleted": [
+        12583,
+        12583,
+        12583,
+        12583
+      ],
+      "pimMacOps": [
+        350966784,
+        350966784,
+        350945280,
+        350945280
+      ],
+      "pimWaitHostTicks": [
+        535935624,
+        532313754,
+        530758218,
+        535557518
+      ],
+      "pimWaitRefreshTicks": [
+        1101878806,
+        1110582845,
+        1110246289,
+        1104311528
+      ],
+      "hostPktsBlockedByPim": [
+        1067355,
+        1099526,
+        1064390,
+        1106859
+      ]
+    },
+    "cal_pair_2x4_b3_s128_serial": {
+      "receipt_sha256": "b4da1c2f818a1b636c359e49521418a456f9ddc093d17dd24550291c68b6bac8",
+      "ticks": 49690206000,
+      "pimRefreshCount": [
+        25482,
+        25482,
+        25482,
+        25482
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        105884,
+        86135,
+        89752,
+        99856
+      ],
+      "pimMaxQuantumTicks": [
+        534752,
+        534752,
+        546251,
+        546251
+      ],
+      "pimOpsSubmitted": [
+        81,
+        81,
+        81,
+        81
+      ],
+      "pimChunksCompleted": [
+        81,
+        81,
+        81,
+        81
+      ],
+      "pimQuantaCompleted": [
+        12583,
+        12583,
+        12583,
+        12583
+      ],
+      "pimMacOps": [
+        350966784,
+        350966784,
+        350945280,
+        350945280
+      ],
+      "pimWaitHostTicks": [
+        104993,
+        106815,
+        58180,
+        61812
+      ],
+      "pimWaitRefreshTicks": [
+        902213034,
+        831814367,
+        832020779,
+        831936546
+      ],
+      "hostPktsBlockedByPim": [
+        3,
+        5,
+        6,
+        2
+      ]
+    },
+    "cal_pair_2x4_b4_s128_cross": {
+      "receipt_sha256": "c66ca27889d8f0f0dd782446d35d745f5b779942eff5498542b72b204ad16260",
+      "ticks": 48989923000,
+      "pimRefreshCount": [
+        25124,
+        25124,
+        25124,
+        25124
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        112856,
+        102777,
+        100384,
+        103527
+      ],
+      "pimMaxQuantumTicks": [
+        527339,
+        558723,
+        559338,
+        549771
+      ],
+      "pimOpsSubmitted": [
+        99,
+        99,
+        99,
+        99
+      ],
+      "pimChunksCompleted": [
+        99,
+        99,
+        99,
+        99
+      ],
+      "pimQuantaCompleted": [
+        16764,
+        16764,
+        16764,
+        16764
+      ],
+      "pimMacOps": [
+        467955712,
+        467955712,
+        467927040,
+        467927040
+      ],
+      "pimWaitHostTicks": [
+        672535994,
+        676110556,
+        670522382,
+        673348405
+      ],
+      "pimWaitRefreshTicks": [
+        1520235224,
+        1515858308,
+        1507801366,
+        1518736240
+      ],
+      "hostPktsBlockedByPim": [
+        1209586,
+        1284075,
+        1190685,
+        1187729
+      ]
+    },
+    "cal_pair_2x4_b4_s128_serial": {
+      "receipt_sha256": "ed53beb2b41e65bc2d7cd51e2289ad24e30cceac0ceb95cd631a6888ddc191a8",
+      "ticks": 51254333000,
+      "pimRefreshCount": [
+        26284,
+        26284,
+        26284,
+        26284
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        88789,
+        128861,
+        100724,
+        86899
+      ],
+      "pimMaxQuantumTicks": [
+        541781,
+        541781,
+        526031,
+        526031
+      ],
+      "pimOpsSubmitted": [
+        99,
+        99,
+        99,
+        99
+      ],
+      "pimChunksCompleted": [
+        99,
+        99,
+        99,
+        99
+      ],
+      "pimQuantaCompleted": [
+        16764,
+        16764,
+        16764,
+        16764
+      ],
+      "pimMacOps": [
+        467955712,
+        467955712,
+        467927040,
+        467927040
+      ],
+      "pimWaitHostTicks": [
+        163173,
+        213164,
+        129538,
+        202031
+      ],
+      "pimWaitRefreshTicks": [
+        1225505296,
+        1233165176,
+        1390686027,
+        1390519606
+      ],
+      "hostPktsBlockedByPim": [
+        4,
+        4,
+        4,
+        9
+      ]
+    },
+    "cal_pre_2x4_m16_pos0": {
+      "receipt_sha256": "eea455b2af9debd4f99df2d5c2e09efe8d92772d88def75019104f38d156ec5d",
+      "ticks": 26394795500,
+      "pimRefreshCount": [
+        13536,
+        13536,
+        13536,
+        13536
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        88409,
+        86830,
+        87747,
+        89051
+      ],
+      "pimMaxQuantumTicks": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimOpsSubmitted": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimChunksCompleted": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimQuantaCompleted": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMacOps": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimWaitHostTicks": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimWaitRefreshTicks": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "hostPktsBlockedByPim": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "code_w0_1x4_k2_ser": {
+      "receipt_sha256": "0518b54da4a8c445a7dcff340a63c422bd582c0e12c5053e3713cb75abee44ca",
+      "ticks": 39893768500,
+      "pimRefreshCount": [
+        20458,
+        20458,
+        20458,
+        20458
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        113252,
+        107988,
+        96988,
+        77030
+      ],
+      "pimMaxQuantumTicks": [
+        528520,
+        528520,
+        528520,
+        528520
+      ],
+      "pimOpsSubmitted": [
+        7728,
+        7728,
+        7724,
+        7724
+      ],
+      "pimChunksCompleted": [
+        7728,
+        7728,
+        7724,
+        7724
+      ],
+      "pimQuantaCompleted": [
+        12014,
+        12014,
+        12010,
+        12010
+      ],
+      "pimMacOps": [
+        84221952,
+        84221952,
+        84221952,
+        84221952
+      ],
+      "pimWaitHostTicks": [
+        14545,
+        29090,
+        123624,
+        43635
+      ],
+      "pimWaitRefreshTicks": [
+        582408125,
+        582681904,
+        582445328,
+        582962296
+      ],
+      "hostPktsBlockedByPim": [
+        3,
+        2,
+        4,
+        2
+      ]
+    },
+    "code_w0_1x4_k2_crs": {
+      "receipt_sha256": "63207f910c4b280639547505248f3c4dd93f85269828d75037903876897a8767",
+      "ticks": 31315890500,
+      "pimRefreshCount": [
+        16058,
+        16058,
+        16058,
+        16058
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        105324,
+        96356,
+        106253,
+        104898
+      ],
+      "pimMaxQuantumTicks": [
+        543519,
+        543519,
+        543519,
+        543519
+      ],
+      "pimOpsSubmitted": [
+        7728,
+        7728,
+        7724,
+        7724
+      ],
+      "pimChunksCompleted": [
+        7728,
+        7728,
+        7724,
+        7724
+      ],
+      "pimQuantaCompleted": [
+        12014,
+        12014,
+        12010,
+        12010
+      ],
+      "pimMacOps": [
+        84221952,
+        84221952,
+        84221952,
+        84221952
+      ],
+      "pimWaitHostTicks": [
+        78506213,
+        79872898,
+        78298102,
+        79565081
+      ],
+      "pimWaitRefreshTicks": [
+        585738205,
+        586654987,
+        587412930,
+        587567339
+      ],
+      "hostPktsBlockedByPim": [
+        276397,
+        267758,
+        271099,
+        274388
+      ]
+    },
+    "code_w0_1x4_k2_adp": {
+      "receipt_sha256": "981919cf6faf9a790d95f0325e3ff721c240c325a5b5368a5cae68426a09e352",
+      "ticks": 31237869000,
+      "pimRefreshCount": [
+        16018,
+        16018,
+        16018,
+        16018
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        95620,
+        104471,
+        108707,
+        99190
+      ],
+      "pimMaxQuantumTicks": [
+        543519,
+        543519,
+        543519,
+        543519
+      ],
+      "pimOpsSubmitted": [
+        7728,
+        7728,
+        7724,
+        7724
+      ],
+      "pimChunksCompleted": [
+        7728,
+        7728,
+        7724,
+        7724
+      ],
+      "pimQuantaCompleted": [
+        12014,
+        12014,
+        12010,
+        12010
+      ],
+      "pimMacOps": [
+        84221952,
+        84221952,
+        84221952,
+        84221952
+      ],
+      "pimWaitHostTicks": [
+        76677640,
+        76389488,
+        75603507,
+        76743888
+      ],
+      "pimWaitRefreshTicks": [
+        568851339,
+        567335881,
+        566264176,
+        566813147
+      ],
+      "hostPktsBlockedByPim": [
+        269294,
+        282656,
+        279143,
+        260944
+      ]
+    },
+    "code_w1_1x4_k2_ser": {
+      "receipt_sha256": "53aa1ace51c4a4f243335c8ed4820a58b8185c4d0233e6eaeae79512c230dd08",
+      "ticks": 53724641500,
+      "pimRefreshCount": [
+        27552,
+        27552,
+        27552,
+        27552
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        108179,
+        98912,
+        113913,
+        109707
+      ],
+      "pimMaxQuantumTicks": [
+        569404,
+        571484,
+        569404,
+        571484
+      ],
+      "pimOpsSubmitted": [
+        6853,
+        6853,
+        6852,
+        6852
+      ],
+      "pimChunksCompleted": [
+        6853,
+        6853,
+        6852,
+        6852
+      ],
+      "pimQuantaCompleted": [
+        10441,
+        10441,
+        10440,
+        10440
+      ],
+      "pimMacOps": [
+        72255488,
+        72255488,
+        72255488,
+        72255488
+      ],
+      "pimWaitHostTicks": [
+        0,
+        39472,
+        14545,
+        29090
+      ],
+      "pimWaitRefreshTicks": [
+        517516511,
+        516576016,
+        516207487,
+        516757497
+      ],
+      "hostPktsBlockedByPim": [
+        3,
+        1,
+        2,
+        3
+      ]
+    },
+    "code_w1_1x4_k2_crs": {
+      "receipt_sha256": "04e7325e1d234833c0ee378cf2bca6c25113f4c56572b6106098be6ca0f3a507",
+      "ticks": 46209344000,
+      "pimRefreshCount": [
+        23698,
+        23698,
+        23698,
+        23698
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        114488,
+        111356,
+        111016,
+        112752
+      ],
+      "pimMaxQuantumTicks": [
+        586483,
+        569404,
+        586483,
+        586483
+      ],
+      "pimOpsSubmitted": [
+        6853,
+        6853,
+        6852,
+        6852
+      ],
+      "pimChunksCompleted": [
+        6853,
+        6853,
+        6852,
+        6852
+      ],
+      "pimQuantaCompleted": [
+        10441,
+        10441,
+        10440,
+        10440
+      ],
+      "pimMacOps": [
+        72255488,
+        72255488,
+        72255488,
+        72255488
+      ],
+      "pimWaitHostTicks": [
+        63180237,
+        63014421,
+        62144523,
+        60853223
+      ],
+      "pimWaitRefreshTicks": [
+        534401854,
+        528916144,
+        529409445,
+        529111080
+      ],
+      "hostPktsBlockedByPim": [
+        219384,
+        231803,
+        222959,
+        227661
+      ]
+    },
+    "code_w1_1x4_k2_adp": {
+      "receipt_sha256": "0871c291286f83eb9efcf18d8450cfdaa23b0f6f131cb3e2e9d19d6809643ccb",
+      "ticks": 46221041500,
+      "pimRefreshCount": [
+        23704,
+        23704,
+        23704,
+        23704
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        106207,
+        105856,
+        114620,
+        115839
+      ],
+      "pimMaxQuantumTicks": [
+        574226,
+        579771,
+        584721,
+        582226
+      ],
+      "pimOpsSubmitted": [
+        6853,
+        6853,
+        6852,
+        6852
+      ],
+      "pimChunksCompleted": [
+        6853,
+        6853,
+        6852,
+        6852
+      ],
+      "pimQuantaCompleted": [
+        10441,
+        10441,
+        10440,
+        10440
+      ],
+      "pimMacOps": [
+        72255488,
+        72255488,
+        72255488,
+        72255488
+      ],
+      "pimWaitHostTicks": [
+        61236753,
+        63536025,
+        64109921,
+        62480566
+      ],
+      "pimWaitRefreshTicks": [
+        536225156,
+        530543194,
+        531798111,
+        536332216
+      ],
+      "hostPktsBlockedByPim": [
+        226493,
+        229536,
+        233862,
+        229115
+      ]
+    },
+    "code_w2_1x4_k2_ser": {
+      "receipt_sha256": "9f39e2d37515fd87e665677e877f0357fde20a2b244c9edaec75016805652fc8",
+      "ticks": 27624846500,
+      "pimRefreshCount": [
+        14168,
+        14168,
+        14168,
+        14168
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        94648,
+        105208,
+        76918,
+        107724
+      ],
+      "pimMaxQuantumTicks": [
+        537519,
+        537519,
+        537519,
+        537519
+      ],
+      "pimOpsSubmitted": [
+        6793,
+        6793,
+        6793,
+        6793
+      ],
+      "pimChunksCompleted": [
+        6793,
+        6793,
+        6793,
+        6793
+      ],
+      "pimQuantaCompleted": [
+        10675,
+        10675,
+        10675,
+        10675
+      ],
+      "pimMacOps": [
+        67303424,
+        67303424,
+        67303424,
+        67303424
+      ],
+      "pimWaitHostTicks": [
+        29090,
+        38472,
+        29090,
+        58180
+      ],
+      "pimWaitRefreshTicks": [
+        509044457,
+        509540007,
+        510998637,
+        510087159
+      ],
+      "hostPktsBlockedByPim": [
+        6,
+        1,
+        6,
+        4
+      ]
+    },
+    "code_w2_1x4_k2_crs": {
+      "receipt_sha256": "aaafadf9880bb30dd3b4c8d6131146a75418c264f4483f0af67c6c9f2e9998d8",
+      "ticks": 21107577000,
+      "pimRefreshCount": [
+        10826,
+        10826,
+        10826,
+        10826
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        115488,
+        93510,
+        92120,
+        112573
+      ],
+      "pimMaxQuantumTicks": [
+        527508,
+        527508,
+        527508,
+        527508
+      ],
+      "pimOpsSubmitted": [
+        6793,
+        6793,
+        6793,
+        6793
+      ],
+      "pimChunksCompleted": [
+        6793,
+        6793,
+        6793,
+        6793
+      ],
+      "pimQuantaCompleted": [
+        10675,
+        10675,
+        10675,
+        10675
+      ],
+      "pimMacOps": [
+        67303424,
+        67303424,
+        67303424,
+        67303424
+      ],
+      "pimWaitHostTicks": [
+        80651351,
+        80227612,
+        80630111,
+        81219040
+      ],
+      "pimWaitRefreshTicks": [
+        521819850,
+        521730739,
+        523763250,
+        520987574
+      ],
+      "hostPktsBlockedByPim": [
+        285332,
+        292527,
+        293421,
+        283696
+      ]
+    },
+    "code_w2_1x4_k2_adp": {
+      "receipt_sha256": "14f836ada9e4cf5d952e4fe07351895c7ee5099e732339dff879453556942191",
+      "ticks": 21111865500,
+      "pimRefreshCount": [
+        10828,
+        10828,
+        10828,
+        10828
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        115336,
+        81516,
+        111252,
+        101603
+      ],
+      "pimMaxQuantumTicks": [
+        537519,
+        537519,
+        537519,
+        537519
+      ],
+      "pimOpsSubmitted": [
+        6793,
+        6793,
+        6793,
+        6793
+      ],
+      "pimChunksCompleted": [
+        6793,
+        6793,
+        6793,
+        6793
+      ],
+      "pimQuantaCompleted": [
+        10675,
+        10675,
+        10675,
+        10675
+      ],
+      "pimMacOps": [
+        67303424,
+        67303424,
+        67303424,
+        67303424
+      ],
+      "pimWaitHostTicks": [
+        81253866,
+        78303486,
+        79886206,
+        80587892
+      ],
+      "pimWaitRefreshTicks": [
+        500258664,
+        500852733,
+        503570312,
+        503594399
+      ],
+      "hostPktsBlockedByPim": [
+        290484,
+        283241,
+        284023,
+        292444
+      ]
+    },
+    "conv_w0_1x4_k2_ser": {
+      "receipt_sha256": "44ff014f075b7be9270804bcc02fe96002dbce863d2453a33f41ff4c83fd724c",
+      "ticks": 41991165000,
+      "pimRefreshCount": [
+        21534,
+        21534,
+        21534,
+        21534
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        98620,
+        76651,
+        86988,
+        99488
+      ],
+      "pimMaxQuantumTicks": [
+        559915,
+        559915,
+        559915,
+        559915
+      ],
+      "pimOpsSubmitted": [
+        12625,
+        12625,
+        12625,
+        12625
+      ],
+      "pimChunksCompleted": [
+        12625,
+        12625,
+        12625,
+        12625
+      ],
+      "pimQuantaCompleted": [
+        19465,
+        19465,
+        19465,
+        19465
+      ],
+      "pimMacOps": [
+        169879552,
+        169879552,
+        169584640,
+        169584640
+      ],
+      "pimWaitHostTicks": [
+        32268,
+        32268,
+        0,
+        32722
+      ],
+      "pimWaitRefreshTicks": [
+        875614107,
+        874882807,
+        870276777,
+        870919519
+      ],
+      "hostPktsBlockedByPim": [
+        0,
+        3,
+        4,
+        0
+      ]
+    },
+    "conv_w0_1x4_k2_crs": {
+      "receipt_sha256": "940d7cd7aa72e4de347dd6437a120ca0e77f8d316bea8db7568d24ceb53665ac",
+      "ticks": 29374751000,
+      "pimRefreshCount": [
+        15064,
+        15064,
+        15064,
+        15064
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        101207,
+        89785,
+        111577,
+        78021
+      ],
+      "pimMaxQuantumTicks": [
+        563185,
+        561519,
+        567674,
+        559915
+      ],
+      "pimOpsSubmitted": [
+        12710,
+        12710,
+        12708,
+        12708
+      ],
+      "pimChunksCompleted": [
+        12710,
+        12710,
+        12708,
+        12708
+      ],
+      "pimQuantaCompleted": [
+        19550,
+        19550,
+        19548,
+        19548
+      ],
+      "pimMacOps": [
+        169879552,
+        169879552,
+        169584640,
+        169584640
+      ],
+      "pimWaitHostTicks": [
+        110051713,
+        109887356,
+        109633356,
+        110156130
+      ],
+      "pimWaitRefreshTicks": [
+        905759640,
+        905556855,
+        904456843,
+        908278681
+      ],
+      "hostPktsBlockedByPim": [
+        437826,
+        429188,
+        440196,
+        443029
+      ]
+    },
+    "conv_w0_1x4_k2_adp": {
+      "receipt_sha256": "fdeca93371258e6ef7e5c3033cdb2dc46231f50ce2b06188ca5fa5173e6afe84",
+      "ticks": 29366946000,
+      "pimRefreshCount": [
+        15060,
+        15060,
+        15060,
+        15060
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        113620,
+        77476,
+        110561,
+        116115
+      ],
+      "pimMaxQuantumTicks": [
+        587370,
+        573479,
+        561519,
+        573479
+      ],
+      "pimOpsSubmitted": [
+        12710,
+        12710,
+        12708,
+        12708
+      ],
+      "pimChunksCompleted": [
+        12710,
+        12710,
+        12708,
+        12708
+      ],
+      "pimQuantaCompleted": [
+        19550,
+        19550,
+        19548,
+        19548
+      ],
+      "pimMacOps": [
+        169879552,
+        169879552,
+        169584640,
+        169584640
+      ],
+      "pimWaitHostTicks": [
+        109176508,
+        109770619,
+        107165008,
+        108181145
+      ],
+      "pimWaitRefreshTicks": [
+        899661724,
+        896923063,
+        906944622,
+        902869135
+      ],
+      "hostPktsBlockedByPim": [
+        456256,
+        460262,
+        462415,
+        461972
+      ]
+    },
+    "conv_w1_1x4_k2_ser": {
+      "receipt_sha256": "e62632faf01db991016dac0b5893bfc68a54b7c9741c3cc5470bde39d6f17795",
+      "ticks": 35204553500,
+      "pimRefreshCount": [
+        18054,
+        18054,
+        18054,
+        18054
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        110620,
+        115339,
+        98839,
+        79135
+      ],
+      "pimMaxQuantumTicks": [
+        572162,
+        572162,
+        572162,
+        572162
+      ],
+      "pimOpsSubmitted": [
+        12887,
+        12887,
+        12887,
+        12887
+      ],
+      "pimChunksCompleted": [
+        12887,
+        12887,
+        12887,
+        12887
+      ],
+      "pimQuantaCompleted": [
+        19919,
+        19919,
+        19919,
+        19919
+      ],
+      "pimMacOps": [
+        174252032,
+        174252032,
+        174252032,
+        174252032
+      ],
+      "pimWaitHostTicks": [
+        14545,
+        29090,
+        29090,
+        49839
+      ],
+      "pimWaitRefreshTicks": [
+        871929790,
+        873204332,
+        869639159,
+        870773600
+      ],
+      "hostPktsBlockedByPim": [
+        4,
+        4,
+        3,
+        2
+      ]
+    },
+    "conv_w1_1x4_k2_crs": {
+      "receipt_sha256": "710466b540437477c84177958a9a493b76c8963ecc44c8a80e11a667617f83b0",
+      "ticks": 27548853500,
+      "pimRefreshCount": [
+        14128,
+        14128,
+        14128,
+        14128
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        104120,
+        90250,
+        83092,
+        85017
+      ],
+      "pimMaxQuantumTicks": [
+        607989,
+        587161,
+        611621,
+        587161
+      ],
+      "pimOpsSubmitted": [
+        12887,
+        12887,
+        12887,
+        12887
+      ],
+      "pimChunksCompleted": [
+        12887,
+        12887,
+        12887,
+        12887
+      ],
+      "pimQuantaCompleted": [
+        19919,
+        19919,
+        19919,
+        19919
+      ],
+      "pimMacOps": [
+        174252032,
+        174252032,
+        174252032,
+        174252032
+      ],
+      "pimWaitHostTicks": [
+        80851048,
+        81580399,
+        80964814,
+        83800207
+      ],
+      "pimWaitRefreshTicks": [
+        921265374,
+        923915386,
+        926491558,
+        924512859
+      ],
+      "hostPktsBlockedByPim": [
+        312419,
+        313899,
+        300486,
+        314781
+      ]
+    },
+    "conv_w1_1x4_k2_adp": {
+      "receipt_sha256": "ca4cffba23188307fdd85ef350589473b922af83e56e3c600862a48fd8380ee5",
+      "ticks": 27560557000,
+      "pimRefreshCount": [
+        14134,
+        14134,
+        14134,
+        14134
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        104252,
+        76789,
+        100207,
+        92707
+      ],
+      "pimMaxQuantumTicks": [
+        587161,
+        607989,
+        591775,
+        587161
+      ],
+      "pimOpsSubmitted": [
+        12887,
+        12887,
+        12887,
+        12887
+      ],
+      "pimChunksCompleted": [
+        12887,
+        12887,
+        12887,
+        12887
+      ],
+      "pimQuantaCompleted": [
+        19919,
+        19919,
+        19919,
+        19919
+      ],
+      "pimMacOps": [
+        174252032,
+        174252032,
+        174252032,
+        174252032
+      ],
+      "pimWaitHostTicks": [
+        82784020,
+        81413588,
+        83602953,
+        82593055
+      ],
+      "pimWaitRefreshTicks": [
+        934378658,
+        945587813,
+        942061354,
+        939561916
+      ],
+      "hostPktsBlockedByPim": [
+        311796,
+        303337,
+        327072,
+        307441
+      ]
+    },
+    "conv_w2_1x4_k2_ser": {
+      "receipt_sha256": "a8de00bcb6ba4f6bffe984fe6da25bffec395ba9d0f53ed4621fdb94f454bb06",
+      "ticks": 46622442500,
+      "pimRefreshCount": [
+        23908,
+        23908,
+        23908,
+        23908
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        88988,
+        116488,
+        112867,
+        93148
+      ],
+      "pimMaxQuantumTicks": [
+        572040,
+        572040,
+        572040,
+        587039
+      ],
+      "pimOpsSubmitted": [
+        12437,
+        12437,
+        12434,
+        12434
+      ],
+      "pimChunksCompleted": [
+        12437,
+        12437,
+        12434,
+        12434
+      ],
+      "pimQuantaCompleted": [
+        19345,
+        19345,
+        19342,
+        19342
+      ],
+      "pimMacOps": [
+        169395200,
+        169395200,
+        169395200,
+        169395200
+      ],
+      "pimWaitHostTicks": [
+        14545,
+        14545,
+        0,
+        29090
+      ],
+      "pimWaitRefreshTicks": [
+        831991120,
+        832750967,
+        832061221,
+        830649423
+      ],
+      "hostPktsBlockedByPim": [
+        4,
+        1,
+        6,
+        5
+      ]
+    },
+    "conv_w2_1x4_k2_crs": {
+      "receipt_sha256": "61764b6cd67babfce4e825cebada98803f9cc14ad5000a0441fb7b7467b4148f",
+      "ticks": 33611958500,
+      "pimRefreshCount": [
+        17236,
+        17236,
+        17236,
+        17236
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        97482,
+        104339,
+        90516,
+        108339
+      ],
+      "pimMaxQuantumTicks": [
+        596909,
+        589707,
+        587039,
+        587039
+      ],
+      "pimOpsSubmitted": [
+        12437,
+        12437,
+        12434,
+        12434
+      ],
+      "pimChunksCompleted": [
+        12437,
+        12437,
+        12434,
+        12434
+      ],
+      "pimQuantaCompleted": [
+        19345,
+        19345,
+        19342,
+        19342
+      ],
+      "pimMacOps": [
+        169395200,
+        169395200,
+        169395200,
+        169395200
+      ],
+      "pimWaitHostTicks": [
+        109325796,
+        110541129,
+        109977440,
+        112155000
+      ],
+      "pimWaitRefreshTicks": [
+        883503226,
+        883682508,
+        884121161,
+        887098569
+      ],
+      "hostPktsBlockedByPim": [
+        509584,
+        534411,
+        521556,
+        502085
+      ]
+    },
+    "conv_w2_1x4_k2_adp": {
+      "receipt_sha256": "02365be6ffcb7d0a8b7781eb7c7a7a88768be12c1196868a2b3107e254409130",
+      "ticks": 33693946000,
+      "pimRefreshCount": [
+        17278,
+        17278,
+        17278,
+        17278
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        114252,
+        114148,
+        98884,
+        118752
+      ],
+      "pimMaxQuantumTicks": [
+        611499,
+        587039,
+        587039,
+        587039
+      ],
+      "pimOpsSubmitted": [
+        12437,
+        12437,
+        12434,
+        12434
+      ],
+      "pimChunksCompleted": [
+        12437,
+        12437,
+        12434,
+        12434
+      ],
+      "pimQuantaCompleted": [
+        19345,
+        19345,
+        19342,
+        19342
+      ],
+      "pimMacOps": [
+        169395200,
+        169395200,
+        169395200,
+        169395200
+      ],
+      "pimWaitHostTicks": [
+        107954289,
+        108203494,
+        108970674,
+        109722396
+      ],
+      "pimWaitRefreshTicks": [
+        878887080,
+        880804225,
+        875168290,
+        883627563
+      ],
+      "hostPktsBlockedByPim": [
+        536585,
+        524314,
+        549865,
+        519484
+      ]
+    },
+    "train_k2_b3_serial": {
+      "receipt_sha256": "9fa5262935304d05539acf42e883b11039b00c3aff3fb60ea38a556b3f80d364",
+      "ticks": 53734275500,
+      "pimRefreshCount": [
+        27556,
+        27556,
+        27556,
+        27556
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        76283,
+        103044,
+        90757,
+        76339
+      ],
+      "pimMaxQuantumTicks": [
+        515870,
+        515870,
+        515870,
+        515870
+      ],
+      "pimOpsSubmitted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimChunksCompleted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimQuantaCompleted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimMacOps": [
+        89764864,
+        89764864,
+        89388544,
+        89388544
+      ],
+      "pimWaitHostTicks": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimWaitRefreshTicks": [
+        1283918882,
+        1284070918,
+        1280900212,
+        1281077930
+      ],
+      "hostPktsBlockedByPim": [
+        369,
+        273,
+        4,
+        7
+      ]
+    },
+    "train_k2_b3_cross": {
+      "receipt_sha256": "6f188ec2db4c9a1631384f6eba4daaec47704e0d9e4f57e1a80da7d491ede046",
+      "ticks": 46648571500,
+      "pimRefreshCount": [
+        23922,
+        23922,
+        23922,
+        23922
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        76058,
+        76443,
+        128625,
+        95493
+      ],
+      "pimMaxQuantumTicks": [
+        515870,
+        515870,
+        530519,
+        515870
+      ],
+      "pimOpsSubmitted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimChunksCompleted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimQuantaCompleted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimMacOps": [
+        89764864,
+        89764864,
+        89388544,
+        89388544
+      ],
+      "pimWaitHostTicks": [
+        17836280,
+        17995612,
+        17375907,
+        17093134
+      ],
+      "pimWaitRefreshTicks": [
+        1310639485,
+        1308428606,
+        1307386058,
+        1305832478
+      ],
+      "hostPktsBlockedByPim": [
+        53447,
+        50442,
+        43467,
+        46663
+      ]
+    },
+    "train_k2_b4_serial": {
+      "receipt_sha256": "124f415ed61246240ba82a9e7172d1f13e1a13b2843f1707064d8ea9eaf0a6c3",
+      "ticks": 53459330000,
+      "pimRefreshCount": [
+        27414,
+        27414,
+        27414,
+        27414
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        107521,
+        77261,
+        77587,
+        99429
+      ],
+      "pimMaxQuantumTicks": [
+        526370,
+        526370,
+        526370,
+        526370
+      ],
+      "pimOpsSubmitted": [
+        33280,
+        33280,
+        33280,
+        33280
+      ],
+      "pimChunksCompleted": [
+        33280,
+        33280,
+        33280,
+        33280
+      ],
+      "pimQuantaCompleted": [
+        34260,
+        34260,
+        34260,
+        34260
+      ],
+      "pimMacOps": [
+        89764864,
+        89764864,
+        89388544,
+        89388544
+      ],
+      "pimWaitHostTicks": [
+        14545,
+        32268,
+        94534,
+        64536
+      ],
+      "pimWaitRefreshTicks": [
+        1261070093,
+        1260079556,
+        1257562045,
+        1258149284
+      ],
+      "hostPktsBlockedByPim": [
+        244,
+        1,
+        8,
+        11
+      ]
+    },
+    "train_k2_b4_cross": {
+      "receipt_sha256": "238c69b54f47e40be17f5448b18e7f8d816d2a2eafb455edbd1d130867f4053d",
+      "ticks": 46948376000,
+      "pimRefreshCount": [
+        24076,
+        24076,
+        24076,
+        24076
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        80757,
+        77103,
+        83636,
+        78764
+      ],
+      "pimMaxQuantumTicks": [
+        526370,
+        526370,
+        526370,
+        526370
+      ],
+      "pimOpsSubmitted": [
+        33280,
+        33280,
+        33280,
+        33280
+      ],
+      "pimChunksCompleted": [
+        33280,
+        33280,
+        33280,
+        33280
+      ],
+      "pimQuantaCompleted": [
+        34260,
+        34260,
+        34260,
+        34260
+      ],
+      "pimMacOps": [
+        89764864,
+        89764864,
+        89388544,
+        89388544
+      ],
+      "pimWaitHostTicks": [
+        17308754,
+        18202742,
+        17239705,
+        17445815
+      ],
+      "pimWaitRefreshTicks": [
+        1272691540,
+        1272344378,
+        1267647609,
+        1268878605
+      ],
+      "hostPktsBlockedByPim": [
+        52193,
+        53250,
+        43188,
+        45121
+      ]
+    },
+    "train_k4_b3_serial": {
+      "receipt_sha256": "5f72a967bd52848d7628cc687570c4ef4e13d48bc8cbcbd6bc440100c53659e3",
+      "ticks": 53645303500,
+      "pimRefreshCount": [
+        27512,
+        27512,
+        27512,
+        27512
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        76266,
+        75603,
+        79058,
+        76134
+      ],
+      "pimMaxQuantumTicks": [
+        515870,
+        515870,
+        515870,
+        515870
+      ],
+      "pimOpsSubmitted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimChunksCompleted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimQuantaCompleted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimMacOps": [
+        89764864,
+        89764864,
+        89388544,
+        89388544
+      ],
+      "pimWaitHostTicks": [
+        0,
+        32268,
+        0,
+        0
+      ],
+      "pimWaitRefreshTicks": [
+        1233196436,
+        1233650529,
+        1232643485,
+        1232674391
+      ],
+      "hostPktsBlockedByPim": [
+        7,
+        7,
+        1,
+        13
+      ]
+    },
+    "train_k4_b3_cross": {
+      "receipt_sha256": "32226508a9c91dfb372e1760b93f8de25b789b9b16706257c3c31eb58c55bd1d",
+      "ticks": 44409994500,
+      "pimRefreshCount": [
+        22774,
+        22774,
+        22774,
+        22774
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        78465,
+        81696,
+        79058,
+        77707
+      ],
+      "pimMaxQuantumTicks": [
+        515870,
+        515870,
+        515870,
+        515870
+      ],
+      "pimOpsSubmitted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimChunksCompleted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimQuantaCompleted": [
+        33624,
+        33624,
+        33610,
+        33610
+      ],
+      "pimMacOps": [
+        89764864,
+        89764864,
+        89388544,
+        89388544
+      ],
+      "pimWaitHostTicks": [
+        24004832,
+        23669213,
+        23880733,
+        23735859
+      ],
+      "pimWaitRefreshTicks": [
+        1264919588,
+        1264229513,
+        1262929047,
+        1262736415
+      ],
+      "hostPktsBlockedByPim": [
+        75644,
+        63961,
+        65610,
+        66167
+      ]
+    },
+    "train_k4_b4_serial": {
+      "receipt_sha256": "94246f6635ed31346c5bd151bdf2c68721e11f93b47252b472f9af37b9e8c922",
+      "ticks": 53315964500,
+      "pimRefreshCount": [
+        27342,
+        27342,
+        27342,
+        27342
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        76207,
+        76075,
+        75575,
+        137257
+      ],
+      "pimMaxQuantumTicks": [
+        526370,
+        526370,
+        526370,
+        526370
+      ],
+      "pimOpsSubmitted": [
+        33280,
+        33280,
+        33280,
+        33280
+      ],
+      "pimChunksCompleted": [
+        33280,
+        33280,
+        33280,
+        33280
+      ],
+      "pimQuantaCompleted": [
+        34260,
+        34260,
+        34260,
+        34260
+      ],
+      "pimMacOps": [
+        89764864,
+        89764864,
+        89388544,
+        89388544
+      ],
+      "pimWaitHostTicks": [
+        0,
+        32268,
+        31798,
+        65444
+      ],
+      "pimWaitRefreshTicks": [
+        1175222360,
+        1175057348,
+        1176600621,
+        1175616609
+      ],
+      "hostPktsBlockedByPim": [
+        1,
+        5,
+        354,
+        13
+      ]
+    },
+    "train_k4_b4_cross": {
+      "receipt_sha256": "011a58c3ebab4ba8d0c305ca8d1d6c5f8fafc2f9f45251d6830c750e94f492ec",
+      "ticks": 44103276000,
+      "pimRefreshCount": [
+        22616,
+        22616,
+        22616,
+        22616
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        76339,
+        76019,
+        76783,
+        76755
+      ],
+      "pimMaxQuantumTicks": [
+        526370,
+        526370,
+        526370,
+        526370
+      ],
+      "pimOpsSubmitted": [
+        33280,
+        33280,
+        33280,
+        33280
+      ],
+      "pimChunksCompleted": [
+        33280,
+        33280,
+        33280,
+        33280
+      ],
+      "pimQuantaCompleted": [
+        34260,
+        34260,
+        34260,
+        34260
+      ],
+      "pimMacOps": [
+        89764864,
+        89764864,
+        89388544,
+        89388544
+      ],
+      "pimWaitHostTicks": [
+        24452010,
+        23471844,
+        23754076,
+        23380941
+      ],
+      "pimWaitRefreshTicks": [
+        1218904512,
+        1219490698,
+        1217001955,
+        1218300393
+      ],
+      "hostPktsBlockedByPim": [
+        70924,
+        67842,
+        58722,
+        63052
+      ]
+    },
+    "test_k2_b3_serial": {
+      "receipt_sha256": "0b4fa0f1e5507be91a56812cce2fe90c3f3eb857c6ead6379c8b59d4d06f84c7",
+      "ticks": 60937650500,
+      "pimRefreshCount": [
+        31250,
+        31250,
+        31250,
+        31250
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        100752,
+        76058,
+        76283,
+        75575
+      ],
+      "pimMaxQuantumTicks": [
+        515870,
+        515870,
+        521715,
+        527416
+      ],
+      "pimOpsSubmitted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimChunksCompleted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimQuantaCompleted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimMacOps": [
+        99778560,
+        99778560,
+        99369984,
+        99369984
+      ],
+      "pimWaitHostTicks": [
+        75903,
+        0,
+        133141,
+        29090
+      ],
+      "pimWaitRefreshTicks": [
+        1441621276,
+        1441379275,
+        1442496907,
+        1442363089
+      ],
+      "hostPktsBlockedByPim": [
+        3,
+        2,
+        20,
+        13
+      ]
+    },
+    "test_k2_b3_cross": {
+      "receipt_sha256": "0d6b559a44bec63c8e46bb726dcebd5e7c01684249075e45d31b0c6161fb3942",
+      "ticks": 50766372000,
+      "pimRefreshCount": [
+        26034,
+        26034,
+        26034,
+        26034
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        75575,
+        78384,
+        103148,
+        76339
+      ],
+      "pimMaxQuantumTicks": [
+        515870,
+        515870,
+        515870,
+        515870
+      ],
+      "pimOpsSubmitted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimChunksCompleted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimQuantaCompleted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimMacOps": [
+        99778560,
+        99778560,
+        99369984,
+        99369984
+      ],
+      "pimWaitHostTicks": [
+        19669257,
+        19397167,
+        18932213,
+        18213596
+      ],
+      "pimWaitRefreshTicks": [
+        1440827855,
+        1440343888,
+        1438856742,
+        1439131388
+      ],
+      "hostPktsBlockedByPim": [
+        63942,
+        60200,
+        56305,
+        55955
+      ]
+    },
+    "test_k2_b4_serial": {
+      "receipt_sha256": "d6d18323acc92314e5ed21f245f6e4438270ea959041537aaf5e7094e4a27003",
+      "ticks": 60735587000,
+      "pimRefreshCount": [
+        31146,
+        31146,
+        31146,
+        31146
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        78070,
+        76294,
+        76151,
+        76134
+      ],
+      "pimMaxQuantumTicks": [
+        526370,
+        526370,
+        526370,
+        526370
+      ],
+      "pimOpsSubmitted": [
+        36372,
+        36372,
+        36372,
+        36372
+      ],
+      "pimChunksCompleted": [
+        36372,
+        36372,
+        36372,
+        36372
+      ],
+      "pimQuantaCompleted": [
+        37548,
+        37548,
+        37548,
+        37548
+      ],
+      "pimMacOps": [
+        99778560,
+        99778560,
+        99369984,
+        99369984
+      ],
+      "pimWaitHostTicks": [
+        72725,
+        105450,
+        14545,
+        0
+      ],
+      "pimWaitRefreshTicks": [
+        1445045403,
+        1444824718,
+        1446802657,
+        1447279760
+      ],
+      "hostPktsBlockedByPim": [
+        10,
+        272,
+        35,
+        6
+      ]
+    },
+    "test_k2_b4_cross": {
+      "receipt_sha256": "aca9c8ae9c3455ea1122de42f48c39cfa4a5a2d312960a80305231d96e0dd3ba",
+      "ticks": 51059705000,
+      "pimRefreshCount": [
+        26184,
+        26184,
+        26184,
+        26184
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        100488,
+        75811,
+        75898,
+        90724
+      ],
+      "pimMaxQuantumTicks": [
+        526370,
+        526370,
+        526370,
+        526370
+      ],
+      "pimOpsSubmitted": [
+        36372,
+        36372,
+        36372,
+        36372
+      ],
+      "pimChunksCompleted": [
+        36372,
+        36372,
+        36372,
+        36372
+      ],
+      "pimQuantaCompleted": [
+        37548,
+        37548,
+        37548,
+        37548
+      ],
+      "pimMacOps": [
+        99778560,
+        99778560,
+        99369984,
+        99369984
+      ],
+      "pimWaitHostTicks": [
+        20325114,
+        20298779,
+        19415051,
+        19456556
+      ],
+      "pimWaitRefreshTicks": [
+        1435383411,
+        1433975788,
+        1433246100,
+        1431129327
+      ],
+      "hostPktsBlockedByPim": [
+        58169,
+        52467,
+        49702,
+        52183
+      ]
+    },
+    "test_k4_b3_serial": {
+      "receipt_sha256": "774a9455ccbf6550497c8f3899495adac454a1b19c45953a075491a1f77a34cd",
+      "ticks": 61064461500,
+      "pimRefreshCount": [
+        31314,
+        31314,
+        31314,
+        31314
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        79359,
+        75870,
+        77030,
+        79197
+      ],
+      "pimMaxQuantumTicks": [
+        527416,
+        519716,
+        515870,
+        515870
+      ],
+      "pimOpsSubmitted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimChunksCompleted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimQuantaCompleted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimMacOps": [
+        99778560,
+        99778560,
+        99369984,
+        99369984
+      ],
+      "pimWaitHostTicks": [
+        14545,
+        0,
+        32268,
+        0
+      ],
+      "pimWaitRefreshTicks": [
+        1479846454,
+        1481281862,
+        1480888016,
+        1480283660
+      ],
+      "hostPktsBlockedByPim": [
+        3,
+        442,
+        5,
+        9
+      ]
+    },
+    "test_k4_b3_cross": {
+      "receipt_sha256": "b68b51e5b98c76188a19baf7e52027cac83b74d7b52b27b65e2b5d6d37dd4d2a",
+      "ticks": 49649161500,
+      "pimRefreshCount": [
+        25460,
+        25460,
+        25460,
+        25460
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        76179,
+        86488,
+        76103,
+        92884
+      ],
+      "pimMaxQuantumTicks": [
+        515870,
+        527416,
+        527416,
+        515870
+      ],
+      "pimOpsSubmitted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimChunksCompleted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimQuantaCompleted": [
+        36744,
+        36744,
+        36734,
+        36734
+      ],
+      "pimMacOps": [
+        99778560,
+        99778560,
+        99369984,
+        99369984
+      ],
+      "pimWaitHostTicks": [
+        25711882,
+        26307757,
+        25823660,
+        26870720
+      ],
+      "pimWaitRefreshTicks": [
+        1481302672,
+        1479126354,
+        1479016687,
+        1478703686
+      ],
+      "hostPktsBlockedByPim": [
+        73552,
+        69544,
+        69545,
+        66628
+      ]
+    },
+    "test_k4_b4_serial": {
+      "receipt_sha256": "43052cb34eb24dd91602f0a3d0d66a6be0ce449c7b42f07c263debad171c376d",
+      "ticks": 60779506500,
+      "pimRefreshCount": [
+        31170,
+        31170,
+        31170,
+        31170
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        76283,
+        76839,
+        109839,
+        76339
+      ],
+      "pimMaxQuantumTicks": [
+        526370,
+        526370,
+        526370,
+        526370
+      ],
+      "pimOpsSubmitted": [
+        36372,
+        36372,
+        36372,
+        36372
+      ],
+      "pimChunksCompleted": [
+        36372,
+        36372,
+        36372,
+        36372
+      ],
+      "pimQuantaCompleted": [
+        37940,
+        37940,
+        37940,
+        37940
+      ],
+      "pimMacOps": [
+        99778560,
+        99778560,
+        99369984,
+        99369984
+      ],
+      "pimWaitHostTicks": [
+        32268,
+        303886,
+        32268,
+        0
+      ],
+      "pimWaitRefreshTicks": [
+        1478663833,
+        1477857326,
+        1476128780,
+        1477472000
+      ],
+      "hostPktsBlockedByPim": [
+        90,
+        328,
+        211,
+        11
+      ]
+    },
+    "test_k4_b4_cross": {
+      "receipt_sha256": "14b46696e550c5cd7a6a013fcc3e57c126c785890bf2c8b93fb7e7547d481a7a",
+      "ticks": 49442182500,
+      "pimRefreshCount": [
+        25356,
+        25356,
+        25356,
+        25356
+      ],
+      "pimRefreshDeadlineMisses": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "pimMaxRefreshDelayTicks": [
+        83266,
+        76129,
+        76151,
+        76283
+      ],
+      "pimMaxQuantumTicks": [
+        526370,
+        526370,
+        526370,
+        526370
+      ],
+      "pimOpsSubmitted": [
+        36372,
+        36372,
+        36372,
+        36372
+      ],
+      "pimChunksCompleted": [
+        36372,
+        36372,
+        36372,
+        36372
+      ],
+      "pimQuantaCompleted": [
+        37940,
+        37940,
+        37940,
+        37940
+      ],
+      "pimMacOps": [
+        99778560,
+        99778560,
+        99369984,
+        99369984
+      ],
+      "pimWaitHostTicks": [
+        27828075,
+        26608782,
+        26543312,
+        25881984
+      ],
+      "pimWaitRefreshTicks": [
+        1475136807,
+        1473462506,
+        1473260043,
+        1470648074
+      ],
+      "hostPktsBlockedByPim": [
+        71883,
+        68564,
+        63932,
+        63837
+      ]
+    }
+  }
+}
