@@ -27,9 +27,12 @@
 #include <inttypes.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define ACE_BARRIER_SPIN_LIMIT 8192u
 
 static void *alloc_lazy64(size_t bytes) {
     size_t sz = (bytes + 63u) & ~(size_t)63u;
@@ -83,9 +86,12 @@ typedef struct {
     unsigned pre_workers;
     pthread_mutex_t pre_mu;
     pthread_cond_t pre_cv, pre_done_cv;
-    uint64_t pre_gen;
-    int pre_phase;
-    unsigned pre_active, pre_done;
+    uint64_t pre_gen_seq;
+    _Alignas(64) _Atomic uint64_t pre_state_a;
+    _Alignas(64) _Atomic unsigned pre_done_a;
+    _Alignas(64) _Atomic unsigned pre_workers_sleeping;
+    _Alignas(64) _Atomic int pre_main_sleeping;
+    unsigned pre_active;
 
 #ifdef ACE_TENSOR_PARALLEL
     ace_tensor_job_t tensor;
@@ -215,18 +221,35 @@ static void *pre_worker(void *arg) {
     ace_tls_subworker = 1;
     uint64_t seen = 0;
     for (;;) {
-        pthread_mutex_lock(&c->pre_mu);
-        while (c->pre_gen == seen) pthread_cond_wait(&c->pre_cv, &c->pre_mu);
-        seen = c->pre_gen;
-        int phase = c->pre_phase;
-        unsigned act = c->pre_active;
-        pthread_mutex_unlock(&c->pre_mu);
+        uint64_t st = atomic_load_explicit(&c->pre_state_a, memory_order_acquire);
+        if ((st >> 16) == seen) {
+            for (unsigned sp = 0; sp < ACE_BARRIER_SPIN_LIMIT; ++sp) {
+                st = atomic_load_explicit(&c->pre_state_a, memory_order_acquire);
+                if ((st >> 16) != seen) break;
+                __asm__ __volatile__("pause");
+            }
+            if ((st >> 16) == seen) {
+                pthread_mutex_lock(&c->pre_mu);
+                atomic_fetch_add_explicit(&c->pre_workers_sleeping, 1u, memory_order_seq_cst);
+                while (((st = atomic_load_explicit(&c->pre_state_a, memory_order_seq_cst)) >> 16) == seen)
+                    pthread_cond_wait(&c->pre_cv, &c->pre_mu);
+                atomic_fetch_sub_explicit(&c->pre_workers_sleeping, 1u, memory_order_relaxed);
+                pthread_mutex_unlock(&c->pre_mu);
+            }
+        }
+        seen = st >> 16;
+        int phase = (int)(signed char)((st >> 8) & 0xFFu);
+        unsigned act = (unsigned)(st & 0xFFu);
         if (phase < 0) break;
         if (tid <= act) {
             exec_phase(c, phase, tid);
-            pthread_mutex_lock(&c->pre_mu);
-            if (++c->pre_done == act) pthread_cond_signal(&c->pre_done_cv);
-            pthread_mutex_unlock(&c->pre_mu);
+            unsigned done = atomic_fetch_add_explicit(&c->pre_done_a, 1u, memory_order_seq_cst) + 1u;
+            if (done == act &&
+                atomic_load_explicit(&c->pre_main_sleeping, memory_order_seq_cst)) {
+                pthread_mutex_lock(&c->pre_mu);
+                pthread_cond_signal(&c->pre_done_cv);
+                pthread_mutex_unlock(&c->pre_mu);
+            }
         }
     }
     return NULL;
@@ -234,18 +257,38 @@ static void *pre_worker(void *arg) {
 
 static uint64_t dispatch_timed(ctx_t *c, unsigned threads, int phase) {
     uint64_t t0 = ace_hw_cur_tick();
-    pthread_mutex_lock(&c->pre_mu);
-    c->pre_active = threads - 1u;
-    c->pre_done = 0u;
-    c->pre_phase = phase;
-    ++c->pre_gen;
-    pthread_cond_broadcast(&c->pre_cv);
-    pthread_mutex_unlock(&c->pre_mu);
+    unsigned act = threads - 1u;
+    c->pre_active = act;
+    atomic_store_explicit(&c->pre_done_a, 0u, memory_order_relaxed);
+    uint64_t st = ((++c->pre_gen_seq) << 16) |
+                  ((uint64_t)(unsigned char)phase << 8) |
+                  (uint64_t)(act & 0xFFu);
+    atomic_store_explicit(&c->pre_state_a, st, memory_order_seq_cst);
+    if (atomic_load_explicit(&c->pre_workers_sleeping, memory_order_seq_cst) > 0u) {
+        pthread_mutex_lock(&c->pre_mu);
+        pthread_cond_broadcast(&c->pre_cv);
+        pthread_mutex_unlock(&c->pre_mu);
+    }
     exec_phase(c, phase, 0u);
     uint64_t tw0 = ace_hw_cur_tick();
-    pthread_mutex_lock(&c->pre_mu);
-    while (c->pre_done < c->pre_active) pthread_cond_wait(&c->pre_done_cv, &c->pre_mu);
-    pthread_mutex_unlock(&c->pre_mu);
+    if (atomic_load_explicit(&c->pre_done_a, memory_order_acquire) < act) {
+        int done = 0;
+        for (unsigned sp = 0; sp < ACE_BARRIER_SPIN_LIMIT; ++sp) {
+            if (atomic_load_explicit(&c->pre_done_a, memory_order_acquire) >= act) {
+                done = 1;
+                break;
+            }
+            __asm__ __volatile__("pause");
+        }
+        if (!done) {
+            pthread_mutex_lock(&c->pre_mu);
+            atomic_store_explicit(&c->pre_main_sleeping, 1, memory_order_seq_cst);
+            while (atomic_load_explicit(&c->pre_done_a, memory_order_seq_cst) < act)
+                pthread_cond_wait(&c->pre_done_cv, &c->pre_mu);
+            atomic_store_explicit(&c->pre_main_sleeping, 0, memory_order_relaxed);
+            pthread_mutex_unlock(&c->pre_mu);
+        }
+    }
     uint64_t t1 = ace_hw_cur_tick();
     c->prof.barrier_wait_ticks += tdiff(tw0, t1);
     return tdiff(t0, t1);
@@ -300,25 +343,36 @@ static void run_prefill_layer(ctx_t *c, unsigned pl) {
     pfx->rows = (int)c->pos_offset;
     uint64_t tall0 = ace_hw_cur_tick();
 #ifdef ACE_TENSOR_PARALLEL
+#ifndef ACE_FFN_TENSOR_PARALLEL
+#define ACE_FFN_TENSOR_PARALLEL ACE_TENSOR_PARALLEL
+#endif
     unsigned tp = ACE_TENSOR_PARALLEL;
+    unsigned ffn_tp = ACE_FFN_TENSOR_PARALLEL;
     unsigned groups = c->p_threads / tp;
+    unsigned ffn_groups = c->p_threads / ffn_tp;
     if (groups > (unsigned)pcfg.chunk_m / 16u) groups = (unsigned)pcfg.chunk_m / 16u;
+    if (ffn_groups > (unsigned)pcfg.chunk_m / 16u) ffn_groups = (unsigned)pcfg.chunk_m / 16u;
     unsigned eff_p = groups * tp;
+    unsigned ffn_eff_p = ffn_groups * ffn_tp;
+    unsigned norm_eff_p = ffn_eff_p > eff_p ? ffn_eff_p : eff_p;
     unsigned local_m = (unsigned)pcfg.chunk_m / groups;
+    unsigned ffn_local_m = (unsigned)pcfg.chunk_m / ffn_groups;
     c->tensor = (ace_tensor_job_t){
         .cfg = &pcfg, .weights = c->layers + pl, .ws = &c->pre_ws, .prefix = pfx,
         .kernels = (local_m == 16u) ? c->tp16 : (local_m == 32u ? c->tp32 : c->tp64),
         .h_in = c->pre[pl % 2], .h_out = c->pre[1 - pl % 2], .partial = c->partial,
         .pos_offset = (int)c->pos_offset, .valid = (int)c->chunk_m,
-        .tp = (int)tp, .groups = (int)groups
+        .tp = (int)tp, .groups = (int)groups,
+        .ffn_kernels = (ffn_local_m == 16u) ? c->tp16 : (ffn_local_m == 32u ? c->tp32 : c->tp64),
+        .ffn_tp = (int)ffn_tp, .ffn_groups = (int)ffn_groups
     };
-    c->prof.norm_ticks        += dispatch_timed(c, eff_p, ACE_TP_NORM);
+    c->prof.norm_ticks        += dispatch_timed(c, norm_eff_p, ACE_TP_NORM);
     c->prof.qkv_ticks         += dispatch_timed(c, eff_p, ACE_TP_QKV);
     if (groups > 1u)
         c->prof.attn_o_ticks  += dispatch_timed(c, eff_p, ACE_TP_ATTN_O);
-    c->prof.reduce_o_ticks    += dispatch_timed(c, eff_p, ACE_TP_REDUCE_O);
-    c->prof.ffn_ticks         += dispatch_timed(c, eff_p, ACE_TP_FFN);
-    c->prof.reduce_down_ticks += dispatch_timed(c, eff_p, ACE_TP_REDUCE_DOWN);
+    c->prof.reduce_o_ticks    += dispatch_timed(c, norm_eff_p, ACE_TP_REDUCE_O);
+    c->prof.ffn_ticks         += dispatch_timed(c, ffn_eff_p, ACE_TP_FFN);
+    c->prof.reduce_down_ticks += dispatch_timed(c, norm_eff_p, ACE_TP_REDUCE_DOWN);
 #else
     const ace_layer_kernel_table_t *pkt = (pcfg.chunk_m == 16) ? &c->kt16 :
                                           (pcfg.chunk_m == 32 ? &c->kt32 : &c->kt64);
@@ -461,7 +515,14 @@ int main(int argc, char **argv) {
     c.pre_ws.up_fp32        = (float    *)alloc_lazy64((size_t)64 * c.f * 4u);
     c.pre_ws.swiglu_bf16    = (uint16_t *)alloc_lazy64((size_t)64 * c.f * 2u);
 #ifdef ACE_TENSOR_PARALLEL
-    c.partial = (float *)alloc_lazy64((size_t)ACE_TENSOR_PARALLEL * 64u * c.d * 4u);
+#ifndef ACE_FFN_TENSOR_PARALLEL
+#define ACE_FFN_TENSOR_PARALLEL ACE_TENSOR_PARALLEL
+#endif
+    {
+        unsigned max_tp = ACE_FFN_TENSOR_PARALLEL > ACE_TENSOR_PARALLEL
+                              ? ACE_FFN_TENSOR_PARALLEL : ACE_TENSOR_PARALLEL;
+        c.partial = (float *)alloc_lazy64((size_t)max_tp * 64u * c.d * 4u);
+    }
 #endif
 
     ace_model_config_t single = c.cfg;
@@ -570,14 +631,35 @@ int main(int argc, char **argv) {
                 ace_ring_prefill_window(0);
                 dec_wait(&c);
             } else {
-                dec_start(&c, &batch, 0, skew, 1u);
-                dec_wait(&c);
-                ace_ring_prefill_window(1);
-                dec_start(&c, &batch, skew, c.l, 1u);
-                for (unsigned pl = 0; pl < c.l - skew; ++pl) run_prefill_layer(&c, pl);
-                ace_ring_prefill_window(0);
-                dec_wait(&c);
-                for (unsigned pl = c.l - skew; pl < c.l; ++pl) run_prefill_layer(&c, pl);
+                int all_pool0 = 0;
+#if ACE_COLORED_LAYERS
+                all_pool0 = 1;
+                for (unsigned pl = 0; pl < c.l; ++pl) {
+                    unsigned bits = ace_replica_masks[pl];
+                    unsigned pmask = (bits ? 3u : 0u) | (bits == 127u ? 0u : ace_layer_channels[pl]);
+                    if (pmask != 3u) { all_pool0 = 0; break; }
+                }
+#endif
+                if (all_pool0) {
+                    /* Whole-layer Pool-1->Pool-0 replication: all Prefill layers
+                     * read Pool 0 and run 100% disjoint with Pool-1 Decode! */
+                    dec_start(&c, &batch, 0, skew, c.dec_batches);
+                    dec_wait(&c);
+                    ace_ring_prefill_window(1);
+                    dec_start(&c, &batch, skew, c.l, c.dec_batches);
+                    for (unsigned pl = 0; pl < c.l; ++pl) run_prefill_layer(&c, pl);
+                    ace_ring_prefill_window(0);
+                    dec_wait(&c);
+                } else {
+                    dec_start(&c, &batch, 0, skew, c.dec_batches);
+                    dec_wait(&c);
+                    ace_ring_prefill_window(1);
+                    dec_start(&c, &batch, skew, c.l, c.dec_batches);
+                    for (unsigned pl = 0; pl < c.l - skew; ++pl) run_prefill_layer(&c, pl);
+                    ace_ring_prefill_window(0);
+                    dec_wait(&c);
+                    for (unsigned pl = c.l - skew; pl < c.l; ++pl) run_prefill_layer(&c, pl);
+                }
             }
         }
     }
@@ -585,10 +667,14 @@ int main(int argc, char **argv) {
     ace_m5_work_end();
 
     if (c.pre_workers) {
-        pthread_mutex_lock(&c.pre_mu);
-        c.pre_phase = -1; ++c.pre_gen;
-        pthread_cond_broadcast(&c.pre_cv);
-        pthread_mutex_unlock(&c.pre_mu);
+        c.pre_active = 0;
+        uint64_t quit_st = ((++c.pre_gen_seq) << 16) | ((uint64_t)(unsigned char)(-1) << 8);
+        atomic_store_explicit(&c.pre_state_a, quit_st, memory_order_seq_cst);
+        if (atomic_load_explicit(&c.pre_workers_sleeping, memory_order_seq_cst) > 0u) {
+            pthread_mutex_lock(&c.pre_mu);
+            pthread_cond_broadcast(&c.pre_cv);
+            pthread_mutex_unlock(&c.pre_mu);
+        }
         for (unsigned i = 0; i < c.pre_workers; ++i) pthread_join(c.pre_th[i], NULL);
     }
     if (c.dec_alive) {

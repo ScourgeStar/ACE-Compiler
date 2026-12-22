@@ -100,6 +100,13 @@ int ace_queue_set_prefill_slices(ace_queue_t *q, uint32_t layers, uint32_t slice
     return 0;
 }
 
+int ace_queue_update_slice_layers(ace_queue_t *q, uint32_t slice_layers) {
+    if (!q || !q->chunk || q->in_flight || !q->layers || slice_layers > q->layers)
+        return -1;
+    q->slice_layers = slice_layers ? slice_layers : q->layers;
+    return 0;
+}
+
 int ace_queue_offer(ace_queue_t *q, const ace_queue_request_t *r, uint32_t *slot) {
     if (!q || !q->live || q->in_flight || !r || !slot || !r->id ||
         !r->prompt_len || !r->max_new_tokens || r->arrival_epoch) return -1;

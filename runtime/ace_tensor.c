@@ -12,19 +12,38 @@
 #define TP_EVENT(op) ((void)0)
 #endif
 
+static inline int job_ffn_tp(const ace_tensor_job_t *job) {
+    return job->ffn_tp > 0 ? job->ffn_tp : job->tp;
+}
+
+static inline int job_ffn_groups(const ace_tensor_job_t *job) {
+    return job->ffn_groups > 0 ? job->ffn_groups : job->groups;
+}
+
+static inline const ace_tensor_kernels_t *job_ffn_kernels(const ace_tensor_job_t *job) {
+    return job->ffn_kernels ? job->ffn_kernels : job->kernels;
+}
+
 static void check_grid(const ace_tensor_job_t *job, unsigned tid) {
     const ace_model_config_t *c = job->cfg;
     const ace_prefill_prefix_t *p = job->prefix;
     const int tp = job->tp, groups = job->groups;
+    const int ftp = job_ffn_tp(job), fgroups = job_ffn_groups(job);
+    const int attn_w = tp * groups, ffn_w = ftp * fgroups;
+    const int max_w = ffn_w > attn_w ? ffn_w : attn_w;
     if ((tp != 2 && tp != 4) || (groups != 1 && groups != 2 && groups != 4) ||
-        tid >= (unsigned)(tp * groups) || c->chunk_m % (16 * groups) ||
+        (ftp != 2 && ftp != 4 && ftp != 8) || ftp < tp || (ftp % tp) ||
+        (fgroups != 1 && fgroups != 2 && fgroups != 4) ||
+        tid >= (unsigned)max_w || c->chunk_m % (16 * groups) ||
+        c->chunk_m % (16 * fgroups) || c->chunk_m % max_w ||
         (c->chunk_m != 16 && c->chunk_m != 32 && c->chunk_m != 64) ||
         c->num_kv_heads <= 0 || c->num_kv_heads % tp ||
         c->num_q_heads < c->num_kv_heads || c->num_q_heads % c->num_kv_heads ||
         c->head_dim <= 0 || c->head_dim % 2 ||
         c->num_q_heads * c->head_dim != c->hidden_size ||
-        c->hidden_size % (32 * tp) || c->intermediate_size % (32 * tp) ||
+        c->hidden_size % (32 * tp) || c->intermediate_size % (32 * ftp) ||
         (c->num_kv_heads * c->head_dim) % (32 * tp) ||
+        !job->kernels || !job_ffn_kernels(job) ||
         !job->partial || !p || !p->k || !p->v || p->capacity % 2 ||
         job->valid <= 0 || job->valid > c->chunk_m || job->pos_offset < 0 ||
         p->rows != job->pos_offset || job->pos_offset > p->capacity - job->valid)
@@ -35,7 +54,10 @@ static void check_grid(const ace_tensor_job_t *job, unsigned tid) {
  * Rank order is fixed, independent of the order in which cores finish. */
 static void reduce_and_norm(const ace_tensor_job_t *job, int phase, unsigned tid) {
     const ace_model_config_t *c = job->cfg;
-    const int rows = c->chunk_m / (job->groups * job->tp);
+    const int ftp = job_ffn_tp(job), fgroups = job_ffn_groups(job);
+    const int attn_w = job->groups * job->tp, ffn_w = fgroups * ftp;
+    const int workers = ffn_w > attn_w ? ffn_w : attn_w;
+    const int rows = c->chunk_m / workers;
     const size_t count = (size_t)rows * c->hidden_size;
     const size_t start = tid * count;
     const size_t stride = (size_t)c->chunk_m * c->hidden_size;
@@ -43,11 +65,12 @@ static void reduce_and_norm(const ace_tensor_job_t *job, int phase, unsigned tid
     const float *gamma = job->weights->rms_attn_w;
     if (phase != ACE_TP_NORM) {
         const int down = phase == ACE_TP_REDUCE_DOWN;
+        const int red_tp = down ? ftp : job->tp;
         const float *residual = down ? job->ws->h_mid_fp32 : job->h_in;
         float *output = down ? job->h_out : job->ws->h_mid_fp32;
 #ifdef ACE_ENABLE_AVX10_OPS
         ace_tp_reduce_res_rmsnorm_avx10(
-            job->partial + start, stride, job->tp, residual + start, output + start,
+            job->partial + start, stride, red_tp, residual + start, output + start,
             down ? NULL : job->weights->rms_ffn_w,
             down ? NULL : (job->ws->x_norm_bf16 + start),
             rows, c->hidden_size, c->rms_norm_eps);
@@ -61,7 +84,7 @@ static void reduce_and_norm(const ace_tensor_job_t *job, int phase, unsigned tid
 #else
         for (size_t i = start; i < start + count; ++i) {
             float sum = job->partial[i];
-            for (int rank = 1; rank < job->tp; ++rank)
+            for (int rank = 1; rank < red_tp; ++rank)
                 sum += job->partial[(size_t)rank * stride + i];
             output[i] = sum + residual[i];
         }
@@ -136,9 +159,10 @@ static void attention(const ace_tensor_job_t *job, int phase, unsigned tid, int 
 
 static void ffn(const ace_tensor_job_t *job, unsigned tid, int rank, int r0, float *partial) {
     const ace_model_config_t *c = job->cfg;
-    const ace_layer_kernel_table_t *kt = &job->kernels->projections;
-    const int rows = c->chunk_m / job->groups;
-    const int width = c->intermediate_size / job->tp;
+    const ace_tensor_kernels_t *fk = job_ffn_kernels(job);
+    const ace_layer_kernel_table_t *kt = &fk->projections;
+    const int rows = c->chunk_m / job_ffn_groups(job);
+    const int width = c->intermediate_size / job_ffn_tp(job);
     const size_t base = (size_t)tid * rows * width;
     const size_t col_offset = (size_t)rank * width * c->hidden_size;
     const uint16_t *x = job->ws->x_norm_bf16 + (size_t)r0 * c->hidden_size;
@@ -156,7 +180,7 @@ static void ffn(const ace_tensor_job_t *job, unsigned tid, int rank, int r0, flo
 #endif
     TP_EVENT(SWIGLU);
     const size_t k_offset = ace_panel32_index(c->intermediate_size, rank * width, 0);
-    job->kernels->down_partial(swiglu, swiglu, partial, job->weights->w_down_vnni + k_offset);
+    fk->down_partial(swiglu, swiglu, partial, job->weights->w_down_vnni + k_offset);
 }
 
 void ace_tensor_phase(const ace_tensor_job_t *job, int phase, unsigned tid,
@@ -166,14 +190,21 @@ void ace_tensor_phase(const ace_tensor_job_t *job, int phase, unsigned tid,
         reduce_and_norm(job, phase, tid);
         return;
     }
+    if (phase == ACE_TP_FFN) {
+        const int ftp = job_ffn_tp(job);
+        const int fgroups = job_ffn_groups(job);
+        const int frank = (int)tid % ftp;
+        const int fr0 = ((int)tid / ftp) * (job->cfg->chunk_m / fgroups);
+        const size_t fstart = ((size_t)frank * job->cfg->chunk_m + fr0) * job->cfg->hidden_size;
+        ffn(job, tid, frank, fr0, job->partial + fstart);
+        return;
+    }
     const int rank = (int)tid % job->tp;
     const int r0 = ((int)tid / job->tp) * (job->cfg->chunk_m / job->groups);
     const size_t start = ((size_t)rank * job->cfg->chunk_m + r0) * job->cfg->hidden_size;
     float *partial = job->partial + start;
     if (phase == ACE_TP_QKV || (phase == ACE_TP_ATTN_O && job->groups > 1))
         attention(job, phase, tid, rank, r0, partial, k_local, v_local, scores);
-    else if (phase == ACE_TP_FFN)
-        ffn(job, tid, rank, r0, partial);
     else
         abort();
 }

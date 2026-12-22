@@ -220,6 +220,11 @@ void ace_prefill_gqa_causal_attn_avx10(const float *Q, const float *K_rot,
                                        int M, int H_q, int H_kv, int d_h, int v_nb_blocks);
 void ace_swiglu_fp32_to_bf16_avx10(const float *gate, const float *up,
                                    uint16_t *out_bf16, int M, int inter);
+/* Exact 0-ULP AVX-512F Decode post-op helpers (P1 #3 async Decode pipeline) */
+void ace_add_fp32_avx10(float *dst, const float *a, const float *b, size_t n);
+void ace_fp32_to_bf16_avx10(const float *src, uint16_t *dst, size_t n);
+void ace_decode_softmax_bf16_avx10(const float *scores_in, float *scores_scratch,
+                                   uint16_t *prob_out, unsigned rows, float scale);
 uint32_t ace_lm_head_bf16_avx10(const uint16_t *x_bf16, const uint16_t *lm_head,
                                 float *logits_out, unsigned vocab, unsigned D,
                                 int *nonfinite_out);

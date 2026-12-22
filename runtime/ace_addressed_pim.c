@@ -31,6 +31,10 @@ static void reg_write(unsigned off, uint64_t val) {
     __asm__ __volatile__("mfence" ::: "memory");
 }
 
+static inline void reg_write_staged(unsigned off, uint64_t val) {
+    *(volatile uint64_t *)(uintptr_t)(ACE_DOORBELL_VA + off) = val;
+}
+
 static uint64_t reg_read(unsigned off) {
     __asm__ __volatile__("lfence" ::: "memory");
     uint64_t v = *(volatile uint64_t *)(uintptr_t)(ACE_DOORBELL_VA + off);
@@ -102,10 +106,11 @@ void ace_addressed_publish(ace_pim_device_t *d, ace_pim_cache_t *p,
     size_t k = offset(d, p->k, bytes), v = offset(d, p->v, bytes);
     require(k + bytes <= v || v + bytes <= k, "overlapping KV");
 #if ACE_DEVICE_MMIO
-    reg_write(0x60, k);
-    reg_write(0x68, v);
-    reg_write(0x70, rows);
-    reg_write(0x80, owner);
+    __asm__ __volatile__("sfence" ::: "memory");
+    reg_write_staged(0x60, k);
+    reg_write_staged(0x68, v);
+    reg_write_staged(0x70, rows);
+    reg_write_staged(0x80, owner);
     reg_write(0x88, ((uint64_t)p->width << 32) | p->stride);
 #endif
     p->owner = owner;
@@ -292,15 +297,18 @@ uint64_t ace_ring_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op op
     ++d->submitted;
     ++d->ring_submitted;
     memcpy(d->ring_x, x, (size_t)m_eff * k * sizeof(*x));
-    reg_write(0x60, offset(d, d->ring_x, (size_t)m_eff * k * sizeof(*d->ring_x)));
-    reg_write(0x68, weight);
-    reg_write(0x70, offset(d, y_ptr, y_elems * sizeof(*y_ptr)));
-    reg_write(0x78, ((uint64_t)col << 8) | (uint64_t)op);
-    reg_write(0x80, owner);
-    reg_write(0x00, ((uint64_t)n << 32) | (uint64_t)m_eff);
-    reg_write(0x08, (2ULL << 32) | (uint64_t)k);
-    reg_write(0x10, (3ULL << 32) | (uint64_t)d->mask);
-    reg_write(0x18, 1ULL);
+    /* Lean MMIO commit: flush ring_x payload, latch staged UC registers in
+     * program order, then serialize RING_PUSH (0xA0) with sfence+mfence. */
+    __asm__ __volatile__("sfence" ::: "memory");
+    reg_write_staged(0x60, offset(d, d->ring_x, (size_t)m_eff * k * sizeof(*d->ring_x)));
+    reg_write_staged(0x68, weight);
+    reg_write_staged(0x70, offset(d, y_ptr, y_elems * sizeof(*y_ptr)));
+    reg_write_staged(0x78, ((uint64_t)col << 8) | (uint64_t)op);
+    reg_write_staged(0x80, owner);
+    reg_write_staged(0x00, ((uint64_t)n << 32) | (uint64_t)m_eff);
+    reg_write_staged(0x08, (2ULL << 32) | (uint64_t)k);
+    reg_write_staged(0x10, (3ULL << 32) | (uint64_t)d->mask);
+    reg_write_staged(0x18, 1ULL);
     reg_write(0xA0, 1ULL);
 #else
     ++d->submitted;
@@ -357,7 +365,7 @@ void ace_ring_wait(ace_pim_device_t *d, uint64_t ticket) {
     uint64_t done;
     reg_write(0xC8, 1ULL);
     while ((done = reg_read(0xB0)) < ticket) {
-        for (volatile int k = 0; k < 32; ++k)
+        for (volatile int k = 0; k < 16; ++k)
             __asm__ __volatile__("pause");
     }
     reg_write(0xD0, 1ULL);

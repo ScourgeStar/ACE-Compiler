@@ -37,14 +37,57 @@ def grid_layout(cfg, capacity, tp, threads):
                 partial_bytes=partial, prefill_workspace_bytes=scratch + partial)
 
 
+def hybrid_tensor_plan(cfg, tp, ffn_tp=None):
+    """Optional decoupled FFN tensor plan (e.g. Attn tp=4 + FFN ffn_tp=8 on 8P)."""
+    if ffn_tp is None or ffn_tp == tp:
+        return tensor_plan(cfg, tp)
+    if tp == 1:
+        raise ValueError("ffn_tensor_parallel requires tensor_parallel > 1")
+    validate_tensor_grid(cfg, tp, ffn_tp)
+    plan = tensor_plan(cfg, tp)
+    d, f = cfg["hidden_size"], cfg["intermediate_size"]
+    plan["ffn_degree"] = ffn_tp
+    plan["local_widths"]["gate"] = f // ffn_tp
+    plan["local_widths"]["up"] = f // ffn_tp
+    plan["k_splits"]["down"] = f // ffn_tp
+    plan["partial_bytes"] = 64 * d * max(tp, ffn_tp) * 4
+    return plan
+
+
+def apply_ffn_grid_layout(layout, cfg, tp, threads, ffn_tp=None):
+    """Extend a prepared layout with decoupled FFN tensor metadata when ffn_tp != tp."""
+    if ffn_tp is None or ffn_tp == tp:
+        return layout
+    plan = hybrid_tensor_plan(cfg, tp, ffn_tp)
+    if (type(threads) is not int or threads not in (1, 2, 4, 8)
+            or threads % ffn_tp or threads // ffn_tp > 4):
+        raise ValueError("prefill_threads must provide 1, 2 or 4 full FFN tensor groups")
+    extra_partial = plan["partial_bytes"] - layout.get("partial_bytes", 0)
+    layout["ffn_tensor_parallel"] = ffn_tp
+    layout["ffn_grid"] = f"{threads // ffn_tp}x{ffn_tp}"
+    layout["partial_bytes"] = plan["partial_bytes"]
+    layout["prefill_workspace_bytes"] = layout.get("prefill_workspace_bytes", 0) + extra_partial
+    if "host_estimate_bytes" in layout:
+        layout["host_estimate_bytes"] += extra_partial
+        if "host_budget_bytes" in layout and layout["host_estimate_bytes"] > layout["host_budget_bytes"]:
+            raise ValueError("guest memory budget exceeded with decoupled FFN partial buffer")
+    return layout
+
+
 def execution_grid(layout, valid, layers):
     """Describe dispatch for an observed slice. Counts are logical, never DRAM bytes."""
     tp = layout.get("tensor_parallel", 1)
+    ftp = layout.get("ffn_tensor_parallel", tp)
     m = (16 if valid <= 16 else 32 if valid <= 32 else 64) if layout.get("tail_tiles") else 64
     groups = min(layout.get("prefill_threads", 1) // tp, m // 16) if layout.get("tail_tiles") else 1
     order = layout.get("attention_order", "fused") if groups > 1 else "fused"
+    extra = {}
+    if ftp != tp:
+        fgroups = min(layout.get("prefill_threads", 1) // ftp, m // 16)
+        extra["ffn_active_grid"] = f"{fgroups}x{ftp}"
+        extra["ffn_active_threads"] = fgroups * ftp
     return dict(active_grid=f"{groups}x{tp}", active_threads=groups*tp, local_rows=m//groups,
-                attention_order=order, attention_join=order != "fused",
+                **extra, attention_order=order, attention_join=order != "fused",
                 padded_rows=m, prefix_barrier=groups > 1,
                 reductions=2*layers if tp > 1 else 0,
                 partial_write_bytes=layout.get("partial_bytes", 0)*m//64*2*layers)

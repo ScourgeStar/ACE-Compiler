@@ -221,6 +221,43 @@ static void ring_swiglu(const float *g, const float *u, uint16_t *out, int f) {
 #endif
 }
 
+static void ring_add_fp32(float *dst, const float *a, const float *b, size_t n) {
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_add_fp32_avx10(dst, a, b, n);
+#else
+    for (size_t i = 0; i < n; ++i) dst[i] = a[i] + b[i];
+#endif
+}
+
+static void ring_fp32_to_bf16(const float *src, uint16_t *dst, size_t n) {
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_fp32_to_bf16_avx10(src, dst, n);
+#else
+    for (size_t i = 0; i < n; ++i) dst[i] = ace_fp32_to_bf16_rne(src[i]);
+#endif
+}
+
+static void ring_softmax_bf16(const float *sc, float *scratch, uint16_t *prob,
+                              unsigned rows, float scale) {
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_decode_softmax_bf16_avx10(sc, scratch, prob, rows, scale);
+#else
+    float peak = -INFINITY, sum = 0.0f;
+    for (unsigned t = 0; t < rows; ++t) {
+        float v = sc[t] * scale;
+        scratch[t] = v;
+        if (v > peak) peak = v;
+    }
+    for (unsigned t = 0; t < rows; ++t) {
+        scratch[t] = expf(scratch[t] - peak);
+        sum += scratch[t];
+    }
+    float inv = 1.0f / sum;
+    for (unsigned t = 0; t < rows; ++t)
+        prob[t] = ace_fp32_to_bf16_rne(scratch[t] * inv);
+#endif
+}
+
 static uint64_t ring_submit_linear(ace_decode_batch_t *batch, ace_pim_device_t *dev,
                                    uint64_t owner, enum ace_pim_op lin_op, unsigned op_idx,
                                    uint32_t B, const uint16_t *x,
@@ -297,8 +334,8 @@ void ace_advance_decode_batch(void *state, int projection) {
 #endif
         }
         ace_ring_reset_y(dev);
-        ring_submit_linear(batch, dev, s0->owner, lin_op, 0u, B, batch->x_batch, b->w_q_rm, b->w_q_vnni, d, q, &batch->y_q);
-        ring_submit_linear(batch, dev, s0->owner, lin_op, 1u, B, batch->x_batch, b->w_k_rm, b->w_k_vnni, d, kv, &batch->y_k);
+        batch->t_q = ring_submit_linear(batch, dev, s0->owner, lin_op, 0u, B, batch->x_batch, b->w_q_rm, b->w_q_vnni, d, q, &batch->y_q);
+        batch->t_k = ring_submit_linear(batch, dev, s0->owner, lin_op, 1u, B, batch->x_batch, b->w_k_rm, b->w_k_vnni, d, kv, &batch->y_k);
         batch->t_v = ring_submit_linear(batch, dev, s0->owner, lin_op, 2u, B, batch->x_batch, b->w_v_rm, b->w_v_vnni, d, kv, &batch->y_v);
         break;
     }
@@ -306,20 +343,40 @@ void ace_advance_decode_batch(void *state, int projection) {
         /* Let Q(B), K(B), V(B) keep streaming concurrently with Prefill K_proj */
         break;
     case ACE_V: {
+        /* P1 #3 streaming Q -> K -> V completion: process Q bias+RoPE while K/V
+         * still stream on PIM, then K bias+RoPE+pack while V streams on PIM. */
+        ace_ring_wait(dev, batch->t_q);
+        for (unsigned j = 0; j < B; ++j) {
+            ace_decode_progress_t *s = batch->steps + j;
+            ace_layer_workspace_t *w = s->ws;
+            if (c->has_qkv_bias)
+                ring_add_fp32(w->q_fp32, batch->y_q + (size_t)j * q, b->b_q, (size_t)q);
+            else
+                memcpy(w->q_fp32, batch->y_q + (size_t)j * q, (size_t)q * sizeof(float));
+            ace_rope_inplace_fp32(w->q_fp32, 1, hq, dh, s->pos, c->rope_theta);
+        }
+        ace_ring_wait(dev, batch->t_k);
+        for (unsigned j = 0; j < B; ++j) {
+            ace_decode_progress_t *s = batch->steps + j;
+            ace_layer_workspace_t *w = s->ws;
+            if (c->has_qkv_bias)
+                ring_add_fp32(w->k_fp32, batch->y_k + (size_t)j * kv, b->b_k, (size_t)kv);
+            else
+                memcpy(w->k_fp32, batch->y_k + (size_t)j * kv, (size_t)kv * sizeof(float));
+            ace_rope_inplace_fp32(w->k_fp32, 1, hkv, dh, s->pos, c->rope_theta);
+            for (int n = 0; n < kv; ++n) {
+                size_t ix = ace_panel32_index(s->kv->stride, s->pos, n);
+                s->kv->k[ix] = ace_fp32_to_bf16_rne(w->k_fp32[n]);
+            }
+        }
         ace_ring_wait(dev, batch->t_v);
         for (unsigned j = 0; j < B; ++j) {
             ace_decode_progress_t *s = batch->steps + j;
             ace_layer_workspace_t *w = s->ws;
-            memcpy(w->q_fp32, batch->y_q + (size_t)j * q, (size_t)q * sizeof(float));
-            memcpy(w->k_fp32, batch->y_k + (size_t)j * kv, (size_t)kv * sizeof(float));
-            memcpy(w->v_scratch_fp32, batch->y_v + (size_t)j * kv, (size_t)kv * sizeof(float));
-            if (c->has_qkv_bias) {
-                for (int i = 0; i < q; ++i) w->q_fp32[i] += b->b_q[i];
-                for (int i = 0; i < kv; ++i) {
-                    w->k_fp32[i] += b->b_k[i];
-                    w->v_scratch_fp32[i] += b->b_v[i];
-                }
-            }
+            if (c->has_qkv_bias)
+                ring_add_fp32(w->v_scratch_fp32, batch->y_v + (size_t)j * kv, b->b_v, (size_t)kv);
+            else
+                memcpy(w->v_scratch_fp32, batch->y_v + (size_t)j * kv, (size_t)kv * sizeof(float));
 #ifdef ACE_EXECUTION_GRAPH
             if (w->graph) {
                 if (ace_graph_node(w->graph, ACE_G_D_Q) ||
@@ -328,11 +385,8 @@ void ace_advance_decode_batch(void *state, int projection) {
                     ace_graph_node(w->graph, ACE_G_D_QKV_READY)) abort();
             }
 #endif
-            ace_rope_inplace_fp32(w->q_fp32, 1, hq, dh, s->pos, c->rope_theta);
-            ace_rope_inplace_fp32(w->k_fp32, 1, hkv, dh, s->pos, c->rope_theta);
             for (int n = 0; n < kv; ++n) {
                 size_t ix = ace_panel32_index(s->kv->stride, s->pos, n);
-                s->kv->k[ix] = ace_fp32_to_bf16_rne(w->k_fp32[n]);
                 s->kv->v[ix] = ace_fp32_to_bf16_rne(w->v_scratch_fp32[n]);
             }
             ace_addressed_publish(dev, s->kv, s->owner, s->pos + 1);
@@ -345,101 +399,120 @@ void ace_advance_decode_batch(void *state, int projection) {
 #endif
         }
         ace_ring_reset_y(dev);
-        uint64_t last_t = 0;
+        uint64_t first_t = 0, last_t = 0;
         unsigned slot = 0;
         for (unsigned j = 0; j < B; ++j) {
             ace_decode_progress_t *s = batch->steps + j;
             ace_layer_workspace_t *w = s->ws;
             for (int kh = 0; kh < hkv; ++kh) {
-                for (int r = 0; r < g; ++r) {
-                    int head = kh * g + r;
-                    uint16_t *dst = batch->x_batch + (size_t)r * dh;
-                    for (int i = 0; i < dh; ++i)
-                        dst[i] = ace_fp32_to_bf16_rne(w->q_fp32[head * dh + i]);
-                }
+                ring_fp32_to_bf16(w->q_fp32 + (size_t)kh * g * dh, batch->x_batch, (size_t)g * dh);
                 last_t = ace_ring_submit(dev, s->owner, ACE_GQA_QK, (uint32_t)g,
                                          batch->x_batch, s->kv->k, (unsigned)dh,
                                          s->pos + 1, s->kv, (unsigned)(kh * dh),
                                          &batch->y_attn[slot++]);
+                if (!first_t) first_t = last_t;
             }
         }
+        batch->t_qk_first = first_t;
         batch->t_qk = last_t;
         break;
     }
     case ACE_O: {
-        ace_ring_wait(dev, batch->t_qk);
         const float scale = 1.0f / sqrtf((float)dh);
-        /* Snapshot all QK scores -> normalized BF16 probabilities before resetting ring_y */
+        /* P1 #3 Streaming per-(j, kh) GQA_QK -> AVX-512F Softmax -> GQA_PV pipeline:
+         * - When ring_y has room for PV outputs alongside in-flight QK outputs
+         *   (e.g., all S<=1024 on 7B), fire each GQA_PV immediately after its own
+         *   GQA_QK + Softmax so PIM stays continuously busy with zero idle bubble.
+         * - When ring_y is tight (long S), still stream wait(t_qk_first + slot) +
+         *   Softmax per-group while remaining QKs execute, then reset_y and fire PV. */
         size_t total_prob = 0;
         for (unsigned j = 0; j < B; ++j)
             total_prob += (size_t)hq * (batch->steps[j].pos + 1);
         if (total_prob > batch->x_batch_cap) abort();
         uint16_t *prob_buf = batch->x_batch;
+        const size_t pv_slot_elems = (((size_t)g * (size_t)dh + 15u) / 16u) * 16u;
+        const size_t pv_total = (size_t)B * (size_t)hkv * pv_slot_elems;
+        const int can_stream_pv = (B * (unsigned)hkv > 1u) &&
+                                  (dev->ring_y_cursor <= dev->ring_y_cap) &&
+                                  (pv_total <= dev->ring_y_cap - dev->ring_y_cursor);
         size_t p_off = 0;
         unsigned slot = 0;
-        for (unsigned j = 0; j < B; ++j) {
-            ace_decode_progress_t *s = batch->steps + j;
-            const unsigned rows = s->pos + 1;
-            for (int kh = 0; kh < hkv; ++kh) {
-                const float *qk_grp = batch->y_attn[slot++];
-                for (int r = 0; r < g; ++r) {
-                    const float *sc = qk_grp + (size_t)r * rows;
-                    float peak = -INFINITY, sum = 0.0f;
-                    for (unsigned t = 0; t < rows; ++t) {
-                        float v = sc[t] * scale;
-                        s->scores[t] = v;
-                        if (v > peak) peak = v;
+        uint64_t first_pv = 0, last_pv = 0;
+        if (can_stream_pv) {
+            for (unsigned j = 0; j < B; ++j) {
+                ace_decode_progress_t *s = batch->steps + j;
+                const unsigned rows = s->pos + 1;
+                for (int kh = 0; kh < hkv; ++kh) {
+                    ace_ring_wait(dev, batch->t_qk_first + slot);
+                    const float *qk_grp = batch->y_attn[slot];
+                    uint16_t *prob_grp = prob_buf + p_off;
+                    for (int r = 0; r < g; ++r) {
+                        ring_softmax_bf16(qk_grp + (size_t)r * rows, s->scores,
+                                          prob_grp + (size_t)r * rows, rows, scale);
                     }
-                    for (unsigned t = 0; t < rows; ++t) {
-                        s->scores[t] = expf(s->scores[t] - peak);
-                        sum += s->scores[t];
+                    last_pv = ace_ring_submit(dev, s->owner, ACE_GQA_PV, (uint32_t)g,
+                                              prob_grp, s->kv->v, rows,
+                                              (unsigned)dh, s->kv, (unsigned)(kh * dh),
+                                              &batch->y_attn[slot]);
+                    if (!first_pv) first_pv = last_pv;
+                    p_off += (size_t)g * rows;
+                    ++slot;
+                }
+            }
+        } else {
+            for (unsigned j = 0; j < B; ++j) {
+                ace_decode_progress_t *s = batch->steps + j;
+                const unsigned rows = s->pos + 1;
+                for (int kh = 0; kh < hkv; ++kh) {
+                    ace_ring_wait(dev, batch->t_qk_first + slot);
+                    const float *qk_grp = batch->y_attn[slot++];
+                    for (int r = 0; r < g; ++r) {
+                        ring_softmax_bf16(qk_grp + (size_t)r * rows, s->scores,
+                                          prob_buf + p_off, rows, scale);
+                        p_off += rows;
                     }
-                    float inv = 1.0f / sum;
-                    for (unsigned t = 0; t < rows; ++t)
-                        prob_buf[p_off + t] = ace_fp32_to_bf16_rne(s->scores[t] * inv);
-                    p_off += rows;
+                }
+            }
+            ace_ring_reset_y(dev);
+            slot = 0;
+            p_off = 0;
+            for (unsigned j = 0; j < B; ++j) {
+                ace_decode_progress_t *s = batch->steps + j;
+                const unsigned rows = s->pos + 1;
+                for (int kh = 0; kh < hkv; ++kh) {
+                    last_pv = ace_ring_submit(dev, s->owner, ACE_GQA_PV, (uint32_t)g,
+                                              prob_buf + p_off, s->kv->v, rows,
+                                              (unsigned)dh, s->kv, (unsigned)(kh * dh),
+                                              &batch->y_attn[slot++]);
+                    if (!first_pv) first_pv = last_pv;
+                    p_off += (size_t)g * rows;
                 }
             }
         }
-        ace_ring_reset_y(dev);
-        uint64_t last_t = 0;
-        slot = 0;
-        p_off = 0;
-        for (unsigned j = 0; j < B; ++j) {
-            ace_decode_progress_t *s = batch->steps + j;
-            const unsigned rows = s->pos + 1;
-            for (int kh = 0; kh < hkv; ++kh) {
-                last_t = ace_ring_submit(dev, s->owner, ACE_GQA_PV, (uint32_t)g,
-                                         prob_buf + p_off, s->kv->v, rows,
-                                         (unsigned)dh, s->kv, (unsigned)(kh * dh),
-                                         &batch->y_attn[slot++]);
-                p_off += (size_t)g * rows;
-            }
-        }
-        batch->t_pv = last_t;
+        batch->t_pv_first = first_pv;
+        batch->t_pv = last_pv;
         break;
     }
     case ACE_GATE: {
-        ace_ring_wait(dev, batch->t_pv);
+        /* Stream PV wait + AVX-512F BF16 pack per-(j, kh) while later PVs finish. */
         unsigned slot = 0;
         for (unsigned j = 0; j < B; ++j) {
             ace_decode_progress_t *s = batch->steps + j;
             uint16_t *dst = batch->x_batch + (size_t)j * q;
             for (int kh = 0; kh < hkv; ++kh) {
+                ace_ring_wait(dev, batch->t_pv_first + slot);
                 const float *pv_grp = batch->y_attn[slot++];
-                for (int r = 0; r < g; ++r) {
-                    int head = kh * g + r;
-                    const float *src = pv_grp + (size_t)r * dh;
-                    for (int i = 0; i < dh; ++i)
-                        dst[head * dh + i] = ace_fp32_to_bf16_rne(src[i]);
+                ring_fp32_to_bf16(pv_grp, dst + (size_t)kh * g * dh, (size_t)g * dh);
 #ifdef ACE_EXECUTION_GRAPH
-                    if (s->ws->graph) {
+                if (s->ws->graph) {
+                    for (int r = 0; r < g; ++r) {
+                        int head = kh * g + r;
                         if (ace_graph_head(s->ws->graph, ACE_G_D_QK, head) ||
                             ace_graph_head(s->ws->graph, ACE_G_D_SOFTMAX, head) ||
                             ace_graph_head(s->ws->graph, ACE_G_D_PV, head)) abort();
                     }
-#endif
                 }
+#endif
             }
         }
         ace_ring_reset_y(dev);
@@ -452,7 +525,7 @@ void ace_advance_decode_batch(void *state, int projection) {
             ace_decode_progress_t *s = batch->steps + j;
             ace_layer_workspace_t *w = s->ws;
             const float *yo = batch->y_o + (size_t)j * d;
-            for (int i = 0; i < d; ++i) w->h_mid_fp32[i] = yo[i] + s->input[i];
+            ring_add_fp32(w->h_mid_fp32, yo, s->input, (size_t)d);
             ring_rmsnorm(w->h_mid_fp32, b->rms_ffn_w, batch->x_batch + (size_t)j * d, d, c->rms_norm_eps);
 #ifdef ACE_EXECUTION_GRAPH
             if (w->graph) {
@@ -490,7 +563,7 @@ void ace_advance_decode_batch(void *state, int projection) {
         for (unsigned j = 0; j < B; ++j) {
             ace_decode_progress_t *s = batch->steps + j;
             const float *yd = batch->y_down + (size_t)j * d;
-            for (int i = 0; i < d; ++i) s->output[i] = yd[i] + s->ws->h_mid_fp32[i];
+            ring_add_fp32(s->output, yd, s->ws->h_mid_fp32, (size_t)d);
             if (s->program) s->pc = s->program_size;
 #ifdef ACE_EXECUTION_GRAPH
             if (s->ws->graph) {

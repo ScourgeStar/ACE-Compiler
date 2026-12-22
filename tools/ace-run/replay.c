@@ -149,9 +149,10 @@ static int record_step(trace_t *t, const ace_step_t *s, uint64_t start, uint64_t
 
 /* Exactly one clock snapshot decides all work at a boundary. An in-flight
  * epoch commits before a new cancellation can release any of its slots. */
-static int run_trace(ace_stream_t *stream, trace_t *t) {
+static int run_trace(ace_stream_t *stream, const ace_program_t *p, trace_t *t) {
     uint32_t next = 0, cancel = 0, remaining = t->count;
     uint64_t origin = ticks(), now = origin;
+    uint64_t ema_pre_1l_ns = 0, ema_dec_ns = 0;
     if (origin == UINT64_MAX) return -1;
     while (remaining) {
         uint64_t start = (now-origin)/TICKS_PER_NS;
@@ -175,13 +176,68 @@ static int run_trace(ace_stream_t *stream, trace_t *t) {
                 ++next;
             }
         }
+        if (ace_tpot_slo_ns > 0 && p->prefill_slice_layers > 0) {
+            uint32_t n_dec = 0;
+            uint64_t max_itl_ns = 0, pre_wait_ns = 0;
+            for (uint32_t i = 0; i < t->count; ++i) {
+                const request_t *q = t->rows + i;
+                if (q->done || q->slot == ACE_QUEUE_NONE) continue;
+                if (q->produced > 0) {
+                    ++n_dec;
+                    uint64_t last_ns = q->token_ns[q->produced - 1u];
+                    uint64_t age = (start > last_ns) ? (start - last_ns) : 0ULL;
+                    if (age > max_itl_ns) max_itl_ns = age;
+                } else {
+                    uint64_t w = (start > q->arrival) ? (start - q->arrival) : 0ULL;
+                    if (w > pre_wait_ns) pre_wait_ns = w;
+                }
+            }
+            const uint32_t k_fine = p->prefill_slice_layers;
+            const uint32_t L = (uint32_t)p->cfg.num_layers;
+            const uint32_t k_coarse = (ace_slice_coarse >= k_fine && ace_slice_coarse <= L)
+                                          ? ace_slice_coarse : L;
+            uint32_t k_eff = L;
+            if (n_dec > 0) {
+                uint64_t t_dec = ema_dec_ns ? ema_dec_ns : (ace_tpot_slo_ns / 4u);
+                uint64_t budget = (ace_tpot_slo_ns > max_itl_ns + t_dec)
+                                      ? (ace_tpot_slo_ns - max_itl_ns - t_dec) : 0ULL;
+                if (max_itl_ns * 2u >= ace_tpot_slo_ns || budget == 0ULL) {
+                    k_eff = k_fine;
+                } else if (ema_pre_1l_ns > 0) {
+                    uint64_t k_fit = budget / ema_pre_1l_ns;
+                    k_eff = (k_fit < k_fine) ? k_fine
+                                             : ((k_fit > k_coarse) ? k_coarse : (uint32_t)k_fit);
+                } else {
+                    k_eff = k_coarse;
+                }
+                if (ace_ttft_slo_ns > 0 &&
+                    pre_wait_ns * 10u >= ace_ttft_slo_ns * 7u &&
+                    max_itl_ns * 10u < ace_tpot_slo_ns * 7u &&
+                    k_eff < k_coarse) {
+                    k_eff = k_coarse;
+                }
+            }
+            if (ace_stream_set_slice_layers(stream, k_eff) != 0) return -1;
+        }
         ace_step_t step;
         int busy = ace_stream_step(stream, &step);
         if (busy < 0) return -1;
         if (busy) {
             uint64_t end = ticks();
+            uint64_t end_ns = (end - origin) / TICKS_PER_NS;
             if (end == UINT64_MAX || end < now ||
-                record_step(t, &step, start, (end-origin)/TICKS_PER_NS, &remaining)) return -1;
+                record_step(t, &step, start, end_ns, &remaining)) return -1;
+            if (ace_tpot_slo_ns > 0 && end_ns >= start) {
+                uint64_t dur = end_ns - start;
+                if (step.ndecode > 0 && step.prefill == 0) {
+                    ema_dec_ns = ema_dec_ns ? (ema_dec_ns * 3u + dur) / 4u : dur;
+                } else if (step.prefill != 0 && step.layer_end > step.layer_begin) {
+                    uint64_t per_l = dur / (step.layer_end - step.layer_begin);
+                    if (!per_l) per_l = 1u;
+                    ema_pre_1l_ns = ema_pre_1l_ns ? (ema_pre_1l_ns * 3u + per_l) / 4u : per_l;
+                    if (step.ndecode > 0 && !ema_dec_ns) ema_dec_ns = dur / 2u;
+                }
+            }
         } else {
             if (next >= t->count || t->rows[next].arrival <= start) return -1;
             /* gem5 advances as the guest polls MMIO. On a real host use an
@@ -245,7 +301,7 @@ int ace_replay(const ace_program_t *program, const char *weights,
     stream = ace_stream_open(program, weights, &t.options);
     if (!stream) goto done;
     ace_m5_work_begin();
-    failed = run_trace(stream, &t);
+    failed = run_trace(stream, program, &t);
     ace_m5_work_end();
     if (failed || ace_stream_finish(stream, &s) ||
         s.epochs != t.nevents || s.decode_steps != t.ndecodes) goto done;

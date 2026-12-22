@@ -14,7 +14,8 @@ import tempfile
 from .dispatch import DispatchAudit, has_pool_partner, uses_pool_windows
 from .pipeline import compile_decode_ace_kernels, compile_kernels, compile_tail_kernels
 from .placement import plan_placement
-from .prefill import check_backend, execution_grid, grid_layout, set_attention_order, tensor_plan
+from .prefill import (apply_ffn_grid_layout, check_backend, execution_grid, grid_layout,
+                      hybrid_tensor_plan, set_attention_order, tensor_plan)
 from .tensor_kernels import compile_tensor_kernels
 from .requests import read_requests, decode_tokens
 from .weights import normalize_config, prepare_weights
@@ -107,13 +108,14 @@ def memory_layout(cfg, slots, capacity, placement=None, *, fast_runtime=False, d
 
 def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_bytes=None,
           benefits=None, fast_runtime=False, tail_tiles=False, group_size=1, layer_skew=None,
-          skip_weights=False, tensor_parallel=1, deployment=None):
+          skip_weights=False, tensor_parallel=1, ffn_tensor_parallel=None, deployment=None):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
     if deployment is not None:
         from .deployment import validate_deployment
         require(placement is None and replica_budget_bytes is None and benefits is None
-                and group_size == 1 and layer_skew is None and tensor_parallel == 1,
+                and group_size == 1 and layer_skew is None and tensor_parallel == 1
+                and ffn_tensor_parallel is None,
                 "deployment owns weight placement and tensor parallelism")
         deployment = validate_deployment(cfg, deployment)
         if "training" in deployment["inputs"]:
@@ -123,7 +125,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         group_size, layer_skew = pl.get("group_size", 1), pl.get("layer_skew")
         replica_budget_bytes, benefits = pl["replica_budget_bytes"], pl["benefits"]
         fast_runtime = tail_tiles = True
-    tensor = tensor_plan(cfg, tensor_parallel)
+    eff_ffn_tp = tensor_parallel if ffn_tensor_parallel is None else ffn_tensor_parallel
+    tensor = hybrid_tensor_plan(cfg, tensor_parallel, eff_ffn_tp if tensor_parallel > 1 else ffn_tensor_parallel)
     require(not (skip_weights and model), "timing-only builds require a config without a checkpoint")
     require(placement or (replica_budget_bytes is None and benefits is None), "select a placement first")
     require(placement != "cpu_ace" or fast_runtime, "cpu_ace placement requires --fast-runtime")
@@ -175,8 +178,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         accel_objs.append(avx_obj)
     if tensor:
         accel_flags.append(f"-DACE_TENSOR_PARALLEL={tensor_parallel}")
+        if eff_ffn_tp != tensor_parallel:
+            accel_flags.append(f"-DACE_FFN_TENSOR_PARALLEL={eff_ffn_tp}")
         accel_objs.append(ROOT / "runtime/ace_tensor.c")
-        accel_objs.extend(compile_tensor_kernels(cfg, out, ace_opt.resolve(), plan, tensor_parallel))
+        accel_objs.extend(compile_tensor_kernels(cfg, out, ace_opt.resolve(), plan, tensor_parallel, eff_ffn_tp))
     elif tail_tiles:
         tail_objs = compile_tail_kernels(cfg, out, ace_opt.resolve(), plan)
         accel_flags.append("-DACE_TAIL_KERNELS=1")
@@ -203,6 +208,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         manifest["deployment_version"] = deployment["version"]
     if tensor:
         manifest["tensor_parallel"] = tensor_parallel
+        if eff_ffn_tp != tensor_parallel:
+            manifest["ffn_tensor_parallel"] = eff_ffn_tp
     if skip_weights:
         manifest.update(source="zero-timing", timing_only=True)
     if tail_tiles or tensor:
@@ -221,7 +228,9 @@ def open_bundle(bundle):
         require(manifest["sha256"].get(name) == digest(bundle / name),
                 f"model bundle mismatch: {name}")
     cfg, plan = read(bundle / "config.json"), read(bundle / "plan.json")
-    tensor = tensor_plan(cfg, manifest.get("tensor_parallel", 1))
+    tp = manifest.get("tensor_parallel", 1)
+    ffn_tp = manifest.get("ffn_tensor_parallel", tp)
+    tensor = hybrid_tensor_plan(cfg, tp, ffn_tp if tp > 1 else None)
     require(plan.get("tensor") == tensor and (not tensor or manifest.get("tail_tiles") is True),
             "inconsistent compiled tensor plan")
     if "placement" in plan:
@@ -372,6 +381,12 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
         args[0:0] = ["--prefill-threads", str(layout["prefill_threads"])]
     if layout.get("prefill_slice_layers"):
         args[0:0] = ["--prefill-slice-layers", str(layout["prefill_slice_layers"])]
+    if layout.get("tpot_slo_ns"):
+        args[0:0] = ["--tpot-slo-ns", str(int(layout["tpot_slo_ns"]))]
+    if layout.get("ttft_slo_ns"):
+        args[0:0] = ["--ttft-slo-ns", str(int(layout["ttft_slo_ns"]))]
+    if layout.get("slice_coarse"):
+        args[0:0] = ["--slice-coarse", str(int(layout["slice_coarse"]))]
     if layout.get("attention_order"):
         args[0:0] = ["--attention-order", layout["attention_order"]]
     if engine == "host":
@@ -388,6 +403,12 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
             mapping.append("--pim-detail")
         if layout.get("pim_quantum_divisor", 2) != 2:
             mapping.extend(["--pim-quantum-divisor", str(layout["pim_quantum_divisor"])])
+        if layout.get("pim_host_turn_ns", 0) > 0:
+            mapping.extend(["--pim-host-turn-ns", str(layout["pim_host_turn_ns"])])
+        if layout.get("pim_rank_stagger"):
+            mapping.append("--pim-rank-stagger")
+        if layout.get("pim_dual_row_buffer"):
+            mapping.append("--pim-dual-row-buffer")
         if layout.get("pim_cacheable_io"):
             mapping.append("--pim-cacheable-io")
         if layout.get("num_cores", 1) != 1:
@@ -464,6 +485,15 @@ def check_slice(plan, layout, rid, begin, observed):
     layers = plan["layers"]
     width = layout.get("prefill_slice_layers", 0)
     require(type(width) is int and 0 <= width <= layers, "invalid Prefill cadence")
+    if layout.get("tpot_slo_ns") and observed is not None:
+        require(len(observed) == 2 and all(type(v) is int for v in observed),
+                "invalid dynamic Prefill layer range")
+        if not rid:
+            require(observed == [0, 0], "spurious dynamic Prefill range")
+            return 0
+        require(observed[0] == begin and begin < observed[1] <= layers,
+                "disordered dynamic Prefill layer range")
+        return observed[1]
     end = min(layers, begin + (width or layers)) if rid else 0
     if observed is None and not width:  # Legacy unsliced bundle.
         return end
@@ -663,7 +693,9 @@ def check_device(directory, cfg, results, requests, execution, layout):
             "paired intervals exceed ROI duration")
     d, h, f = cfg["hidden_size"], cfg["head_dim"]*cfg["num_key_value_heads"], cfg["intermediate_size"]
     layers = cfg["num_hidden_layers"]
-    matrices = d*(2*d+2*h+3*f)
+    attn_matrices = d*(2*d+2*h)
+    ffn_matrices = 3*d*f
+    matrices = attn_matrices + ffn_matrices
     positions = sum(sum(range(len(r["prompt"])+1, o["valid_kv"]+1))
                     for r, o in zip(requests, results))
     macs = layers*(matrices*execution["decode_steps"] + 2*d*positions)
@@ -682,9 +714,16 @@ def check_device(directory, cfg, results, requests, execution, layout):
             row_layers += m * (end - begin)
             if check_grid:
                 active = dispatch["active_threads"]
-                require(active <= len(per_core), "tensor grid exceeds simulated cores")
-                for core in range(active):
-                    per_core[core] += m * (end-begin) * matrices // (512 * active)
+                ffn_active = dispatch.get("ffn_active_threads", active)
+                require(max(active, ffn_active) <= len(per_core), "tensor grid exceeds simulated cores")
+                if ffn_active == active:
+                    for core in range(active):
+                        per_core[core] += m * (end-begin) * matrices // (512 * active)
+                else:
+                    for core in range(active):
+                        per_core[core] += m * (end-begin) * attn_matrices // (512 * active)
+                    for core in range(ffn_active):
+                        per_core[core] += m * (end-begin) * ffn_matrices // (512 * ffn_active)
     if layout.get("placement") == "cpu_ace":
         batches = execution.get("decode_batches") or []
         row_layers += layers * sum(((len(b) + 15) // 16) * 16 for b in batches if b)
@@ -760,6 +799,7 @@ def check_device(directory, cfg, results, requests, execution, layout):
 def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         verify=False, tokenizer=None, simulator=GEM5, decode_batch=1, memory_gib=None,
         max_ticks=MAX_TICKS, pim_detail=False, pim_quantum_divisor=2,
+        pim_host_turn_ns=0.0, pim_rank_stagger=False, pim_dual_row_buffer=False,
         pim_cacheable_io=False, num_cores=1, private_l2=False,
         prefill_threads=1, decode_thread=False, fast_zero_weights=False, prefill_slice_layers=0,
         attention_order="fused"):
@@ -770,6 +810,7 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     bundle, out = bundle.resolve(), out.resolve()
     cfg, plan, manifest = open_bundle(bundle)
     tp = check_backend(manifest, engine, fast_zero_weights, verify)
+    ffn_tp = manifest.get("ffn_tensor_parallel", tp)
     require(not prefill_slice_layers or manifest.get("prefill_slice_version") == 1,
             "rebuild the bundle for sliced Prefill")
     requests = read_requests(requests_path, cfg, tokenizer)
@@ -777,6 +818,7 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     layout = prepare_batch(cfg, requests, slots, verify, decode_batch, memory_gib, manifest["abi"],
                            tensor_parallel=tp, prefill_threads=prefill_threads,
                            placement=plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers)
+    apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
     set_attention_order(layout, manifest, engine, attention_order)
@@ -789,6 +831,12 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         layout["pim_detail"] = pim_detail
         if pim_quantum_divisor != 2:
             layout["pim_quantum_divisor"] = pim_quantum_divisor
+        if pim_host_turn_ns > 0:
+            layout["pim_host_turn_ns"] = pim_host_turn_ns
+        if pim_rank_stagger:
+            layout["pim_rank_stagger"] = True
+        if pim_dual_row_buffer:
+            layout["pim_dual_row_buffer"] = True
         if pim_cacheable_io:
             layout["pim_cacheable_io"] = True
         if num_cores != 1:
@@ -829,9 +877,12 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         if reference is None:
             reference = digest(actual)
             if verify:
-                command = [sys.executable, "-B", ROOT / "tests/framework/oracle.py",
+                oracle_script = "tests/framework/oracle_hybrid.py" if ffn_tp != tp else "tests/framework/oracle.py"
+                command = [sys.executable, "-B", ROOT / oracle_script,
                            "--config", bundle / "config.json", "--weights", bundle / "weights.bin",
                            "--actual", actual, "--tensor-parallel", str(tp)]
+                if ffn_tp != tp:
+                    command.extend(["--ffn-tensor-parallel", str(ffn_tp)])
                 checked = subprocess.run(command, stdout=subprocess.PIPE, text=True)
                 (out / "oracle.json").write_text(checked.stdout, encoding="utf-8")
                 require(checked.returncode == 0, f"independent model check failed, see {out/'oracle.json'}")

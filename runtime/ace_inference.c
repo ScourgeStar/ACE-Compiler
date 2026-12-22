@@ -4,14 +4,20 @@
 
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define ACE_BARRIER_SPIN_LIMIT 8192u
 
 unsigned ace_prefill_threads = 1u;
 enum ace_attention_order ace_attention_order = ACE_ATTN_FUSED;
 int ace_decode_thread = 0;
 int ace_fast_zero_weights = 0;
+uint64_t ace_tpot_slo_ns = 0;
+uint64_t ace_ttft_slo_ns = 0;
+uint32_t ace_slice_coarse = 0;
 
 #define NONE ACE_QUEUE_NONE
 #define MAX_PREFILL_THREADS 8u
@@ -61,9 +67,12 @@ typedef struct {
     pthread_t pre_threads[MAX_PREFILL_THREADS-1];
     pthread_mutex_t pre_mu;
     pthread_cond_t pre_cv, pre_done_cv;
-    uint64_t pre_gen;
-    int pre_phase;
-    unsigned pre_active, pre_done;
+    uint64_t pre_gen_seq;
+    _Alignas(64) _Atomic uint64_t pre_state_a; /* (gen<<16) | ((u8)phase<<8) | active */
+    _Alignas(64) _Atomic unsigned pre_done_a;
+    _Alignas(64) _Atomic unsigned pre_workers_sleeping;
+    _Alignas(64) _Atomic int pre_main_sleeping;
+    unsigned pre_active;
     ace_model_config_t pre_sub_cfg;
     const ace_layer_kernel_table_t *pre_sub_kt;
     const ace_layer_weights_t *pre_w;
@@ -200,9 +209,15 @@ static int validate_shape(session_t *s) {
     unsigned threads = ace_prefill_threads;
     REQUIRE(threads && threads <= MAX_PREFILL_THREADS && !(threads & (threads - 1)));
 #ifdef ACE_TENSOR_PARALLEL
+#ifndef ACE_FFN_TENSOR_PARALLEL
+#define ACE_FFN_TENSOR_PARALLEL ACE_TENSOR_PARALLEL
+#endif
     const unsigned tp = ACE_TENSOR_PARALLEL;
+    const unsigned ffn_tp = ACE_FFN_TENSOR_PARALLEL;
     REQUIRE((tp == 2 || tp == 4) && !(threads % tp) && !(c->num_kv_heads % tp));
-    REQUIRE(!(s->d % (32*tp) || s->kv % (32*tp) || s->f % (32*tp)));
+    REQUIRE((ffn_tp == 2 || ffn_tp == 4 || ffn_tp == 8) && ffn_tp >= tp &&
+            !(ffn_tp % tp) && !(threads % ffn_tp));
+    REQUIRE(!(s->d % (32*tp) || s->kv % (32*tp) || s->f % (32*ffn_tp)));
     REQUIRE(p->tensor_m16 && p->tensor_m32 && p->tensor_m64);
     REQUIRE(ace_attention_order == ACE_ATTN_FUSED);
 #else
@@ -554,7 +569,9 @@ static int setup(session_t *s) {
 #ifdef ACE_TENSOR_PARALLEL
         kv_local_elems = (size_t)s->m * s->kv / ACE_TENSOR_PARALLEL;
         /* O and Down share a buffer. Their reductions are separated by the FFN. */
-        s->partial = allocate((size_t)s->m * s->d * ACE_TENSOR_PARALLEL, sizeof(float));
+        const unsigned max_tp = ACE_FFN_TENSOR_PARALLEL > ACE_TENSOR_PARALLEL
+                                    ? ACE_FFN_TENSOR_PARALLEL : ACE_TENSOR_PARALLEL;
+        s->partial = allocate((size_t)s->m * s->d * max_tp, sizeof(float));
         REQUIRE(s->partial);
 #endif
         for (unsigned t = 0; t < s->prefill_threads; ++t) {
@@ -639,20 +656,35 @@ static void *pre_worker_main(void *arg) {
     ace_tls_subworker = 1;
     uint64_t seen = 0;
     for (;;) {
-        pthread_mutex_lock(&s->pre_mu);
-        while (s->pre_gen == seen)
-            pthread_cond_wait(&s->pre_cv, &s->pre_mu);
-        seen = s->pre_gen;
-        int phase = s->pre_phase;
-        unsigned active = s->pre_active;
-        pthread_mutex_unlock(&s->pre_mu);
+        uint64_t st = atomic_load_explicit(&s->pre_state_a, memory_order_acquire);
+        if ((st >> 16) == seen) {
+            for (unsigned sp = 0; sp < ACE_BARRIER_SPIN_LIMIT; ++sp) {
+                st = atomic_load_explicit(&s->pre_state_a, memory_order_acquire);
+                if ((st >> 16) != seen) break;
+                __asm__ __volatile__("pause");
+            }
+            if ((st >> 16) == seen) {
+                pthread_mutex_lock(&s->pre_mu);
+                atomic_fetch_add_explicit(&s->pre_workers_sleeping, 1u, memory_order_seq_cst);
+                while (((st = atomic_load_explicit(&s->pre_state_a, memory_order_seq_cst)) >> 16) == seen)
+                    pthread_cond_wait(&s->pre_cv, &s->pre_mu);
+                atomic_fetch_sub_explicit(&s->pre_workers_sleeping, 1u, memory_order_relaxed);
+                pthread_mutex_unlock(&s->pre_mu);
+            }
+        }
+        seen = st >> 16;
+        int phase = (int)(signed char)((st >> 8) & 0xFFu);
+        unsigned active = (unsigned)(st & 0xFFu);
         if (phase < 0) break;
         if (tid <= active) {
             prefill_phase(s, phase, tid);
-            pthread_mutex_lock(&s->pre_mu);
-            if (++s->pre_done == active)
+            unsigned done = atomic_fetch_add_explicit(&s->pre_done_a, 1u, memory_order_seq_cst) + 1u;
+            if (done == active &&
+                atomic_load_explicit(&s->pre_main_sleeping, memory_order_seq_cst)) {
+                pthread_mutex_lock(&s->pre_mu);
                 pthread_cond_signal(&s->pre_done_cv);
-            pthread_mutex_unlock(&s->pre_mu);
+                pthread_mutex_unlock(&s->pre_mu);
+            }
         }
     }
     return NULL;
@@ -708,11 +740,14 @@ static int start_workers(session_t *s) {
 
 static void stop_workers(session_t *s) {
     if (s->pre_worker_count) {
-        pthread_mutex_lock(&s->pre_mu);
-        s->pre_phase = -1;
-        ++s->pre_gen;
-        pthread_cond_broadcast(&s->pre_cv);
-        pthread_mutex_unlock(&s->pre_mu);
+        s->pre_active = 0;
+        uint64_t quit_st = ((++s->pre_gen_seq) << 16) | ((uint64_t)(unsigned char)(-1) << 8);
+        atomic_store_explicit(&s->pre_state_a, quit_st, memory_order_seq_cst);
+        if (atomic_load_explicit(&s->pre_workers_sleeping, memory_order_seq_cst) > 0u) {
+            pthread_mutex_lock(&s->pre_mu);
+            pthread_cond_broadcast(&s->pre_cv);
+            pthread_mutex_unlock(&s->pre_mu);
+        }
         for (unsigned i = 0; i < s->pre_worker_count; ++i)
             pthread_join(s->pre_threads[i], NULL);
         pthread_cond_destroy(&s->pre_done_cv);
@@ -762,18 +797,32 @@ static int dec_worker_wait(session_t *s, uint64_t *in_flight_out) {
 /* Each generation publishes one immutable job to the active workers.
  * Inactive tail workers may skip generations, but never own a slice. */
 static void dispatch_phase(session_t *s, unsigned threads, int phase) {
-    pthread_mutex_lock(&s->pre_mu);
-    s->pre_active = threads - 1;
-    s->pre_done = 0;
-    s->pre_phase = phase;
-    ++s->pre_gen;
-    pthread_cond_broadcast(&s->pre_cv);
-    pthread_mutex_unlock(&s->pre_mu);
+    unsigned active = threads - 1u;
+    s->pre_active = active;
+    atomic_store_explicit(&s->pre_done_a, 0u, memory_order_relaxed);
+    uint64_t st = ((++s->pre_gen_seq) << 16) |
+                  ((uint64_t)(unsigned char)phase << 8) |
+                  (uint64_t)(active & 0xFFu);
+    atomic_store_explicit(&s->pre_state_a, st, memory_order_seq_cst);
+    if (atomic_load_explicit(&s->pre_workers_sleeping, memory_order_seq_cst) > 0u) {
+        pthread_mutex_lock(&s->pre_mu);
+        pthread_cond_broadcast(&s->pre_cv);
+        pthread_mutex_unlock(&s->pre_mu);
+    }
     prefill_phase(s, phase, 0);
-    pthread_mutex_lock(&s->pre_mu);
-    while (s->pre_done < s->pre_active)
-        pthread_cond_wait(&s->pre_done_cv, &s->pre_mu);
-    pthread_mutex_unlock(&s->pre_mu);
+    if (atomic_load_explicit(&s->pre_done_a, memory_order_acquire) < active) {
+        for (unsigned sp = 0; sp < ACE_BARRIER_SPIN_LIMIT; ++sp) {
+            if (atomic_load_explicit(&s->pre_done_a, memory_order_acquire) >= active)
+                return;
+            __asm__ __volatile__("pause");
+        }
+        pthread_mutex_lock(&s->pre_mu);
+        atomic_store_explicit(&s->pre_main_sleeping, 1, memory_order_seq_cst);
+        while (atomic_load_explicit(&s->pre_done_a, memory_order_seq_cst) < active)
+            pthread_cond_wait(&s->pre_done_cv, &s->pre_mu);
+        atomic_store_explicit(&s->pre_main_sleeping, 0, memory_order_relaxed);
+        pthread_mutex_unlock(&s->pre_mu);
+    }
 }
 
 static void cooperative_decode(ace_decode_batch_t *batch, int first, int last) {
@@ -797,28 +846,37 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
 #ifdef ACE_TENSOR_PARALLEL
     (void)pre_kt;
     unsigned tp = ACE_TENSOR_PARALLEL;
+    unsigned ffn_tp = ACE_FFN_TENSOR_PARALLEL;
     unsigned groups = s->prefill_threads / tp;
+    unsigned ffn_groups = s->prefill_threads / ffn_tp;
     unsigned m = pre_cfg->chunk_m;
     if (groups > m / 16) groups = m / 16;
+    if (ffn_groups > m / 16) ffn_groups = m / 16;
     unsigned eff_p = groups * tp;
+    unsigned ffn_eff_p = ffn_groups * ffn_tp;
+    unsigned norm_eff_p = ffn_eff_p > eff_p ? ffn_eff_p : eff_p;
     unsigned local_m = m / groups;
+    unsigned ffn_local_m = m / ffn_groups;
     s->tensor = (ace_tensor_job_t){
         .cfg=pre_cfg, .weights=s->layers+pl, .ws=&s->pre_ws, .prefix=prefix,
         .kernels=local_m == 16 ? program->tensor_m16 :
                  local_m == 32 ? program->tensor_m32 : program->tensor_m64,
         .h_in=s->pre[pl%2], .h_out=s->pre[1-pl%2], .partial=s->partial,
-        .pos_offset=pos_offset, .valid=(int)rows, .tp=(int)tp, .groups=(int)groups
+        .pos_offset=pos_offset, .valid=(int)rows, .tp=(int)tp, .groups=(int)groups,
+        .ffn_kernels=ffn_local_m == 16 ? program->tensor_m16 :
+                     ffn_local_m == 32 ? program->tensor_m32 : program->tensor_m64,
+        .ffn_tp=(int)ffn_tp, .ffn_groups=(int)ffn_groups
     };
     cooperative_decode(coop_batch, ACE_Q, ACE_Q);
-    dispatch_phase(s, eff_p, ACE_TP_NORM);
+    dispatch_phase(s, norm_eff_p, ACE_TP_NORM);
     dispatch_phase(s, eff_p, ACE_TP_QKV);
     /* Only split-M grids need a prefix barrier before causal attention.
      * A single M group consumes its own heads in the QKV phase. */
     if (groups > 1) dispatch_phase(s, eff_p, ACE_TP_ATTN_O);
     cooperative_decode(coop_batch, ACE_K, ACE_O);
-    dispatch_phase(s, eff_p, ACE_TP_REDUCE_O);
-    dispatch_phase(s, eff_p, ACE_TP_FFN);
-    dispatch_phase(s, eff_p, ACE_TP_REDUCE_DOWN);
+    dispatch_phase(s, norm_eff_p, ACE_TP_REDUCE_O);
+    dispatch_phase(s, ffn_eff_p, ACE_TP_FFN);
+    dispatch_phase(s, norm_eff_p, ACE_TP_REDUCE_DOWN);
 #else
     unsigned eff_p = 1u;
     ace_model_config_t sub_cfg = *pre_cfg;
@@ -1537,6 +1595,11 @@ int ace_stream_cancel(ace_stream_t *st, uint32_t id) {
     free((void *)st->prompts[slot]);
     st->prompts[slot] = NULL;
     return 1;
+}
+
+int ace_stream_set_slice_layers(ace_stream_t *st, uint32_t slice_layers) {
+    if (!st) return -1;
+    return ace_queue_update_slice_layers(&st->s.queue, slice_layers);
 }
 
 int ace_stream_step(ace_stream_t *st, ace_step_t *step) {

@@ -195,7 +195,27 @@ void ace_tp_reduce_res_rmsnorm_avx10(const float *partial, size_t stride, int tp
         float *out_row = output + row_off;
         float sum_sq = 0.0f;
         int d = 0;
-        if (tp == 4) {
+        if (tp == 8) {
+            const float *p4 = p3 + stride;
+            const float *p5 = p4 + stride;
+            const float *p6 = p5 + stride;
+            const float *p7 = p6 + stride;
+            for (; d + 16 <= D; d += 16) {
+                __m512 s = _mm512_add_ps(_mm512_loadu_ps(p0 + d), _mm512_loadu_ps(p1 + d));
+                s = _mm512_add_ps(s, _mm512_loadu_ps(p2 + d));
+                s = _mm512_add_ps(s, _mm512_loadu_ps(p3 + d));
+                s = _mm512_add_ps(s, _mm512_loadu_ps(p4 + d));
+                s = _mm512_add_ps(s, _mm512_loadu_ps(p5 + d));
+                s = _mm512_add_ps(s, _mm512_loadu_ps(p6 + d));
+                s = _mm512_add_ps(s, _mm512_loadu_ps(p7 + d));
+                __m512 v = _mm512_add_ps(s, _mm512_loadu_ps(res_row + d));
+                _mm512_storeu_ps(out_row + d, v);
+                if (out_bf16) {
+                    _mm512_store_ps(sq_buf, _mm512_mul_ps(v, v));
+                    for (int k = 0; k < 16; ++k) sum_sq += sq_buf[k];
+                }
+            }
+        } else if (tp == 4) {
             for (; d + 16 <= D; d += 16) {
                 __m512 s = _mm512_add_ps(_mm512_loadu_ps(p0 + d), _mm512_loadu_ps(p1 + d));
                 s = _mm512_add_ps(s, _mm512_loadu_ps(p2 + d));
@@ -1151,4 +1171,134 @@ int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
         }
     }
     return 1;
+}
+
+/* 12. Exact 0-ULP AVX-512F Decode post-op helpers (P1 #3 async Decode pipeline) */
+void ace_add_fp32_avx10(float *dst, const float *a, const float *b, size_t n) {
+    size_t i = 0;
+    for (; i + 32u <= n; i += 32u) {
+        __m512 r0 = _mm512_add_ps(_mm512_loadu_ps(a + i), _mm512_loadu_ps(b + i));
+        __m512 r1 = _mm512_add_ps(_mm512_loadu_ps(a + i + 16u), _mm512_loadu_ps(b + i + 16u));
+        _mm512_storeu_ps(dst + i, r0);
+        _mm512_storeu_ps(dst + i + 16u, r1);
+    }
+    for (; i + 16u <= n; i += 16u) {
+        _mm512_storeu_ps(dst + i, _mm512_add_ps(_mm512_loadu_ps(a + i), _mm512_loadu_ps(b + i)));
+    }
+    for (; i < n; ++i) dst[i] = a[i] + b[i];
+}
+
+void ace_fp32_to_bf16_avx10(const float *src, uint16_t *dst, size_t n) {
+    size_t i = 0;
+    for (; i + 32u <= n; i += 32u) {
+        ace_store_cvtneps2bf16(dst + i, _mm512_loadu_ps(src + i));
+        ace_store_cvtneps2bf16(dst + i + 16u, _mm512_loadu_ps(src + i + 16u));
+    }
+    for (; i + 16u <= n; i += 16u) {
+        ace_store_cvtneps2bf16(dst + i, _mm512_loadu_ps(src + i));
+    }
+    for (; i < n; ++i) dst[i] = ace_fp32_to_bf16_rne(src[i]);
+}
+
+__attribute__((noinline, target("no-avx")))
+static void decode_softmax_exact_scalar(const float *sc, float *scores_scratch,
+                                        uint16_t *prob_out, unsigned rows, float scale) {
+    float peak = -INFINITY, sum = 0.0f;
+    for (unsigned t = 0; t < rows; ++t) {
+        float v = sc[t] * scale;
+        scores_scratch[t] = v;
+        if (v > peak) peak = v;
+    }
+    for (unsigned t = 0; t < rows; ++t) {
+        scores_scratch[t] = expf(scores_scratch[t] - peak);
+        sum += scores_scratch[t];
+    }
+    float inv = 1.0f / sum;
+    for (unsigned t = 0; t < rows; ++t)
+        prob_out[t] = ace_fp32_to_bf16_rne(scores_scratch[t] * inv);
+}
+
+__attribute__((noinline, target("no-avx")))
+static float hmax16_and_tail_scalar(const float *pbuf, const float *sc,
+                                    float *scores_scratch, unsigned t,
+                                    unsigned rows, float scale) {
+    float peak = -INFINITY;
+    for (int k = 0; k < 16; ++k)
+        if (pbuf[k] > peak) peak = pbuf[k];
+    for (; t < rows; ++t) {
+        float v = sc[t] * scale;
+        scores_scratch[t] = v;
+        if (v > peak) peak = v;
+    }
+    return peak;
+}
+
+void ace_decode_softmax_bf16_avx10(const float *sc, float *scores_scratch,
+                                   uint16_t *prob_out, unsigned rows, float scale) {
+    if (rows < 16u) {
+        decode_softmax_exact_scalar(sc, scores_scratch, prob_out, rows, scale);
+        return;
+    }
+    const __m512 v_scale = _mm512_set1_ps(scale);
+    __m512 v_peak = _mm512_set1_ps(-INFINITY);
+    unsigned t = 0;
+    for (; t + 16u <= rows; t += 16u) {
+        __m512 v = _mm512_mul_ps(_mm512_loadu_ps(sc + t), v_scale);
+        _mm512_storeu_ps(scores_scratch + t, v);
+        v_peak = _mm512_max_ps(v_peak, v);
+    }
+    float pbuf[16] __attribute__((aligned(64)));
+    _mm512_store_ps(pbuf, v_peak);
+    __asm__ volatile("" : "+m"(pbuf));
+    float peak = hmax16_and_tail_scalar(pbuf, sc, scores_scratch, t, rows, scale);
+
+    const __m512 v_pk = _mm512_set1_ps(peak);
+    const __m512i v_under = _mm512_set1_epi32((int)0xc2ae0000u); /* -87.0f */
+    __m512i v_flags = _mm512_setzero_si512();
+    float sum = 0.0f;
+    t = 0;
+    for (; t + 16u <= rows; t += 16u) {
+        __m512 diff = _mm512_sub_ps(_mm512_loadu_ps(scores_scratch + t), v_pk);
+        __m512i db = _mm512_castps_si512(diff);
+        v_flags = _mm512_or_si512(v_flags, _mm512_and_si512(db, _mm512_sub_epi32(v_under, db)));
+        __m512 e = ace_exp_ps_zmm(diff);
+        _mm512_storeu_ps(scores_scratch + t, e);
+        _mm512_store_ps(pbuf, e);
+        __asm__ volatile("" : "+m"(pbuf));
+        for (int k = 0; k < 16; ++k) sum += pbuf[k];
+    }
+    for (; t < rows; ++t) {
+        float e = expf(scores_scratch[t] - peak);
+        scores_scratch[t] = e;
+        sum += e;
+    }
+
+    const float inv = 1.0f / sum;
+    const __m512 v_inv = _mm512_set1_ps(inv);
+    const __m512i v_add = _mm512_set1_epi32(0x8008);
+    const __m512i v_mask = _mm512_set1_epi32(0xffff);
+    const __m512i v_lim = _mm512_set1_epi32(17);
+    t = 0;
+    for (; t + 16u <= rows; t += 16u) {
+        __m512 p = _mm512_mul_ps(_mm512_loadu_ps(scores_scratch + t), v_inv);
+        ace_store_cvtneps2bf16(prob_out + t, p);
+        __m512i low = _mm512_and_si512(_mm512_add_epi32(_mm512_castps_si512(p), v_add), v_mask);
+        v_flags = _mm512_or_si512(v_flags, _mm512_sub_epi32(low, v_lim));
+    }
+    uint32_t tail_near = 0u;
+    for (; t < rows; ++t) {
+        float p = scores_scratch[t] * inv;
+        prob_out[t] = ace_fp32_to_bf16_rne(p);
+        uint32_t bits;
+        memcpy(&bits, &p, sizeof(bits));
+        if (((bits + 0x8008u) & 0xffffu) < 17u) tail_near = 1u;
+    }
+    _Alignas(64) uint64_t fbuf[8];
+    _mm512_store_si512(fbuf, v_flags);
+    __asm__ volatile("" : "+m"(fbuf));
+    uint64_t any = (fbuf[0] | fbuf[1]) | (fbuf[2] | fbuf[3]) |
+                   (fbuf[4] | fbuf[5]) | (fbuf[6] | fbuf[7]);
+    if (__builtin_expect(((any & UINT64_C(0x8000000080000000)) != 0) || tail_near, 0)) {
+        decode_softmax_exact_scalar(sc, scores_scratch, prob_out, rows, scale);
+    }
 }

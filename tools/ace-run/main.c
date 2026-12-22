@@ -193,6 +193,27 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[argi], "--fast-zero-weights")) {
             ace_fast_zero_weights = 1;
             argi += 1;
+        } else if (!strcmp(argv[argi], "--tpot-slo-ns") && argi + 1 < argc) {
+            char *end;
+            errno = 0;
+            unsigned long long v = strtoull(argv[argi + 1], &end, 10);
+            if (errno || *end || argv[argi + 1][0] == '-') return EXIT_FAILURE;
+            ace_tpot_slo_ns = (uint64_t)v;
+            argi += 2;
+        } else if (!strcmp(argv[argi], "--ttft-slo-ns") && argi + 1 < argc) {
+            char *end;
+            errno = 0;
+            unsigned long long v = strtoull(argv[argi + 1], &end, 10);
+            if (errno || *end || argv[argi + 1][0] == '-') return EXIT_FAILURE;
+            ace_ttft_slo_ns = (uint64_t)v;
+            argi += 2;
+        } else if (!strcmp(argv[argi], "--slice-coarse") && argi + 1 < argc) {
+            char *end;
+            errno = 0;
+            unsigned long v = strtoul(argv[argi + 1], &end, 10);
+            if (errno || *end || argv[argi + 1][0] == '-' || v > UINT32_MAX) return EXIT_FAILURE;
+            ace_slice_coarse = (uint32_t)v;
+            argi += 2;
         } else {
             break;
         }

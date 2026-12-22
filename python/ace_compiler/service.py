@@ -12,7 +12,7 @@ import threading
 import time
 
 from .framework import digest, open_bundle, prepare_batch, require, write
-from .prefill import check_backend, set_attention_order
+from .prefill import apply_ffn_grid_layout, check_backend, set_attention_order
 from .replay import _audit, metrics
 from .requests import normalize_requests, decode_tokens
 
@@ -89,6 +89,7 @@ class Session:
         bundle, self.out = Path(bundle).resolve(), Path(out).resolve()
         self.cfg, self.plan, self.manifest = open_bundle(bundle)
         tp = check_backend(self.manifest, engine)
+        ffn_tp = self.manifest.get("ffn_tensor_parallel", tp)
         require(self.manifest.get("stream_version") == 1, "rebuild the bundle for serving")
         require(not prefill_slice_layers or self.manifest.get("prefill_slice_version") == 1,
                 "rebuild the bundle for sliced Prefill")
@@ -104,6 +105,7 @@ class Session:
                                     placement=self.plan.get("placement"), fast_runtime=fast_rt,
                                     tensor_parallel=tp, prefill_threads=prefill_threads,
                                     prefill_slice_layers=prefill_slice_layers)
+        apply_ffn_grid_layout(self.layout, self.cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
         if decode_thread:
             self.layout["decode_thread"] = True
         if self.manifest.get("tail_tiles"):

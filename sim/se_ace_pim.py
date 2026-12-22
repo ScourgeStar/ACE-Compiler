@@ -383,11 +383,19 @@ def build_memory(args):
             dram.pim_gflops_per_rank = args.pim_gflops_per_rank
             dram.pim_cmd_launch_lat = args.pim_launch_lat
             dram.pim_sync_reduce_lat = args.pim_sync_lat
-            dram.pim_dual_row_buffer = args.placement == "dual_row_buffer"
+            dram.pim_dual_row_buffer = (args.placement == "dual_row_buffer") or args.pim_dual_row_buffer
             if args.pim_quantum_divisor != 2:
                 if not hasattr(dram, "pim_quantum_divisor"):
                     raise RuntimeError("--pim-quantum-divisor requires gem5 patch 0016")
                 dram.pim_quantum_divisor = args.pim_quantum_divisor
+            if args.pim_host_turn_ns > 0:
+                if not hasattr(dram, "pim_host_turn_window"):
+                    raise RuntimeError("--pim-host-turn-ns requires gem5 patch 0018")
+                dram.pim_host_turn_window = f"{args.pim_host_turn_ns:g}ns"
+            if args.pim_rank_stagger:
+                if not hasattr(dram, "pim_rank_stagger"):
+                    raise RuntimeError("--pim-rank-stagger requires gem5 patch 0018")
+                dram.pim_rank_stagger = True
     return mem
 
 
@@ -478,6 +486,8 @@ def parse_stats_block(stats_path: Path, n_ch: int = 4, block_idx: int = 1) -> di
         "pim_wait_host_ticks": s(r"^board\.memory\.mem_ctrl\d*\.dram\.pimWaitHostTicks\s+([0-9eE.+-]+)"),
         "pim_row_conflicts_caused": s(r"^board\.memory\.mem_ctrl\d*\.dram\.pimRowConflictsCaused\s+([0-9eE.+-]+)"),
         "host_pkts_blocked_by_pim": s(r"^board\.memory\.mem_ctrl\d*\.dram\.hostPktsBlockedByPim\s+([0-9eE.+-]+)"),
+        "pim_host_turns": s(r"^board\.memory\.mem_ctrl\d*\.dram\.pimHostTurns\s+([0-9eE.+-]+)"),
+        "pim_rank_stagger_defers": s(r"^board\.memory\.mem_ctrl\d*\.dram\.pimRankStaggerDefers\s+([0-9eE.+-]+)"),
     }
 
 
@@ -512,6 +522,12 @@ def main():
                         help="Additional latency per addressed KV publication acknowledgement")
     parser.add_argument("--pim-quantum-divisor", type=int, default=2,
                         help="Sub-quanta per tREFI window (2=legacy, 6-8=packed sub-quanta, patch 0016)")
+    parser.add_argument("--pim-host-turn-ns", type=float, default=0.0,
+                        help="Row-amortized host turn window (ns) between PIM quanta when host waits (0=legacy, patch 0018)")
+    parser.add_argument("--pim-rank-stagger", action="store_true",
+                        help="Alternate dual-rank PIM execution when host packets wait on a channel (patch 0018)")
+    parser.add_argument("--pim-dual-row-buffer", action="store_true",
+                        help="Enable NeuPIMs-style shadow row buffer on DDR5 PIM ranks (zero PREA row conflicts)")
     parser.add_argument("--pim-cacheable-io", action="store_true",
                         help="Enable cacheable x/y/KV I/O with explicit CLWB/CLINV latency (patch 0016)")
     parser.add_argument("--pim-clwb-lat", default="4ns",
@@ -683,6 +699,12 @@ def main():
         "roi_metrics": roi_metrics,
         "guest_metrics": guest_metrics,
     }
+    if args.pim_host_turn_ns > 0:
+        summary["pim_host_turn_ns"] = args.pim_host_turn_ns
+    if args.pim_rank_stagger:
+        summary["pim_rank_stagger"] = True
+    if args.pim_dual_row_buffer:
+        summary["pim_dual_row_buffer"] = True
     (outdir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(
         f"EXP2_DONE dram={args.dram} place={args.placement} roi_us={roi_us:.1f} "

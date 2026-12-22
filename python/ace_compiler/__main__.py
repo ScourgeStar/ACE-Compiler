@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 from .framework import GEM5, GUEST_GIB, MAX_TICKS, OPT, build, fit_replicas, open_bundle, prepare_batch, read, run
+from .prefill import apply_ffn_grid_layout
 from .requests import read_requests
 from .placement import plan_placement
 from .weights import normalize_config
@@ -59,6 +60,12 @@ def main():
                                help="compile shared-W_vnni M=16 and M=32 dynamic tail Prefill kernels")
     execute = actions.add_parser("run", help="execute a new request list on a compiled model")
     timed = actions.add_parser("replay", help="replay nanosecond arrivals and cancellations")
+    timed.add_argument("--tpot-slo-ns", type=int, default=0,
+                       help="optional runtime TPOT SLO target (ns) enabling dynamic Prefill slice cadence")
+    timed.add_argument("--ttft-slo-ns", type=int, default=0,
+                       help="optional runtime TTFT SLO target (ns) for dynamic slice cadence")
+    timed.add_argument("--slice-coarse", type=int, default=0,
+                       help="optional coarse Prefill slice upper bound for dynamic cadence (0=num_layers)")
     live = actions.add_parser("serve", help="run a local resident HTTP worker")
     live.add_argument("--port", type=int, default=0, help="loopback port, zero chooses an unused port")
     live.add_argument("--capacity", type=int, help="maximum KV rows per slot (default up to 512)")
@@ -81,6 +88,8 @@ def main():
     for command in (compile_model, plan):
         command.add_argument("--tensor-parallel", type=int, choices=(1, 2, 4), default=1,
                              help="Prefill tensor shards per row group, requires whole GQA groups")
+        command.add_argument("--ffn-tensor-parallel", type=int, choices=(2, 4, 8), default=None,
+                             help="optional decoupled FFN tensor degree (e.g. 8 with --tensor-parallel 4 on 8P)")
         command.add_argument("--placement", choices=("cpu", "cpu_ace", "full", "shared", "grouped", "staggered", "selective"),
                              help="use one CPU prefix and compile an explicit weight placement")
         command.add_argument("--group-size", default="1",
@@ -118,6 +127,12 @@ def main():
         command.add_argument("--pim-detail", action="store_true", help="enable bank, reduction and KV timing")
         command.add_argument("--pim-quantum-divisor", type=int, default=2,
                              help="sub-quanta per tREFI window (2=legacy, 8=packed sub-quanta)")
+        command.add_argument("--pim-host-turn-ns", type=float, default=0.0,
+                             help="row-amortized host turn window (ns) between PIM quanta when host waits")
+        command.add_argument("--pim-rank-stagger", action="store_true",
+                             help="alternate dual-rank PIM execution when host packets wait")
+        command.add_argument("--pim-dual-row-buffer", action="store_true",
+                             help="enable shadow row buffer on DDR5 PIM ranks (zero PREA row conflicts)")
         command.add_argument("--pim-cacheable-io", action="store_true",
                              help="enable cacheable x/y/KV I/O with CLWB/CLINV latency")
         command.add_argument("--num-cores", type=int, default=1, help="X86 O3 ACE core count")
@@ -131,7 +146,8 @@ def main():
         defaults[command.prog] = {name: command.get_default(name) for name in (
             "engine", "policy", "slots", "memory_gib", "decode_batch", "decode_thread", "attention_order",
             "prefill_threads", "prefill_slice_layers", "num_cores", "private_l2", "pim_detail",
-            "pim_cacheable_io", "pim_quantum_divisor")}
+            "pim_cacheable_io", "pim_quantum_divisor", "pim_host_turn_ns", "pim_rank_stagger",
+            "pim_dual_row_buffer")}
         command.set_defaults(**dict.fromkeys(defaults[command.prog]))
     a = parser.parse_args()
     try:
@@ -181,7 +197,8 @@ def main():
                              skip_weights=a.timing_only,
                              replica_budget_bytes=a.replica_budget_bytes, benefits=benefits,
                              fast_runtime=a.fast_runtime, tail_tiles=a.tail_tiles,
-                             group_size=gs, layer_skew=a.layer_skew, tensor_parallel=a.tensor_parallel)
+                             group_size=gs, layer_skew=a.layer_skew, tensor_parallel=a.tensor_parallel,
+                             ffn_tensor_parallel=a.ffn_tensor_parallel)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             requests = read_requests(a.requests, cfg, a.tokenizer)
@@ -196,6 +213,7 @@ def main():
                                     group_size=gs, layer_skew=a.layer_skew)
                      if a.placement else None)
                 response = prepare_batch(*args, placement=p, **dispatch)
+            apply_ffn_grid_layout(response, cfg, a.tensor_parallel, a.prefill_threads, a.ffn_tensor_parallel)
         elif a.action == "graph":
             from .graph import expand_graph, execution_from_result
             from .pipeline import compile_kernels
@@ -234,6 +252,9 @@ def main():
                            private_l2=a.private_l2, decode_thread=a.decode_thread,
                            memory_gib=a.memory_gib, max_ticks=a.max_ticks, pim_detail=a.pim_detail,
                            pim_quantum_divisor=a.pim_quantum_divisor,
+                           pim_host_turn_ns=a.pim_host_turn_ns,
+                           pim_rank_stagger=a.pim_rank_stagger,
+                           pim_dual_row_buffer=a.pim_dual_row_buffer,
                            pim_cacheable_io=a.pim_cacheable_io, num_cores=a.num_cores,
                            engine=a.engine, tokenizer=a.tokenizer, simulator=a.simulator)
             if a.action == "run":
@@ -242,7 +263,9 @@ def main():
                 from .replay import replay
                 if getattr(a, "stable_argv", False):
                     options["stable_argv"] = True
-                response = replay(a.bundle, a.requests, a.out, **options)
+                response = replay(a.bundle, a.requests, a.out,
+                                  tpot_slo_ns=a.tpot_slo_ns, ttft_slo_ns=a.ttft_slo_ns,
+                                  slice_coarse=a.slice_coarse, **options)
         print(json.dumps(response, ensure_ascii=False, allow_nan=False, indent=2))
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))

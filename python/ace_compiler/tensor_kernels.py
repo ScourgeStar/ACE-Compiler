@@ -12,33 +12,37 @@ _COLUMNS = (*_QKV, "gate", "up")
 _PARTIALS = ("o", "down")
 
 
-def validate_tensor_grid(cfg: dict, tp: int) -> None:
+def validate_tensor_grid(cfg: dict, tp: int, ffn_tp: int | None = None) -> None:
     """Reject shards that split a GQA group or a VNNI2 output panel."""
     if type(tp) is not int or tp not in (2, 4):
         raise ValueError("tensor parallelism requires 2 or 4 shards")
+    ftp = tp if ffn_tp is None else ffn_tp
+    if type(ftp) is not int or ftp not in (2, 4, 8) or ftp < tp or ftp % tp:
+        raise ValueError("FFN tensor parallelism must be 2, 4 or 8 and a multiple of tensor_parallel")
     q, kv, h = cfg["num_attention_heads"], cfg["num_key_value_heads"], cfg["head_dim"]
     if (kv <= 0 or kv % tp or q < kv or q % kv or h <= 0 or h % 2
             or q * h != cfg["hidden_size"]):
         raise ValueError("tensor parallelism requires whole GQA groups on each shard")
-    if any(w <= 0 or w % (32 * tp)
-           for w in (cfg["hidden_size"], kv * h, cfg["intermediate_size"])):
+    if (any(w <= 0 or w % (32 * tp) for w in (cfg["hidden_size"], kv * h))
+            or cfg["intermediate_size"] <= 0 or cfg["intermediate_size"] % (32 * ftp)):
         raise ValueError("D, KV and FFN widths per tensor shard must be divisible by 32")
 
 
-def _tensor_funcs(cfg, m, plan, tp):
+def _tensor_funcs(cfg, m, plan, tp, ffn_tp=None):
+    ftp = tp if ffn_tp is None else ffn_tp
     d, f = cfg["hidden_size"], cfg["intermediate_size"]
     kv = cfg["num_key_value_heads"] * cfg["head_dim"]
     prefix = f"tensor_m{m}"
     # All workers use the same code. The runtime selects their bias/weight
     # windows, then reduces the full-width O/Down outputs before adding Res.
     funcs = []
-    for name, n in zip(_COLUMNS, (d, kv, kv, f, f)):
+    for name, n, deg in zip(_COLUMNS, (d, kv, kv, f, f), (tp, tp, tp, ftp, ftp)):
         funcs.append(_emit_tail_func(
-            f"{prefix}_{name}_proj", m, n // tp, d, plan,
+            f"{prefix}_{name}_proj", m, n // deg, d, plan,
             has_bias=cfg["qkv_bias"] and name in _QKV, is_kv_proj=name == "v"))
-    for name, k in zip(_PARTIALS, (d, f)):
+    for name, k, deg in zip(_PARTIALS, (d, f), (tp, ftp)):
         funcs.append(_emit_tail_func(
-            f"{prefix}_{name}_proj", m, d, k // tp, plan, panel_k=k))
+            f"{prefix}_{name}_proj", m, d, k // deg, plan, panel_k=k))
     return funcs
 
 
@@ -68,15 +72,15 @@ def _tensor_header(qkv_bias):
 
 
 def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
-                           tp: int) -> list[Path]:
+                           tp: int, ffn_tp: int | None = None) -> list[Path]:
     """Build all padded row sizes for one compile-time tensor degree."""
-    validate_tensor_grid(cfg, tp)
+    validate_tensor_grid(cfg, tp, ffn_tp)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
         objs = []
         for m in _ROWS:
             prefix = f"tensor_m{m}"
-            funcs = _tensor_funcs(cfg, m, plan, tp)
+            funcs = _tensor_funcs(cfg, m, plan, tp, ffn_tp)
             objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, plan, prefix))
         header = build / "tensor_kernels.h"
         header.write_text(_tensor_header(cfg["qkv_bias"]), encoding="utf-8")

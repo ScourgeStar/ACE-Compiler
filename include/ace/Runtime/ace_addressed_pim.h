@@ -94,7 +94,7 @@ typedef struct {
     ace_decode_progress_t *steps;
     unsigned count;
     /* Async ring per-layer state (used when ACE_ASYNC_RING=1) */
-    uint64_t t_v, t_qk, t_pv, t_o, t_up, t_down;
+    uint64_t t_q, t_k, t_v, t_qk_first, t_qk, t_pv_first, t_pv, t_o, t_up, t_down;
     float *y_q, *y_k, *y_v, *y_o, *y_gate, *y_up, *y_down;
     float **y_attn;
     unsigned y_attn_cap;

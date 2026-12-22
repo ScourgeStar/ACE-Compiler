@@ -94,6 +94,8 @@ int ace_queue_cancel(ace_queue_t *q, uint32_t id, uint32_t *slot);
  * above layers are invalid. Without configuration each chunk is one epoch
  * with a single logical layer. Returns 0 on success or -1 on error. */
 int ace_queue_set_prefill_slices(ace_queue_t *q, uint32_t layers, uint32_t slice_layers);
+/* Optional runtime slice width update between epochs (when !in_flight). */
+int ace_queue_update_slice_layers(ace_queue_t *q, uint32_t slice_layers);
 
 /* Reserve at most one FIFO Prefill slice and one step each for up to batch_size
  * independent decoders, in round-robin slot order. A final prompt sample

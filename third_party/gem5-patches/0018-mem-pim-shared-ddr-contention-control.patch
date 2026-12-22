@@ -1,0 +1,129 @@
+diff --git a/src/mem/DRAMInterface.py b/src/mem/DRAMInterface.py
+--- a/src/mem/DRAMInterface.py
++++ b/src/mem/DRAMInterface.py
+@@ -87,6 +87,14 @@
+     pim_quantum_divisor = Param.Unsigned(
+         2, "Sub-quanta divisor per tREFI window (2=legacy, 6-8=packed sub-quanta)"
+     )
++    pim_host_turn_window = Param.Latency(
++        "0ns",
++        "Row-amortized host turn window between PIM quanta when host packets wait (0ns=legacy)",
++    )
++    pim_rank_stagger = Param.Bool(
++        False,
++        "Alternate dual-rank PIM execution when host packets wait so one rank stays open for Prefill",
++    )
+ 
+     # scheduler page policy
+     page_policy = Param.PageManage("open_adaptive", "Page management policy")
+diff --git a/src/mem/dram_interface.hh b/src/mem/dram_interface.hh
+--- a/src/mem/dram_interface.hh
++++ b/src/mem/dram_interface.hh
+@@ -590,6 +590,8 @@
+     const Tick pimSyncReduceLat;
+     const bool pimDualRowBuffer;
+     const uint32_t pimQuantumDivisor;
++    const Tick pimHostTurnWindow;
++    const bool pimRankStagger;
+     std::function<void(uint64_t, Tick)> pimDoneCallback;
+ 
+     /** The time when stats were last reset used to calculate average power */
+@@ -682,6 +684,7 @@
+         statistics::Scalar pimMaxRefreshDelayTicks;
+         statistics::Scalar pimRefreshDeadlineMisses;
+         statistics::Scalar pimHostTurns;
++        statistics::Scalar pimRankStaggerDefers;
+         statistics::Scalar pimDqBusTicks;
+         statistics::Scalar pimMacOps;
+         statistics::Scalar pimMatrixBytes;
+diff --git a/src/mem/dram_interface.cc b/src/mem/dram_interface.cc
+--- a/src/mem/dram_interface.cc
++++ b/src/mem/dram_interface.cc
+@@ -666,6 +666,8 @@
+       pimSyncReduceLat(_p.pim_sync_reduce_lat),
+       pimDualRowBuffer(_p.pim_dual_row_buffer),
+       pimQuantumDivisor(std::max<uint32_t>(2u, _p.pim_quantum_divisor)),
++      pimHostTurnWindow(_p.pim_host_turn_window),
++      pimRankStagger(_p.pim_rank_stagger),
+       lastStatsResetTick(0),
+       stats(*this)
+ {
+@@ -1978,6 +1980,8 @@
+                "REF completions too late for the next preparation"),
+       ADD_STAT(pimHostTurns, statistics::units::Count::get(),
+                "Windows offered to pending host work between quanta"),
++      ADD_STAT(pimRankStaggerDefers, statistics::units::Count::get(),
++               "Rank PIM admissions deferred to keep a sibling rank open for host Prefill"),
+       ADD_STAT(pimDqBusTicks, statistics::units::Tick::get(),
+                "Shared DQ ticks reserved for PIM including rank delay"),
+       ADD_STAT(pimMacOps, statistics::units::Count::get(),
+@@ -2155,7 +2159,10 @@
+         if (!pimQueue.empty()) {
+             // Let an already waiting host issue at a quantum boundary.
+             if (!dram.pimDualRowBuffer && (readEntries || writeEntries)) {
+-                gap = std::max(gap, dram.tRP + dram.tRCD_RD + dram.tBURST);
++                Tick turn = dram.tRP + dram.tRCD_RD + dram.tBURST;
++                if (readEntries && dram.pimHostTurnWindow > turn)
++                    turn = dram.pimHostTurnWindow;
++                gap = std::max(gap, turn);
+                 ++counters.pimHostTurns;
+             }
+             schedule(pimEvent, std::max(now + gap, pimQueue.front().readyAt));
+@@ -2179,6 +2186,30 @@
+         return;
+     }
+ 
++    // Patch 0018: Host-aware dual-rank PIM staggering. When host packets are
++    // queued on this channel and a sibling rank is actively draining/executing
++    // PIM, defer this rank while staying PIM_IDLE so Prefill streams unimpeded.
++    // When host queues are empty (standalone Decode), both ranks run in parallel.
++    if (dram.pimRankStagger && !dram.pimDualRowBuffer &&
++        pimState == PIM_IDLE && dram.ranks.size() > 1) {
++        bool host_waiting = false;
++        Tick sibling_until = 0;
++        for (auto *other : dram.ranks) {
++            if (other->readEntries)
++                host_waiting = true;
++            if (other != this && other->pimState != PIM_IDLE) {
++                Tick until = other->pimState == PIM_EXEC ? other->pimBusyUntil :
++                    (other->pimEvent.scheduled() ? other->pimEvent.when() : now + dram.tCK);
++                sibling_until = std::max(sibling_until, until);
++            }
++        }
++        if (host_waiting && sibling_until > now) {
++            ++counters.pimRankStaggerDefers;
++            schedule(pimEvent, sibling_until + 1);
++            return;
++        }
++    }
++
+     // Stop admitting new single-buffer host work while draining the
+     // final in-flight burst. Continuous host streams cannot starve PIM.
+     Tick host_done = now;
+diff --git a/src/mem/ace_pim_doorbell.cc b/src/mem/ace_pim_doorbell.cc
+--- a/src/mem/ace_pim_doorbell.cc
++++ b/src/mem/ace_pim_doorbell.cc
+@@ -111,17 +111,18 @@
+     if (now > lastAccountTick) {
+         const Tick dt = now - lastAccountTick;
+         const bool pimBusy = pending || !activeRing.empty();
+-        if (pimBusy)
++        if (pimBusy) {
+             detailStats.pimActiveWindowTicks += dt;
+-        if (hostWaiting)
+-            detailStats.pimHostWaitTicks += dt;
+-        if (pimBusy && !hostWaiting) {
+-            detailStats.pimTrueOverlapTicks += dt;
++            if (!hostWaiting || hostInPrefill) {
++                detailStats.pimTrueOverlapTicks += dt;
++            }
+             if (hostInPrefill) {
+                 detailStats.pimPrefillOverlapTicks += dt;
+                 prefillOverlapAccum += dt;
+             }
+         }
++        if (hostWaiting)
++            detailStats.pimHostWaitTicks += dt;
+         lastAccountTick = now;
+     }
+ }

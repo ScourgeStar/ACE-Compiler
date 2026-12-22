@@ -72,6 +72,10 @@ enum ace_attention_order { ACE_ATTN_FUSED, ACE_ATTN_CONTIGUOUS, ACE_ATTN_ZIGZAG 
 extern enum ace_attention_order ace_attention_order;
 extern int ace_decode_thread;
 extern int ace_fast_zero_weights;
+/* Optional P2 #5 runtime TTFT/TPOT-aware dynamic slice cadence (0 = disabled, exact P5 fixed K). */
+extern uint64_t ace_tpot_slo_ns;
+extern uint64_t ace_ttft_slo_ns;
+extern uint32_t ace_slice_coarse;
 
 /* One caller at a time (global MLIR callbacks and one MMIO device).
  * Start with a zeroed result. The caller owns output until destroy. */
@@ -100,6 +104,7 @@ int ace_stream_ready(const ace_stream_t *stream);
 int ace_stream_offer(ace_stream_t *stream, const ace_queue_request_t *r,
                      const uint32_t *prompt, uint32_t *slot);
 int ace_stream_cancel(ace_stream_t *stream, uint32_t id);
+int ace_stream_set_slice_layers(ace_stream_t *stream, uint32_t slice_layers);
 /* 1 for one complete epoch, 0 with an empty step when idle, -1 on failure.
  * Returned IDs are external request IDs, with zero for absent Prefill.
  * Step pointers remain valid until the next step or destroy. Finish checks

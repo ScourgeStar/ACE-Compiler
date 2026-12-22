@@ -23,8 +23,12 @@ typedef struct {
     ace_prefill_prefix_t *prefix;
     const float *h_in;
     float *h_out;
-    float *partial;                     /* [tp, M, D], reused after O */
+    float *partial;                     /* [max(tp, ffn_tp), M, D], reused after O */
     int pos_offset, valid, tp, groups;
+    /* Optional decoupled FFN grid (e.g. Attn 2x4 + FFN 1x8 on 8P to avoid
+     * duplicate FFN weight DRAM reads). Zero/NULL keeps ffn == attn grid. */
+    const ace_tensor_kernels_t *ffn_kernels;
+    int ffn_tp, ffn_groups;
 } ace_tensor_job_t;
 
 enum ace_tensor_stage {

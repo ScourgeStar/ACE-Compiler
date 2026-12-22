@@ -7,7 +7,7 @@ from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, check_device, check_slic
                         graph_events, launch, open_bundle, prepare_batch, read, require,
                         serial_epoch, write)
 from .requests import decode_tokens, normalize_requests
-from .prefill import check_backend, set_attention_order
+from .prefill import apply_ffn_grid_layout, check_backend, set_attention_order
 
 
 _NO_SLOT = (1 << 32) - 1
@@ -257,9 +257,11 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
 def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1,
            policy="cross", tokenizer=None, simulator=GEM5, max_ticks=MAX_TICKS,
            memory_gib=None, pim_detail=False, stable_argv=False,
-           pim_quantum_divisor=2, pim_cacheable_io=False, num_cores=1,
+           pim_quantum_divisor=2, pim_host_turn_ns=0.0, pim_rank_stagger=False,
+           pim_dual_row_buffer=False, pim_cacheable_io=False, num_cores=1,
            private_l2=False, prefill_threads=1, decode_thread=False,
-           fast_zero_weights=False, prefill_slice_layers=0, attention_order="fused"):
+           fast_zero_weights=False, prefill_slice_layers=0, attention_order="fused",
+           tpot_slo_ns=0, ttft_slo_ns=0, slice_coarse=0):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
     require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial", "adaptive"),
             "invalid execution mode")
@@ -268,6 +270,7 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     bundle, out = Path(bundle).resolve(), Path(out).resolve()
     cfg, plan, manifest = open_bundle(bundle)
     tp = check_backend(manifest, engine, fast_zero_weights)
+    ffn_tp = manifest.get("ffn_tensor_parallel", tp)
     require(not prefill_slice_layers or manifest.get("prefill_slice_version") == 1,
             "rebuild the bundle for sliced Prefill")
     require(manifest.get("stream_version") == 1, "rebuild the bundle for timed replay")
@@ -276,6 +279,7 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"],
                            plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers,
                            tensor_parallel=tp, prefill_threads=prefill_threads)
+    apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
     set_attention_order(layout, manifest, engine, attention_order)
@@ -283,12 +287,25 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
         layout["decode_thread"] = True
     if fast_zero_weights:
         layout["fast_zero_weights"] = True
+    if tpot_slo_ns > 0:
+        require(prefill_slice_layers > 0, "runtime dynamic K_eff requires prefill_slice_layers > 0")
+        layout["tpot_slo_ns"] = int(tpot_slo_ns)
+    if ttft_slo_ns > 0:
+        layout["ttft_slo_ns"] = int(ttft_slo_ns)
+    if slice_coarse > 0:
+        layout["slice_coarse"] = int(slice_coarse)
     if engine == "gem5":
         require(manifest["doorbell_va"] == WIDE_DOORBELL, "rebuild with wide MMIO for replay")
         require(requests[-1]["arrival_ns"]*1000 < max_ticks, "arrival exceeds gem5 ROI tick limit")
         layout.update(doorbell_va=manifest["doorbell_va"], pim_detail=pim_detail)
         if pim_quantum_divisor != 2:
             layout["pim_quantum_divisor"] = pim_quantum_divisor
+        if pim_host_turn_ns > 0:
+            layout["pim_host_turn_ns"] = pim_host_turn_ns
+        if pim_rank_stagger:
+            layout["pim_rank_stagger"] = True
+        if pim_dual_row_buffer:
+            layout["pim_dual_row_buffer"] = True
         if pim_cacheable_io:
             layout["pim_cacheable_io"] = True
         if num_cores != 1:
