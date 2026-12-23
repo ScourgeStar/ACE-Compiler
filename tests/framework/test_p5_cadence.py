@@ -1,10 +1,12 @@
 """Whole-stream scheduling must preserve the train/test and 2L/28L boundaries."""
 import copy
+import io
 import os
 import subprocess
 from pathlib import Path
 import sys
 from types import SimpleNamespace
+import tarfile
 import tempfile
 import unittest
 
@@ -15,13 +17,14 @@ import p5_cadence_report as report
 from ace_compiler.cadence import fit_cadence, validate_cohort
 from ace_compiler.deployment import (apply_compiled_options, recommend, runtime_options,
                                      validate_deployment)
-from ace_compiler.framework import digest, read, write
+from ace_compiler.framework import GEM5, OPT, digest, read, write
 
 TRAIN = HERE/"p5_depth28_train.json"
 TEST = HERE/"p5_depth28_test.json"
 DESIGN = HERE/"p5_design.json"
 LOCK = HERE/"p5_locked.json"
 CFG = report.CFG
+P5_REVISION = "5e84b8e09507ae2b55885a74ee5a0e917ffaafa6"
 
 
 class CadenceTests(unittest.TestCase):
@@ -126,14 +129,40 @@ class CadenceTests(unittest.TestCase):
 @unittest.skipUnless(os.getenv("ACE_TEST_P5_CADENCE") == "1", "requires ACE compiler, SDE and O3")
 class CadenceIntegration(unittest.TestCase):
     def test_frozen_cli_through_gem5(self):
+        """Rebuild the archived P5 runtime without changing the active checkout.
+
+        The default P5 simulator is gem5.fast.p5 beside gem5.fast. Set
+        ACE_P5_GEM5 to point to another copy of the exact frozen binary.
+        """
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
-            cfg = HERE/"p5_depth28_config.json"
+            source = work/"p5"
+            files = subprocess.check_output([
+                "git", "archive", "--format=tar", P5_REVISION, "include", "runtime",
+                "python/ace_compiler", "tools/ace-run", "sim", "tests/framework",
+                "tests/cross_request", "experiments/placement/p5_depth28_config.json",
+                "experiments/placement/p5_design.json", "experiments/placement/p5_depth28_train.json",
+            ], cwd=ROOT)
+            with tarfile.open(fileobj=io.BytesIO(files)) as archive:
+                archive.extractall(source, filter="data")
+            (source/"build").mkdir()
+            (source/"build/ace-framework").symlink_to(ROOT/"build/ace-framework", target_is_directory=True)
+            frozen = source/"experiments/placement"
+            cfg = frozen/"p5_depth28_config.json"
+            for path in (TRAIN, DESIGN, HERE/cfg.name):
+                self.assertEqual(digest(path), digest(frozen/path.name))
+            simulator = Path(os.getenv("ACE_P5_GEM5", GEM5.with_name("gem5.fast.p5"))).resolve()
+            tools = read(TRAIN)["tools"]
+            self.assertEqual(digest(simulator), tools["gem5.fast"])
+            self.assertEqual(digest(source/"sim/se_ace_pim.py"), tools["se"])
+            self.assertEqual(digest(OPT), tools["ace-opt"])
+            env = os.environ.copy()
+            env["PYTHONPATH"] = os.pathsep.join([str(source/"python"), env.get("PYTHONPATH", "")])
             bundle = work/"bundle_shared_t4"
             def cli(*args):
                 subprocess.run([sys.executable, "-B", "-m", "ace_compiler", *map(str, args)],
-                               check=True, cwd=ROOT, stdout=subprocess.DEVNULL)
-            cli("fit-cadence", "--config", cfg, "--design", DESIGN, "--training", TRAIN,
+                               check=True, cwd=source, env=env, stdout=subprocess.DEVNULL)
+            cli("fit-cadence", "--config", cfg, "--design", frozen/DESIGN.name, "--training", frozen/TRAIN.name,
                 "--out", work/"deployment.json")
             cli("build", "--config", cfg, "--deployment", work/"deployment.json", "--out", bundle)
             self.assertEqual(digest(bundle/"ace-gem5"), read(TRAIN)["elf_sha256"])
@@ -144,8 +173,9 @@ class CadenceIntegration(unittest.TestCase):
             opts = ["--bundle", bundle, "--use-deployment"]
             cli("run", *opts, "--requests", work/"batch.json", "--verify", "--out", work/"sde")
             cli("replay", *opts, "--requests", work/"trace.json", "--engine", "gem5",
-                "--out", work/"runs"/"short")
+                "--simulator", simulator, "--out", work/"runs"/"short")
             sde, o3 = [read(work/d/"result.json") for d in ("sde", "runs/short")]
+            self.assertEqual(o3["simulator_sha256"], tools["gem5.fast"])
             self.assertTrue(sde["verified"])
             self.assertEqual([r["token_ids"] for r in sde["requests"]], [r["token_ids"] for r in o3["requests"]])
             self.assertEqual(o3["policy"], "cross")

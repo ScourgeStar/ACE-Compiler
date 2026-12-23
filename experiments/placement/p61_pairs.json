@@ -1,0 +1,1832 @@
+{
+  "version": 1,
+  "suite": "p61_small_batch",
+  "weights": "zero-timing",
+  "layers": 2,
+  "ddr": {
+    "ranks_per_channel": 2,
+    "banks_per_rank": 32,
+    "bank_groups_per_rank": 8,
+    "tREFI": 3900000,
+    "tRFC": 295000,
+    "pim_quantum_divisor": 8
+  },
+  "source": {
+    "provenance_sha256": "82b151a22a10b135fbaaacc9b9e24e27143eb2d88eb8cbc74043b87b0d1c83e7",
+    "bundle_sha256": "d95160ef568aad0ea0a1cdc20e97fc6ed0534c0e4d62176ad89682f3f572f5c5",
+    "build": {
+      "manifest.json": "cea08b58dfd0c65540a0659cda6338b7a60bfe00519fc3eda3add9bfab73af1f",
+      "config.json": "a393f83959ea2a0a4972ff3496c9a6251c2b4f0ebe252ad156e0875ddc023f4b",
+      "plan.json": "51ae565f59f4a696812ddf8ee061064870121c7ece97ff6c711a3b900a0f783b",
+      "qwen7b-tp-gem5": "e040383b8792b1e6bbc77017f7a245ceff6ef777c3f08978b2e820cf30c177d0"
+    },
+    "revision": "21299a0737f9bb37077b9bc22f3c8a0ca1bc1ae1",
+    "dirty": true,
+    "tools": {
+      "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+      "gem5.fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+      "se": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+      "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+      "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+      "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+    },
+    "files": {
+      "experiments/placement/bench_p6_7b.py": "f484ddeac076b06e61ec907139f8bcfc6f15b5310292e94da5abad8d0eeed8a9",
+      "experiments/placement/qwen7b_tp_driver.c": "60f42833cbdeae6e59fcd47ea42d06a567c4c0b199e39ed614718b6cfc96cf02",
+      "runtime/ace_nn_ops_avx10.c": "1976e2622866e3bdb19143221c5568a2cd94e54d5aaabe2dd71e24d5fc53bec3"
+    }
+  },
+  "complete": true,
+  "missing": [],
+  "failures": [
+    {
+      "tag": "p61_hyb8p_m64_pos320_b1_s1280_prefill",
+      "status": "segmentation_fault",
+      "log_sha256": "2eeef0f4abeb28d3c5b617ee9370bd9f77cfa21c73c2a26b2ba1b947673043d7"
+    },
+    {
+      "tag": "p61_hyb8p_m64_pos320_b1_s1280_serial",
+      "status": "tick_limit",
+      "log_sha256": "ae3738bf419675a49436aa578afed5fc6f2862e2c9d5c94ab01636d8f1e24b03"
+    },
+    {
+      "tag": "p61_hyb8p_m64_pos448_b2_s1280_decode",
+      "status": "panic",
+      "log_sha256": "4c791da8b15473b01499d1001636e848bf60f57b4313811691b13282b455fb9c"
+    },
+    {
+      "tag": "p61_hyb8p_m64_pos960_b1_s4032_decode",
+      "status": "panic",
+      "log_sha256": "1d14858cc568dfaf60ddb391aed150ce638295f34fb17466c90e9940894cc85f"
+    },
+    {
+      "tag": "p61_hyb8p_m64_pos960_b1_s4032_serial",
+      "status": "segmentation_fault",
+      "log_sha256": "a8e74c553ac8a97ea6514f3c15353ae757216e55845eb4d4448160fcd53b9ff9"
+    },
+    {
+      "tag": "p61_hyb8p_m64_pos960_b1_s4032_cross",
+      "status": "panic",
+      "log_sha256": "156807e1eedb0c78adcd40543e5456766ce0be380e877e6f610d99f3eaf21a14"
+    }
+  ],
+  "rows": {
+    "p61_hyb8p_m64_pos320_b1_s1280_decode": {
+      "guest_args": [
+        "decode",
+        "64",
+        "1",
+        "1280",
+        "320",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "37498bbe0fcdee33e175d932f3d4ce243658eba39cb54089c4abc74793d7ec67",
+        "stats.txt": "4d93ed4fc0108f86fd8fa8b9df1fa5429556e4f6910fb0ecd239a57475bd5f92",
+        "guest.bin": "34da6eb5220cae736d63dcf665460daae938907f3332451f4568e932c1862e9c",
+        "config.ini": "6cf0fcf21aa3416b37ce627606d0d7c90d169cdbd424ff7c9017759437cda5ed"
+      },
+      "channels": {
+        "receipt_sha256": "8e787b3a8604ea70a16a81e43446dbf1d7b06cf668d5903948eec52c394a2dd9",
+        "ticks": 3181168500,
+        "pimRefreshCount": [
+          1632,
+          1632,
+          1632,
+          1632
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          12045,
+          36090,
+          28545,
+          31045
+        ],
+        "pimMaxQuantumTicks": [
+          701267,
+          701267,
+          596050,
+          596050
+        ],
+        "pimOpsSubmitted": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "pimChunksCompleted": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "pimQuantaCompleted": [
+          8200,
+          8200,
+          8200,
+          8200
+        ],
+        "pimMacOps": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "pimWaitHostTicks": [
+          1175755,
+          1139350,
+          1220840,
+          1250063
+        ],
+        "pimWaitRefreshTicks": [
+          530071726,
+          530040820,
+          657363181,
+          657735844
+        ],
+        "hostPktsBlockedByPim": [
+          125,
+          115,
+          17,
+          32
+        ],
+        "read": [
+          108288,
+          108096,
+          104896,
+          104256
+        ],
+        "write": [
+          1472,
+          1472,
+          832,
+          1152
+        ],
+        "matrix": [
+          234358784,
+          234358784,
+          234356736,
+          234356736
+        ]
+      },
+      "roi_begin_tick": 2175463500,
+      "roi_end_tick": 5356632000,
+      "roi_2l_us": 3181.1685,
+      "per_core_matrix_ops": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "independent_decode_requests": 1,
+      "commands": 30,
+      "kv_publications": 2,
+      "kv_visible_bytes": 4096,
+      "pim_burst_bytes": 937435136,
+      "active_ticks": 2338631411,
+      "overlap_ticks": 95234090,
+      "prefill_overlap_ticks": 0,
+      "phase_prof": {
+        "norm_us": 0.0,
+        "qkv_us": 0.0,
+        "attn_o_us": 0.0,
+        "reduce_o_us": 0.0,
+        "ffn_us": 0.0,
+        "reduce_down_us": 0.0,
+        "barrier_us": 0.0,
+        "prefill_us": 0.0,
+        "decode_us": 3176.175
+      }
+    },
+    "p61_hyb8p_m64_pos320_b1_s1280_cross": {
+      "guest_args": [
+        "cross",
+        "64",
+        "1",
+        "1280",
+        "320",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "3cfe861296883e4f4644c299d0dffeece4113e0d6ea085da8d8c079c5f09cfa9",
+        "stats.txt": "5744a20aa24458056d80b5d7235a211fb617c52c285aa3757f8e15997592003a",
+        "guest.bin": "20fefee83167ea901833a8c90ff2da29d0d43ab772c050b277401eb7dffa78e2",
+        "config.ini": "c69f02fb1f75adbcbb00bfb347893eaa2e5174b4780d0bd5b8f7ed01a9b9fee2"
+      },
+      "channels": {
+        "receipt_sha256": "0394f8f58e4c213efad9a1de3ec0d3fad8f4953820a99a20df44f398e35e6a54",
+        "ticks": 40052257000,
+        "pimRefreshCount": [
+          20540,
+          20540,
+          20540,
+          20540
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          103665,
+          105884,
+          106752,
+          124570
+        ],
+        "pimMaxQuantumTicks": [
+          786593,
+          785905,
+          599897,
+          578295
+        ],
+        "pimOpsSubmitted": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "pimChunksCompleted": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "pimQuantaCompleted": [
+          8200,
+          8200,
+          8200,
+          8200
+        ],
+        "pimMacOps": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "pimWaitHostTicks": [
+          375381416,
+          376266488,
+          373983763,
+          375414892
+        ],
+        "pimWaitRefreshTicks": [
+          745493588,
+          745011513,
+          747683849,
+          744706225
+        ],
+        "hostPktsBlockedByPim": [
+          745290,
+          756739,
+          716318,
+          736894
+        ],
+        "read": [
+          358663360,
+          359403840,
+          359165952,
+          358817920
+        ],
+        "write": [
+          32505984,
+          32956224,
+          32896256,
+          32554048
+        ],
+        "matrix": [
+          234358784,
+          234358784,
+          234356736,
+          234356736
+        ]
+      },
+      "roi_begin_tick": 2175463000,
+      "roi_end_tick": 42227720000,
+      "roi_2l_us": 40052.257,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "independent_decode_requests": 1,
+      "commands": 30,
+      "kv_publications": 2,
+      "kv_visible_bytes": 4096,
+      "pim_burst_bytes": 937435136,
+      "active_ticks": 2710281279,
+      "overlap_ticks": 2710281279,
+      "prefill_overlap_ticks": 2710281279,
+      "phase_prof": {
+        "norm_us": 309.258,
+        "qkv_us": 5631.049,
+        "attn_o_us": 7091.605,
+        "reduce_o_us": 776.638,
+        "ffn_us": 25654.916,
+        "reduce_down_us": 584.13,
+        "barrier_us": 496.971,
+        "prefill_us": 40050.179,
+        "decode_us": 3652.414
+      }
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280_prefill": {
+      "guest_args": [
+        "prefill",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "632b72174fde99288b55f3ceb9743109fa85332ed72c8322acdda5db8c2077fe",
+        "stats.txt": "282da0e6c4349f2cdfdcc60757a7e5862281e269e0ba14d175f146e5b961323a",
+        "guest.bin": "ab8586a91520d4b3a871f887b215a68d38fa6f8bc547d96ae1e39187bf340c35",
+        "config.ini": "1c88287b44f0e6003d7f6fad387b20b44912e690e7c2782274fe73f3157473e8"
+      },
+      "channels": {
+        "receipt_sha256": "95cbf05584cfe55e097b9fce54d9e86079d64d279f9cd561d072f2b6c97a2220",
+        "ticks": 39398642000,
+        "pimRefreshCount": [
+          20204,
+          20204,
+          20204,
+          20204
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          108707,
+          88135,
+          111726,
+          105620
+        ],
+        "pimMaxQuantumTicks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimOpsSubmitted": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimChunksCompleted": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimQuantaCompleted": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMacOps": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimWaitHostTicks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimWaitRefreshTicks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hostPktsBlockedByPim": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "read": [
+          360290368,
+          360952640,
+          360678400,
+          360374848
+        ],
+        "write": [
+          32078528,
+          32475008,
+          32391616,
+          32106816
+        ],
+        "matrix": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "roi_begin_tick": 2752513000,
+      "roi_end_tick": 42151155000,
+      "roi_2l_us": 39398.642,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "independent_decode_requests": 0,
+      "commands": 0,
+      "kv_publications": 0,
+      "kv_visible_bytes": 0,
+      "pim_burst_bytes": 0,
+      "active_ticks": 0,
+      "overlap_ticks": 0,
+      "prefill_overlap_ticks": 0,
+      "phase_prof": {
+        "norm_us": 217.213,
+        "qkv_us": 3511.908,
+        "attn_o_us": 8806.257,
+        "reduce_o_us": 766.402,
+        "ffn_us": 25495.195,
+        "reduce_down_us": 598.073,
+        "barrier_us": 892.746,
+        "prefill_us": 39397.793,
+        "decode_us": 0.0
+      }
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280_serial": {
+      "guest_args": [
+        "serial",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "6f2550a336ec37a3f0af47400db63601acf49aa12bb0950a31011375ca6875cb",
+        "stats.txt": "1715163d74e1a10044a0699baa41f91ec0c7c2614282cf5ebb9f8b7ae5234de5",
+        "guest.bin": "65b4d1d1b8d29aec9ba3274922e38cb48bd19c2c6a972d1d01f328d3c616e9ff",
+        "config.ini": "d25e60b48611c0e619d25e4abec30c2d13636b93049f7f5b0b04fb0f3bb956a1"
+      },
+      "channels": {
+        "receipt_sha256": "6202ccfe76ec677e0315a46b889da1e80e613b73705339e584627b760861d70f",
+        "ticks": 44094083000,
+        "pimRefreshCount": [
+          22612,
+          22612,
+          22612,
+          22612
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          89135,
+          104252,
+          108120,
+          95791
+        ],
+        "pimMaxQuantumTicks": [
+          693460,
+          693460,
+          714025,
+          714025
+        ],
+        "pimOpsSubmitted": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "pimChunksCompleted": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "pimQuantaCompleted": [
+          8816,
+          8816,
+          8816,
+          8816
+        ],
+        "pimMacOps": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "pimWaitHostTicks": [
+          1647289,
+          1801030,
+          1826139,
+          1865575
+        ],
+        "pimWaitRefreshTicks": [
+          621917953,
+          622099429,
+          705360439,
+          706926552
+        ],
+        "hostPktsBlockedByPim": [
+          92,
+          246,
+          100,
+          122
+        ],
+        "read": [
+          363147840,
+          363862976,
+          363641920,
+          363220096
+        ],
+        "write": [
+          32407872,
+          32868864,
+          32789312,
+          32389760
+        ],
+        "matrix": [
+          235671552,
+          235671552,
+          235667456,
+          235667456
+        ]
+      },
+      "roi_begin_tick": 2752522000,
+      "roi_end_tick": 46846605000,
+      "roi_2l_us": 44094.083,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "independent_decode_requests": 2,
+      "commands": 46,
+      "kv_publications": 4,
+      "kv_visible_bytes": 8192,
+      "pim_burst_bytes": 942686208,
+      "active_ticks": 2532900727,
+      "overlap_ticks": 168020030,
+      "prefill_overlap_ticks": 0,
+      "phase_prof": {
+        "norm_us": 223.48,
+        "qkv_us": 3515.82,
+        "attn_o_us": 8887.538,
+        "reduce_o_us": 768.039,
+        "ffn_us": 25738.139,
+        "reduce_down_us": 598.176,
+        "barrier_us": 825.894,
+        "prefill_us": 39733.658,
+        "decode_us": 4354.45
+      }
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280_cross": {
+      "guest_args": [
+        "cross",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "d027bc6028479271b7a30453badb76d696b698f278e6110de8250907d5b1ab6c",
+        "stats.txt": "1c125b48cda2563e3c70ad0c8dbfda9d4e931639875b12c513542462db81eddd",
+        "guest.bin": "f20d213019b0dc5c4f66b47840aaec0371d2a1468357d27b61d63b0e7cd9bd3e",
+        "config.ini": "8c1bc9a85178a8e3d34da696d3cb30432e86d88bbf137c86916fde4a342babf7"
+      },
+      "channels": {
+        "receipt_sha256": "1da98552eeda7a36ee4a2111659776c6cc49751eca9a06560c2ac670c3bafa2e",
+        "ticks": 41532427000,
+        "pimRefreshCount": [
+          21300,
+          21300,
+          21300,
+          21300
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          88523,
+          116752,
+          107495,
+          100075
+        ],
+        "pimMaxQuantumTicks": [
+          660127,
+          703827,
+          659544,
+          703288
+        ],
+        "pimOpsSubmitted": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "pimChunksCompleted": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "pimQuantaCompleted": [
+          8816,
+          8816,
+          8816,
+          8816
+        ],
+        "pimMacOps": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "pimWaitHostTicks": [
+          275982250,
+          278455701,
+          275568699,
+          276984633
+        ],
+        "pimWaitRefreshTicks": [
+          743603635,
+          746435772,
+          754548250,
+          755658503
+        ],
+        "hostPktsBlockedByPim": [
+          464334,
+          463460,
+          452147,
+          454829
+        ],
+        "read": [
+          361623232,
+          362285504,
+          361996416,
+          361709376
+        ],
+        "write": [
+          33307264,
+          33698816,
+          33606272,
+          33313664
+        ],
+        "matrix": [
+          235671552,
+          235671552,
+          235667456,
+          235667456
+        ]
+      },
+      "roi_begin_tick": 2752522000,
+      "roi_end_tick": 44284949000,
+      "roi_2l_us": 41532.427,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "independent_decode_requests": 2,
+      "commands": 46,
+      "kv_publications": 4,
+      "kv_visible_bytes": 8192,
+      "pim_burst_bytes": 942686208,
+      "active_ticks": 2841305271,
+      "overlap_ticks": 2841305271,
+      "prefill_overlap_ticks": 2841305271,
+      "phase_prof": {
+        "norm_us": 330.349,
+        "qkv_us": 4694.934,
+        "attn_o_us": 9230.458,
+        "reduce_o_us": 787.317,
+        "ffn_us": 25866.696,
+        "reduce_down_us": 617.548,
+        "barrier_us": 910.158,
+        "prefill_us": 41530.24,
+        "decode_us": 4871.273
+      }
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032_prefill": {
+      "guest_args": [
+        "prefill",
+        "64",
+        "1",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "3460fde41cba495a678398194cd6240c599a54f2a0fe8874f7eaa61b89c754fc",
+        "stats.txt": "eae0c4c600e2d96b81531f731b5558c29191c6dd31f70843073d93755285b8a4",
+        "guest.bin": "cec16ca530d5ec0d161000900a28c69cfd5fbea34105d56903fc3651ed01c005",
+        "config.ini": "61b8464eb9c66b4939504b07f42b1426a20424f41ab15fe33d495fec4a74001e"
+      },
+      "channels": {
+        "receipt_sha256": "18494e31c3591a876d54158b02ae512d26573e6b050f1a43e52b22fa53c84e9e",
+        "ticks": 52223055500,
+        "pimRefreshCount": [
+          26782,
+          26782,
+          26782,
+          26782
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          106620,
+          104687,
+          97478,
+          102839
+        ],
+        "pimMaxQuantumTicks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimOpsSubmitted": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimChunksCompleted": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimQuantaCompleted": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMacOps": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimWaitHostTicks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimWaitRefreshTicks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hostPktsBlockedByPim": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "read": [
+          403292544,
+          403981632,
+          403746048,
+          403318848
+        ],
+        "write": [
+          33530688,
+          33897472,
+          33837120,
+          33543232
+        ],
+        "matrix": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "roi_begin_tick": 2896348500,
+      "roi_end_tick": 55119404000,
+      "roi_2l_us": 52223.0555,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "independent_decode_requests": 0,
+      "commands": 0,
+      "kv_publications": 0,
+      "kv_visible_bytes": 0,
+      "pim_burst_bytes": 0,
+      "active_ticks": 0,
+      "overlap_ticks": 0,
+      "prefill_overlap_ticks": 0,
+      "phase_prof": {
+        "norm_us": 222.552,
+        "qkv_us": 3515.843,
+        "attn_o_us": 21202.381,
+        "reduce_o_us": 837.02,
+        "ffn_us": 25829.862,
+        "reduce_down_us": 611.116,
+        "barrier_us": 1419.467,
+        "prefill_us": 52221.965,
+        "decode_us": 0.0
+      }
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280_decode": {
+      "guest_args": [
+        "decode",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "57cee7fb936d86f48550043b2c0ca0c8d4d65bb49a5985a3170c182f6986df13",
+        "stats.txt": "1c7d2bec1c21cd40f33cd88e45bd01cf5dbb1213d98fbfa9ff2e06958ba86d03",
+        "guest.bin": "8d042e0c49498fe3b3f6ca45829e9fe47c5b79985d14d7c60be83b85daa6d9f5",
+        "config.ini": "c7dd15382300ad8fb5eaa8bfd29487054b32f44860a0f73e7fab932444d5cf09"
+      },
+      "channels": {
+        "receipt_sha256": "f6541ec54f8b9e59ba3f0c795c5e7475b401149c576d347ed6cb2b5fa456f9bf",
+        "ticks": 4358517000,
+        "pimRefreshCount": [
+          2236,
+          2236,
+          2236,
+          2236
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          76339,
+          74519,
+          74547,
+          45795
+        ],
+        "pimMaxQuantumTicks": [
+          693460,
+          693460,
+          714025,
+          714025
+        ],
+        "pimOpsSubmitted": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "pimChunksCompleted": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "pimQuantaCompleted": [
+          8816,
+          8816,
+          8816,
+          8816
+        ],
+        "pimMacOps": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "pimWaitHostTicks": [
+          1714977,
+          1726722,
+          1846576,
+          1656167
+        ],
+        "pimWaitRefreshTicks": [
+          658556887,
+          619261469,
+          703389062,
+          704377573
+        ],
+        "hostPktsBlockedByPim": [
+          108,
+          90,
+          82,
+          106
+        ],
+        "read": [
+          320320,
+          320128,
+          307136,
+          307776
+        ],
+        "write": [
+          102272,
+          102336,
+          91840,
+          92544
+        ],
+        "matrix": [
+          235671552,
+          235671552,
+          235667456,
+          235667456
+        ]
+      },
+      "roi_begin_tick": 2752507000,
+      "roi_end_tick": 7111024000,
+      "roi_2l_us": 4358.517,
+      "per_core_matrix_ops": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "independent_decode_requests": 2,
+      "commands": 46,
+      "kv_publications": 4,
+      "kv_visible_bytes": 8192,
+      "pim_burst_bytes": 942686208,
+      "active_ticks": 2531967933,
+      "overlap_ticks": 168453972,
+      "prefill_overlap_ticks": 0,
+      "phase_prof": {
+        "norm_us": 0.0,
+        "qkv_us": 0.0,
+        "attn_o_us": 0.0,
+        "reduce_o_us": 0.0,
+        "ffn_us": 0.0,
+        "reduce_down_us": 0.0,
+        "barrier_us": 0.0,
+        "prefill_us": 0.0,
+        "decode_us": 4353.342
+      }
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032_decode": {
+      "guest_args": [
+        "decode",
+        "64",
+        "1",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "d729f522780c2c3e54c925422775aca304509a4d0e670a0ce7cb18bf9923edd1",
+        "stats.txt": "c16c43c63b45a461408210972102ecb086ce0f4f0b03edcbcaefa032f70e39b3",
+        "guest.bin": "868efe4495bc335d688d3f662e103d9fdc58af4f3145b26c925fadfe7fa5d3e8",
+        "config.ini": "02aba0b0e4934470fd651e80a28aa6277c880bec46872c663bd529945f267136"
+      },
+      "channels": {
+        "receipt_sha256": "54577584d492d033d37e31c0e42a450be9036e226d75db61504c7aba4361c60a",
+        "ticks": 5121488000,
+        "pimRefreshCount": [
+          2626,
+          2626,
+          2626,
+          2626
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          80384,
+          116889,
+          103889,
+          76002
+        ],
+        "pimMaxQuantumTicks": [
+          601341,
+          601341,
+          588529,
+          588529
+        ],
+        "pimOpsSubmitted": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "pimChunksCompleted": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "pimQuantaCompleted": [
+          8730,
+          8730,
+          8730,
+          8730
+        ],
+        "pimMacOps": [
+          130980864,
+          130980864,
+          130973696,
+          130973696
+        ],
+        "pimWaitHostTicks": [
+          3598943,
+          3476113,
+          2963547,
+          4020739
+        ],
+        "pimWaitRefreshTicks": [
+          664280947,
+          649264671,
+          648964595,
+          649523535
+        ],
+        "hostPktsBlockedByPim": [
+          344,
+          567,
+          768,
+          719
+        ],
+        "read": [
+          489152,
+          490048,
+          485312,
+          484160
+        ],
+        "write": [
+          122496,
+          122688,
+          117632,
+          117888
+        ],
+        "matrix": [
+          237176832,
+          237176832,
+          237174784,
+          237174784
+        ]
+      },
+      "roi_begin_tick": 2896314500,
+      "roi_end_tick": 8017802500,
+      "roi_2l_us": 5121.488,
+      "per_core_matrix_ops": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "independent_decode_requests": 1,
+      "commands": 30,
+      "kv_publications": 2,
+      "kv_visible_bytes": 4096,
+      "pim_burst_bytes": 948707328,
+      "active_ticks": 2509040831,
+      "overlap_ticks": 228347936,
+      "prefill_overlap_ticks": 0,
+      "phase_prof": {
+        "norm_us": 0.0,
+        "qkv_us": 0.0,
+        "attn_o_us": 0.0,
+        "reduce_o_us": 0.0,
+        "ffn_us": 0.0,
+        "reduce_down_us": 0.0,
+        "barrier_us": 0.0,
+        "prefill_us": 0.0,
+        "decode_us": 5116.31
+      }
+    },
+    "p61_hyb8p_m64_pos320_b1_s1280_prefill": {
+      "guest_args": [
+        "prefill",
+        "64",
+        "1",
+        "1280",
+        "320",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "791f33b4d77586f9a4066cb1f1933afc1f2aa33f8eae79e65f0107aa1564690d",
+        "stats.txt": "b07e8cdd9e23fd02ee546fe46b5c137671761d0ece6e521cb6e0f75e6b0571ed",
+        "guest.bin": "0893490faf0dab1a973bb0fafaadc800180241c7bcf1586df3ce054ee76e9b13",
+        "config.ini": "0fc0a86be92c425437cbae52a6250ccc1eca77d84396229c28face57c27be2ed"
+      },
+      "channels": {
+        "receipt_sha256": "a957c1aa9cd1f8d4730e562287cdee5b1b60232e92cfefe3f75bc7366d7c06f9",
+        "ticks": 37869833500,
+        "pimRefreshCount": [
+          19422,
+          19422,
+          19422,
+          19422
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          115620,
+          93384,
+          112280,
+          88180
+        ],
+        "pimMaxQuantumTicks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimOpsSubmitted": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimChunksCompleted": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimQuantaCompleted": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMacOps": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimWaitHostTicks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimWaitRefreshTicks": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hostPktsBlockedByPim": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "read": [
+          357685568,
+          358277888,
+          358004736,
+          357810624
+        ],
+        "write": [
+          32712000,
+          33033344,
+          32959808,
+          32749504
+        ],
+        "matrix": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "roi_begin_tick": 2175412500,
+      "roi_end_tick": 40045246000,
+      "roi_2l_us": 37869.8335,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "independent_decode_requests": 0,
+      "commands": 0,
+      "kv_publications": 0,
+      "kv_visible_bytes": 0,
+      "pim_burst_bytes": 0,
+      "active_ticks": 0,
+      "overlap_ticks": 0,
+      "prefill_overlap_ticks": 0,
+      "phase_prof": {
+        "norm_us": 223.658,
+        "qkv_us": 3513.718,
+        "attn_o_us": 6900.953,
+        "reduce_o_us": 774.042,
+        "ffn_us": 25859.012,
+        "reduce_down_us": 594.929,
+        "barrier_us": 651.733,
+        "prefill_us": 37868.933,
+        "decode_us": 0.0
+      }
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032_serial": {
+      "guest_args": [
+        "serial",
+        "64",
+        "1",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "7b925c144579d0d0f0437e40ff7db4a8a3b5464e0dc339a9ba44c0e157a6aec9",
+        "stats.txt": "f4dbbe6465996b929b196121b6c5608aa4d1468534440575830954ce9edca819",
+        "guest.bin": "d5cacacc447ecae09106c9690d73246c18bff1bf46c623d7e5dd73be49337e97",
+        "config.ini": "01a3842152edd06ec2f1d3779afd9e94f2eca10f7da3965f31a92489b0e5cc5c"
+      },
+      "channels": {
+        "receipt_sha256": "fb461c185663bacd468e242bb16aa24d8c48841a48ddbc1e2f032fe1592ca4a9",
+        "ticks": 56633258500,
+        "pimRefreshCount": [
+          29043,
+          29044,
+          29044,
+          29044
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          98988,
+          114339,
+          96089,
+          101839
+        ],
+        "pimMaxQuantumTicks": [
+          601341,
+          601341,
+          601195,
+          588529
+        ],
+        "pimOpsSubmitted": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "pimChunksCompleted": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "pimQuantaCompleted": [
+          8730,
+          8730,
+          8730,
+          8730
+        ],
+        "pimMacOps": [
+          130980864,
+          130980864,
+          130973696,
+          130973696
+        ],
+        "pimWaitHostTicks": [
+          4093584,
+          4041846,
+          4105443,
+          3591599
+        ],
+        "pimWaitRefreshTicks": [
+          668257717,
+          653328135,
+          650110234,
+          649135490
+        ],
+        "hostPktsBlockedByPim": [
+          623,
+          568,
+          687,
+          505
+        ],
+        "read": [
+          397789952,
+          398524608,
+          398256192,
+          397969024
+        ],
+        "write": [
+          33584512,
+          33995904,
+          33922496,
+          33642240
+        ],
+        "matrix": [
+          237176832,
+          237176832,
+          237174784,
+          237174784
+        ]
+      },
+      "roi_begin_tick": 2896354500,
+      "roi_end_tick": 59529613000,
+      "roi_2l_us": 56633.2585,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "independent_decode_requests": 1,
+      "commands": 30,
+      "kv_publications": 2,
+      "kv_visible_bytes": 4096,
+      "pim_burst_bytes": 948707328,
+      "active_ticks": 2510588710,
+      "overlap_ticks": 228919469,
+      "prefill_overlap_ticks": 0,
+      "phase_prof": {
+        "norm_us": 220.098,
+        "qkv_us": 3494.784,
+        "attn_o_us": 20856.541,
+        "reduce_o_us": 791.6,
+        "ffn_us": 25541.499,
+        "reduce_down_us": 605.11,
+        "barrier_us": 1025.014,
+        "prefill_us": 51512.083,
+        "decode_us": 5115.368
+      }
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032_cross": {
+      "guest_args": [
+        "cross",
+        "64",
+        "1",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "5c1d6558fcdd2afddaacac8041bd1203977931f14abdfc11d3b81b00c262c528",
+        "stats.txt": "fa65b1af951a30d296e291eb0d79b00efa9ff832964ba289e70104a39212dae4",
+        "guest.bin": "c7830ceb75e57a7c0136244e9e17385e7882de033f93584fa0fa4bed3f3892d6",
+        "config.ini": "1a88b878bd5f97aa742a03e36e6c326fd2a61536e327734c0d1a4cd78494f67a"
+      },
+      "channels": {
+        "receipt_sha256": "1be967d691fcfba1f56bd325eacdcff67c17aa2519035b1a6605190604ea4f47",
+        "ticks": 53914342500,
+        "pimRefreshCount": [
+          27648,
+          27648,
+          27648,
+          27648
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          101120,
+          122335,
+          100752,
+          104662
+        ],
+        "pimMaxQuantumTicks": [
+          601970,
+          602709,
+          602764,
+          601195
+        ],
+        "pimOpsSubmitted": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "pimChunksCompleted": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "pimQuantaCompleted": [
+          8730,
+          8730,
+          8730,
+          8730
+        ],
+        "pimMacOps": [
+          130980864,
+          130980864,
+          130973696,
+          130973696
+        ],
+        "pimWaitHostTicks": [
+          229139684,
+          241590533,
+          240384082,
+          239107431
+        ],
+        "pimWaitRefreshTicks": [
+          779941745,
+          777831159,
+          779171763,
+          788219486
+        ],
+        "hostPktsBlockedByPim": [
+          213834,
+          242898,
+          238123,
+          210748
+        ],
+        "read": [
+          400176576,
+          401016768,
+          400759680,
+          400308928
+        ],
+        "write": [
+          33921856,
+          34360640,
+          34300096,
+          33944512
+        ],
+        "matrix": [
+          237176832,
+          237176832,
+          237174784,
+          237174784
+        ]
+      },
+      "roi_begin_tick": 2896354500,
+      "roi_end_tick": 56810697000,
+      "roi_2l_us": 53914.3425,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "independent_decode_requests": 1,
+      "commands": 30,
+      "kv_publications": 2,
+      "kv_visible_bytes": 4096,
+      "pim_burst_bytes": 948707328,
+      "active_ticks": 2839068827,
+      "overlap_ticks": 2839068827,
+      "prefill_overlap_ticks": 2839068827,
+      "phase_prof": {
+        "norm_us": 352.656,
+        "qkv_us": 4153.176,
+        "attn_o_us": 21935.971,
+        "reduce_o_us": 796.288,
+        "ffn_us": 26059.917,
+        "reduce_down_us": 611.466,
+        "barrier_us": 1122.655,
+        "prefill_us": 53912.463,
+        "decode_us": 5741.664
+      }
+    },
+    "p61_hyb8p_m64_pos320_b1_s1280_serial": {
+      "guest_args": [
+        "serial",
+        "64",
+        "1",
+        "1280",
+        "320",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "1342177280"
+      ],
+      "artifacts": {
+        "summary.json": "f65651fa51e66adfa76b4d207eb97dca131bb94335d651c41c04e018bedb1fe0",
+        "stats.txt": "aaaf9a9eedd405ce97f667c0e7b67d3acbfdfe27862c2332fa65d9ef65a4dd1a",
+        "guest.bin": "9cf58e60f8b27a570f73747a6b66c02167f98d6c17c7b8ea0dc35210921d89be",
+        "config.ini": "76206eca2fbe2819d30339ad20de896e828092fe78a9193994e85565bf06857f"
+      },
+      "channels": {
+        "receipt_sha256": "698f16fc7aa2f57795162222dd5e0702d7634b060d98b1346593a4c0ff32201c",
+        "ticks": 41056138500,
+        "pimRefreshCount": [
+          21056,
+          21056,
+          21056,
+          21056
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          87253,
+          106339,
+          88166,
+          91092
+        ],
+        "pimMaxQuantumTicks": [
+          701267,
+          701267,
+          596050,
+          596050
+        ],
+        "pimOpsSubmitted": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "pimChunksCompleted": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "pimQuantaCompleted": [
+          8200,
+          8200,
+          8200,
+          8200
+        ],
+        "pimMacOps": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "pimWaitHostTicks": [
+          1175755,
+          1139350,
+          1220840,
+          1250063
+        ],
+        "pimWaitRefreshTicks": [
+          529092310,
+          529061404,
+          656824108,
+          657196771
+        ],
+        "hostPktsBlockedByPim": [
+          125,
+          115,
+          17,
+          32
+        ],
+        "read": [
+          356895680,
+          357541696,
+          357333120,
+          357005952
+        ],
+        "write": [
+          31997952,
+          32392064,
+          32330496,
+          32025216
+        ],
+        "matrix": [
+          234358784,
+          234358784,
+          234356736,
+          234356736
+        ]
+      },
+      "roi_begin_tick": 2175463000,
+      "roi_end_tick": 43231601500,
+      "roi_2l_us": 41056.1385,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "independent_decode_requests": 1,
+      "commands": 30,
+      "kv_publications": 2,
+      "kv_visible_bytes": 4096,
+      "pim_burst_bytes": 937435136,
+      "active_ticks": 2337746416,
+      "overlap_ticks": 95261090,
+      "prefill_overlap_ticks": 0,
+      "phase_prof": {
+        "norm_us": 222.042,
+        "qkv_us": 3503.79,
+        "attn_o_us": 6926.414,
+        "reduce_o_us": 762.287,
+        "ffn_us": 25855.251,
+        "reduce_down_us": 602.508,
+        "barrier_us": 891.236,
+        "prefill_us": 37874.979,
+        "decode_us": 3175.213
+      }
+    }
+  },
+  "rates": {
+    "p61_hyb8p_m64_pos320_b1_s1280_decode": {
+      "prefill_tokens_per_s_2l": 0.0,
+      "decode_tokens_per_s_2l": 314.3499000445905
+    },
+    "p61_hyb8p_m64_pos320_b1_s1280_cross": {
+      "prefill_tokens_per_s_2l": 1597.9124472311262,
+      "decode_tokens_per_s_2l": 24.967381987986347
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280_prefill": {
+      "prefill_tokens_per_s_2l": 1624.4214711765953,
+      "decode_tokens_per_s_2l": 0.0
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280_serial": {
+      "prefill_tokens_per_s_2l": 1451.4419088837838,
+      "decode_tokens_per_s_2l": 45.35755965261824
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280_cross": {
+      "prefill_tokens_per_s_2l": 1540.9646058006674,
+      "decode_tokens_per_s_2l": 48.15514393127086
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032_prefill": {
+      "prefill_tokens_per_s_2l": 1225.5123601490532,
+      "decode_tokens_per_s_2l": 0.0
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280_decode": {
+      "prefill_tokens_per_s_2l": 0.0,
+      "decode_tokens_per_s_2l": 458.8716758475417
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032_decode": {
+      "prefill_tokens_per_s_2l": 0.0,
+      "decode_tokens_per_s_2l": 195.25575379655285
+    },
+    "p61_hyb8p_m64_pos320_b1_s1280_prefill": {
+      "prefill_tokens_per_s_2l": 1689.9995084477991,
+      "decode_tokens_per_s_2l": 0.0
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032_serial": {
+      "prefill_tokens_per_s_2l": 1130.0780088435138,
+      "decode_tokens_per_s_2l": 17.657468888179903
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032_cross": {
+      "prefill_tokens_per_s_2l": 1187.068172073136,
+      "decode_tokens_per_s_2l": 18.54794018864275
+    },
+    "p61_hyb8p_m64_pos320_b1_s1280_serial": {
+      "prefill_tokens_per_s_2l": 1558.841194965279,
+      "decode_tokens_per_s_2l": 24.356893671332486
+    }
+  },
+  "pairs": {
+    "p61_hyb8p_m64_pos320_b1_s1280": {
+      "serial_over_cross": 1.0250642928811728,
+      "standalone_sum_over_cross": 1.0249360479235914
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280": {
+      "serial_over_cross": 1.0616784566912016,
+      "standalone_sum_over_cross": 1.053566144834252
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032": {
+      "serial_over_cross": 1.0504302913459438,
+      "standalone_sum_over_cross": 1.0636231629830226
+    }
+  },
+  "sha256": "5aecf5650c000728ee6ead0d88be955f04df320488e3ae1224aaf33f1caad8fe"
+}

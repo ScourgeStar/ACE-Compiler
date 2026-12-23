@@ -6,7 +6,8 @@ import subprocess
 import sys
 import tempfile
 
-from .framework import GEM5, GUEST_GIB, MAX_TICKS, OPT, build, fit_replicas, open_bundle, prepare_batch, read, run
+from .framework import (GEM5, GUEST_GIB, MAX_TICKS, OPT, apply_head_layout, build,
+                        fit_replicas, open_bundle, prepare_batch, read, run)
 from .prefill import apply_ffn_grid_layout
 from .requests import read_requests
 from .placement import plan_placement
@@ -23,10 +24,16 @@ def main():
                                help="compile from config without exporting weights, requires --fast-zero-weights")
     compile_model.add_argument("--ace-opt", type=Path, default=OPT)
     compile_model.add_argument("--deployment", type=Path, help="bind a JSON plan created by recommend")
+    compile_model.add_argument("--decode-micro-batch", type=int, default=0,
+                               help="issue ready independent decoders in groups per dedicated dispatch")
+    compile_model.add_argument("--pim-lm-head", action="store_true",
+                               help="compile PIM output head for explicit shared fast-runtime builds")
     propose = actions.add_parser("recommend", help="search legal grid, memory, cadence and batch choices")
     propose.add_argument("--config", type=Path, required=True, help="use the checkpoint config for --model")
     propose.add_argument("--out", type=Path, required=True, help="new deployment JSON")
     propose.add_argument("--cores", type=int, default=5)
+    propose.add_argument("--hybrid", action="store_true",
+                         help="also rank a 2x4 attention / 1x8 FFN grid on eligible 8P cores")
     propose.add_argument("--slots", type=int, default=2)
     propose.add_argument("--memory-gib", type=int, choices=(*GUEST_GIB, 24), default=32)
     propose.add_argument("--max-seq", type=int)
@@ -60,12 +67,14 @@ def main():
                                help="compile shared-W_vnni M=16 and M=32 dynamic tail Prefill kernels")
     execute = actions.add_parser("run", help="execute a new request list on a compiled model")
     timed = actions.add_parser("replay", help="replay nanosecond arrivals and cancellations")
-    timed.add_argument("--tpot-slo-ns", type=int, default=0,
-                       help="optional runtime TPOT SLO target (ns) enabling dynamic Prefill slice cadence")
-    timed.add_argument("--ttft-slo-ns", type=int, default=0,
-                       help="optional runtime TTFT SLO target (ns) for dynamic slice cadence")
-    timed.add_argument("--slice-coarse", type=int, default=0,
-                       help="optional coarse Prefill slice upper bound for dynamic cadence (0=num_layers)")
+    for command in (timed, propose):
+        fallback = 0 if command == timed else None
+        command.add_argument("--tpot-slo-ns", type=int, default=fallback,
+                             help="runtime TPOT target (ns) enabling dynamic K in replay only")
+        command.add_argument("--ttft-slo-ns", type=int, default=fallback,
+                             help="optional runtime TTFT SLO target (ns) for dynamic slice cadence")
+        command.add_argument("--slice-coarse", type=int, default=fallback,
+                             help="coarse Prefill slice upper bound for dynamic cadence (0=num_layers)")
     live = actions.add_parser("serve", help="run a local resident HTTP worker")
     live.add_argument("--port", type=int, default=0, help="loopback port, zero chooses an unused port")
     live.add_argument("--capacity", type=int, help="maximum KV rows per slot (default up to 512)")
@@ -81,6 +90,9 @@ def main():
     graph.add_argument("--generated", type=int)
     graph.add_argument("--out", type=Path, required=True, help="new JSON file")
     plan = actions.add_parser("memory-plan", help="check CPU and PIM capacity without compiling weights")
+    for command in (propose, plan):
+        command.add_argument("--pim-lm-head", action="store_true",
+                             help="reserve PIM vocabulary projection on the shared fast-runtime path")
     plan.add_argument("--config", type=Path, required=True)
     plan.add_argument("--verify", action="store_true", help="budget for logit and KV capture")
     plan.add_argument("--fast-runtime", action="store_true",
@@ -125,18 +137,22 @@ def main():
         command.add_argument("--simulator", type=Path, default=GEM5)
         command.add_argument("--max-ticks", type=int, default=MAX_TICKS, help="gem5 limit per simulation interval")
         command.add_argument("--pim-detail", action="store_true", help="enable bank, reduction and KV timing")
-        command.add_argument("--pim-quantum-divisor", type=int, default=2,
-                             help="sub-quanta per tREFI window (2=legacy, 8=packed sub-quanta)")
-        command.add_argument("--pim-host-turn-ns", type=float, default=0.0,
-                             help="row-amortized host turn window (ns) between PIM quanta when host waits")
-        command.add_argument("--pim-rank-stagger", action="store_true",
-                             help="alternate dual-rank PIM execution when host packets wait")
-        command.add_argument("--pim-dual-row-buffer", action="store_true",
-                             help="enable shadow row buffer on DDR5 PIM ranks (zero PREA row conflicts)")
         command.add_argument("--pim-cacheable-io", action="store_true",
                              help="enable cacheable x/y/KV I/O with CLWB/CLINV latency")
         command.add_argument("--num-cores", type=int, default=1, help="X86 O3 ACE core count")
         command.add_argument("--private-l2", action="store_true", help="private L2 per simulated core")
+    for command in (execute, timed, propose):
+        command.add_argument("--pim-quantum-divisor", type=int, default=None if command == propose else 2,
+                             help="sub-quanta per tREFI window (2=legacy, 8=compiled deployment default)")
+        command.add_argument("--pim-host-turn-ns", type=float, default=None if command == propose else 0.0,
+                             help="row-amortized host turn window (ns) between PIM quanta when host waits")
+        command.add_argument("--pim-rank-stagger", action="store_true", default=None if command == propose else False,
+                             help="alternate dual-rank PIM execution when host packets wait")
+        command.add_argument("--pim-dual-row-buffer", action="store_true", default=None if command == propose else False,
+                             help="enable shadow row buffer on DDR5 PIM ranks (zero PREA row conflicts)")
+    for command in (execute, timed):
+        command.add_argument("--stable-argv", action="store_true",
+                             help="stage gem5 guests under a fixed-length path and use relative input names")
     execute.add_argument("--verify", action="store_true",
                          help="compare logits, token IDs and all valid KV against NumPy and the other policy")
     # Distinguish omitted options from explicit conflicts when applying a deployment.
@@ -147,7 +163,7 @@ def main():
             "engine", "policy", "slots", "memory_gib", "decode_batch", "decode_thread", "attention_order",
             "prefill_threads", "prefill_slice_layers", "num_cores", "private_l2", "pim_detail",
             "pim_cacheable_io", "pim_quantum_divisor", "pim_host_turn_ns", "pim_rank_stagger",
-            "pim_dual_row_buffer")}
+            "pim_dual_row_buffer", "tpot_slo_ns", "ttft_slo_ns", "slice_coarse")}
         command.set_defaults(**dict.fromkeys(defaults[command.prog]))
     a = parser.parse_args()
     try:
@@ -156,6 +172,9 @@ def main():
             response = fit_cadence(normalize_config(read(a.config)), read(a.training), read(a.design))
         elif a.action == "recommend":
             from .deployment import recommend, shape_costs
+            launch = {key: getattr(a, key) for key in (
+                "pim_quantum_divisor", "pim_host_turn_ns", "pim_rank_stagger", "pim_dual_row_buffer",
+                "tpot_slo_ns", "ttft_slo_ns", "slice_coarse") if getattr(a, key) is not None}
             response = recommend(normalize_config(read(a.config)), mem_gib=a.memory_gib, cores=a.cores,
                                  slots_required=a.slots, max_seq=a.max_seq, generation=a.generation,
                                  decode_batch=a.decode_batch, rows=a.rows, kv=a.kv, capture=a.verify,
@@ -163,7 +182,8 @@ def main():
                                  strict_channel_isolation=a.strict_channel_isolation,
                                  preserve_pairing=a.preserve_pairing,
                                  latency_goal=a.latency_goal, private_l2=not a.shared_l2,
-                                 measured_only=a.measured_only,
+                                 measured_only=a.measured_only, hybrid=a.hybrid, launch=launch or None,
+                                 pim_lm_head=a.pim_lm_head,
                                  costs=shape_costs(read(a.shape_calibration)) if a.shape_calibration else None,
                                  replica_budgets=a.replica_budget_bytes,
                                  benefits=read(a.benefits) if a.benefits else None,
@@ -192,28 +212,36 @@ def main():
         if a.action == "build":
             if not a.config and not a.model:
                 parser.error("build requires --model or --config (synthetic weights)")
+            if a.deployment and a.pim_lm_head:
+                parser.error("deployment owns PIM lm_head placement")
             response = build(a.config, a.model, a.out, a.ace_opt, placement=a.placement,
                              deployment=read(a.deployment) if a.deployment else None,
                              skip_weights=a.timing_only,
                              replica_budget_bytes=a.replica_budget_bytes, benefits=benefits,
                              fast_runtime=a.fast_runtime, tail_tiles=a.tail_tiles,
                              group_size=gs, layer_skew=a.layer_skew, tensor_parallel=a.tensor_parallel,
-                             ffn_tensor_parallel=a.ffn_tensor_parallel)
+                             ffn_tensor_parallel=a.ffn_tensor_parallel, pim_lm_head=a.pim_lm_head,
+                             decode_micro_batch=a.decode_micro_batch)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
+            if a.pim_lm_head and (a.placement != "shared" or not a.fast_runtime or cfg["vocab_size"] % 32):
+                parser.error("PIM lm_head requires shared fast runtime and a vocabulary divisible by 32")
             requests = read_requests(a.requests, cfg, a.tokenizer)
             args = (cfg, requests, a.slots, a.verify, a.decode_batch, a.memory_gib)
             dispatch = dict(fast_runtime=a.fast_runtime, prefill_slice_layers=a.prefill_slice_layers,
                             prefill_threads=a.prefill_threads, tensor_parallel=a.tensor_parallel)
             if a.placement == "selective" and a.replica_budget_bytes is None:
                 response = fit_replicas(*args, benefits=benefits, group_size=gs,
-                                        layer_skew=a.layer_skew, **dispatch)
+                                        layer_skew=a.layer_skew, ffn_tensor_parallel=a.ffn_tensor_parallel,
+                                        **dispatch)
             else:
                 p = (plan_placement(cfg, a.placement, a.replica_budget_bytes, benefits,
                                     group_size=gs, layer_skew=a.layer_skew)
                      if a.placement else None)
                 response = prepare_batch(*args, placement=p, **dispatch)
-            apply_ffn_grid_layout(response, cfg, a.tensor_parallel, a.prefill_threads, a.ffn_tensor_parallel)
+                apply_ffn_grid_layout(response, cfg, a.tensor_parallel, a.prefill_threads, a.ffn_tensor_parallel)
+            if a.pim_lm_head:
+                apply_head_layout(response, cfg, {"pim_lm_head": True}, a.memory_gib)
         elif a.action == "graph":
             from .graph import expand_graph, execution_from_result
             from .pipeline import compile_kernels
@@ -257,12 +285,12 @@ def main():
                            pim_dual_row_buffer=a.pim_dual_row_buffer,
                            pim_cacheable_io=a.pim_cacheable_io, num_cores=a.num_cores,
                            engine=a.engine, tokenizer=a.tokenizer, simulator=a.simulator)
+            if a.stable_argv:
+                options["stable_argv"] = True
             if a.action == "run":
                 response = run(a.bundle, a.requests, a.out, verify=a.verify, **options)
             else:
                 from .replay import replay
-                if getattr(a, "stable_argv", False):
-                    options["stable_argv"] = True
                 response = replay(a.bundle, a.requests, a.out,
                                   tpot_slo_ns=a.tpot_slo_ns, ttft_slo_ns=a.ttft_slo_ns,
                                   slice_coarse=a.slice_coarse, **options)

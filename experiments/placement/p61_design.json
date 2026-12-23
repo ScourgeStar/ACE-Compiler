@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "model_sha256": "32e912c9246975643cdc323dee180860b803c75634a2a9748081f19d65408fec",
+  "slots": 3,
+  "capacity": 16,
+  "ttft_ns": 5000000,
+  "tpot_ns": 2000000,
+  "slice_layers": [
+    2,
+    4
+  ],
+  "batch_caps": [
+    1,
+    2
+  ],
+  "train": {
+    "workload_sha256": "06d1179a5faa196b57a749fa607bd8c2c014e7e53746c13683def68a30d682ac",
+    "total_tokens": 11,
+    "matrix_ops": 61440,
+    "pim_macs": 5306368
+  },
+  "test": {
+    "workload_sha256": "9c8dfc83da7b3d1406dc028c4c50261b8dc61b97df6967e65350d7c3fdc55d64",
+    "total_tokens": 11,
+    "matrix_ops": 61440,
+    "pim_macs": 5327872
+  }
+}

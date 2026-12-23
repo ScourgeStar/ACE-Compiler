@@ -121,6 +121,8 @@ def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, pr
                     deps.add(pred)
             last[op] = len(nodes)
             engine = n["engine"]
+            if op == "LM_HEAD" and plan.get("lm_head", {}).get("engine") == "PIM":
+                engine = "PIM"
             if engine == "PIM" and plan.get("placement", {}).get("policy") in ("cpu", "cpu_ace"):
                 engine = "HOST"
             nodes.append(dict(id=len(nodes), op=op, engine=engine, request=request_id,
@@ -187,6 +189,7 @@ def expand_execution(plan, requests, report):
     if "tensor" in plan:
         tp = plan["tensor"]["degree"]
         require(layout.get("tensor_parallel") == tp and layout.get("tail_tiles")
+                and layout.get("ffn_tensor_parallel", tp) == plan["tensor"].get("ffn_degree", tp)
                 and layout.get("partial_bytes") == plan["tensor"]["partial_bytes"]
                 and layout.get("prefill_threads") in (tp, 2*tp, 4*tp)
                 and layout["prefill_threads"] <= 8, "inconsistent tensor execution grid")
@@ -218,6 +221,9 @@ def expand_execution(plan, requests, report):
         for decoder in batch:
             dec[decoder].append(epoch)
         record = dict(epoch=epoch, prefill=rid, rows=size, decodes=batch)
+        if "decode_micro_batch" in plan:
+            width = plan["decode_micro_batch"]
+            record["decode_micro_batches"] = [batch[i:i+width] for i in range(0, len(batch), width)]
         if rid and layout.get("prefill_threads", 1) > 1:
             record["prefill_dispatch"] = execution_grid(layout, size, end-begin)
         if ranges is not None:

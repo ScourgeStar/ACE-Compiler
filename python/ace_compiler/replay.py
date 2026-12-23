@@ -3,10 +3,11 @@ from pathlib import Path
 import struct
 
 from .dispatch import DispatchAudit
-from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, check_device, check_slice, digest,
+from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, apply_head_layout, check_device, check_slice, digest,
                         graph_events, launch, open_bundle, prepare_batch, read, require,
                         serial_epoch, write)
 from .requests import decode_tokens, normalize_requests
+from .framework import ring_command_count
 from .prefill import apply_ffn_grid_layout, check_backend, set_attention_order
 
 
@@ -231,8 +232,7 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
     published = sum(bool(n) for n in generated.values())
     dispatch.check(execution)
     if layout.get("fast_runtime"):
-        hkv = len({cmd[3] for cmd in plan["decode_program"] if cmd[0] == 2})
-        exp_cmds = layers * sum(7 + 2 * len(e["decodes"]) * hkv for e in events if e["decodes"])
+        exp_cmds = ring_command_count(plan, layout, (e["decodes"] for e in events), published)
     else:
         exp_cmds = steps * layers * plan["decode_commands_per_layer"]
     counters = dict(epochs=len(events), chunks=chunks, decode_steps=steps, paired_steps=paired,
@@ -269,6 +269,13 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     require(type(max_ticks) is int and 0 < max_ticks < 2**64, "invalid simulation tick limit")
     bundle, out = Path(bundle).resolve(), Path(out).resolve()
     cfg, plan, manifest = open_bundle(bundle)
+    from .deployment import _launch_options
+    _launch_options(dict(pim_rank_stagger=pim_rank_stagger, pim_dual_row_buffer=pim_dual_row_buffer,
+                         pim_quantum_divisor=pim_quantum_divisor, pim_host_turn_ns=pim_host_turn_ns,
+                         tpot_slo_ns=tpot_slo_ns, ttft_slo_ns=ttft_slo_ns, slice_coarse=slice_coarse),
+                    cfg["num_hidden_layers"])
+    require(not slice_coarse or slice_coarse >= prefill_slice_layers,
+            "coarse slice must be at least the fine slice width")
     tp = check_backend(manifest, engine, fast_zero_weights)
     ffn_tp = manifest.get("ffn_tensor_parallel", tp)
     require(not prefill_slice_layers or manifest.get("prefill_slice_version") == 1,
@@ -280,6 +287,10 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
                            plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers,
                            tensor_parallel=tp, prefill_threads=prefill_threads)
     apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
+    apply_head_layout(layout, cfg, manifest, memory_gib)
+    if "decode_micro_batch" in plan:
+        require(decode_thread, "Decode micro-batches need a dedicated worker")
+        layout["decode_micro_batch"] = plan["decode_micro_batch"]
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
     set_attention_order(layout, manifest, engine, attention_order)

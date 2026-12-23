@@ -86,11 +86,14 @@ def execution_grid(layout, valid, layers):
         fgroups = min(layout.get("prefill_threads", 1) // ftp, m // 16)
         extra["ffn_active_grid"] = f"{fgroups}x{ftp}"
         extra["ffn_active_threads"] = fgroups * ftp
+    # The scratch allocation covers the larger shard count. O writes tp
+    # partial tiles, Down writes ftp, and all row groups together cover M.
+    one_shard = layout.get("partial_bytes", 0) // max(tp, ftp)
     return dict(active_grid=f"{groups}x{tp}", active_threads=groups*tp, local_rows=m//groups,
                 **extra, attention_order=order, attention_join=order != "fused",
                 padded_rows=m, prefix_barrier=groups > 1,
                 reductions=2*layers if tp > 1 else 0,
-                partial_write_bytes=layout.get("partial_bytes", 0)*m//64*2*layers)
+                partial_write_bytes=one_shard*m//64*(tp+ftp)*layers)
 
 
 def check_backend(manifest, engine, fast_zero_weights=False, verify=False):

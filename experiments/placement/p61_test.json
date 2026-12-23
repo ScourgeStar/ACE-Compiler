@@ -1,0 +1,359 @@
+{
+  "version": 1,
+  "kind": "matched_service_epochs",
+  "split": "test",
+  "model_sha256": "32e912c9246975643cdc323dee180860b803c75634a2a9748081f19d65408fec",
+  "workload_sha256": "9c8dfc83da7b3d1406dc028c4c50261b8dc61b97df6967e65350d7c3fdc55d64",
+  "summary_sha256": "b00a7b058c02b2202d68a719365d3f510892f0a0357210f6029bf5e063697bd2",
+  "provenance_sha256": "b6711bd24ad0051cb71f58296aabc31feff648cc4e1eb1a6cc05afa28ea09a20",
+  "tools": {
+    "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+    "gem5.fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+    "se": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+    "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+    "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+    "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+  },
+  "elf_sha256": "78254f89b9ae1f2782762e4b2ed793d6405d5c4d8e961fc9ebe32c1fd4d35315",
+  "weights_sha256": "f33adeef4cd00fe9453d478b7d0f9d42fce3b5a2e245b3c5db9110355afb7237",
+  "revision": "21299a0737f9bb37077b9bc22f3c8a0ca1bc1ae1",
+  "dirty": true,
+  "tokens_sha256": "6ebdc65dd05f6b49672dbde135d49c1d982864b04deed0368b2fa6b63e3856f6",
+  "total_tokens": 11,
+  "reference": {
+    "atol": 0.01,
+    "max_abs_logits": 5.960464477539063e-08,
+    "max_abs_kv": 0.0,
+    "greedy_match": true,
+    "tensor_parallel": 4
+  },
+  "hardware": {
+    "cores": 5,
+    "private_l2": true,
+    "dram": "ddr5_4ch",
+    "memory_gib": 2,
+    "pim_detail": true,
+    "quantum_divisor": 8,
+    "cacheable_io": true
+  },
+  "execution": {
+    "slots": 3,
+    "placement": "shared",
+    "grid": "1x4",
+    "decode_thread": true,
+    "max_seq": 256,
+    "rows": 64
+  },
+  "cases": [
+    {
+      "k": 2,
+      "batch": 1,
+      "serial": {
+        "receipt_sha256": "003463274e563024d4fe9fd695f63411c9e39d720cad34716a312425ad7903ee",
+        "policy": "serial",
+        "elapsed_ns": 1069233,
+        "ttft_p99_ns": 829963,
+        "tpot_p99_ns": 170674.8,
+        "itl_p99_ns": 305166,
+        "good_requests": 3,
+        "tokens_per_second": 10287.748320525086,
+        "paired_steps": 0,
+        "matrix_ops": 61440,
+        "pim_macs": 5327872,
+        "commands": 480,
+        "dispatch_windows": 0,
+        "max_quantum_ns": 345.816,
+        "refresh_misses": 0,
+        "roi_ticks": 1069293000
+      },
+      "cross": {
+        "receipt_sha256": "aadcabaf0dc2a7ee0399c97feec0b24af2deb4a688b16e4752c289ac8347f462",
+        "policy": "cross",
+        "elapsed_ns": 846941,
+        "ttft_p99_ns": 606742,
+        "tpot_p99_ns": 127022.66666666667,
+        "itl_p99_ns": 199497,
+        "good_requests": 3,
+        "tokens_per_second": 12987.91769438485,
+        "paired_steps": 4,
+        "matrix_ops": 61440,
+        "pim_macs": 5327872,
+        "commands": 480,
+        "dispatch_windows": 4,
+        "max_quantum_ns": 364.051,
+        "refresh_misses": 0,
+        "roi_ticks": 847001000
+      },
+      "batch_histogram": {
+        "1": 8
+      },
+      "speedup": 1.2624645636472906,
+      "schedule_sha256": "6d18af1fbbe1e99fce4a2c82321977249e565a44b83fea603ccb03ebd0c276de",
+      "samples": [
+        {
+          "epoch": 2,
+          "rows": 9,
+          "batch": 1,
+          "kv": 8,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 155441,
+          "cross_ns": 92350
+        },
+        {
+          "epoch": 3,
+          "rows": 9,
+          "batch": 1,
+          "kv": 9,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 152724,
+          "cross_ns": 98499
+        },
+        {
+          "epoch": 4,
+          "rows": 16,
+          "batch": 1,
+          "kv": 10,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 137269,
+          "cross_ns": 85030
+        },
+        {
+          "epoch": 5,
+          "rows": 16,
+          "batch": 1,
+          "kv": 10,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 166948,
+          "cross_ns": 113827
+        }
+      ]
+    },
+    {
+      "k": 2,
+      "batch": 2,
+      "serial": {
+        "receipt_sha256": "93fb75135e08ef90f5c87100f57186607bee8cc327a27a7c8f6d5ec719dd55c7",
+        "policy": "serial",
+        "elapsed_ns": 1006132,
+        "ttft_p99_ns": 911994,
+        "tpot_p99_ns": 158403.33333333334,
+        "itl_p99_ns": 207647,
+        "good_requests": 3,
+        "tokens_per_second": 10932.9590948305,
+        "paired_steps": 0,
+        "matrix_ops": 61440,
+        "pim_macs": 5327872,
+        "commands": 396,
+        "dispatch_windows": 0,
+        "max_quantum_ns": 403.095,
+        "refresh_misses": 0,
+        "roi_ticks": 1006192000
+      },
+      "cross": {
+        "receipt_sha256": "7621be77b862ff72ab3aad07444e8e057108cdebcf7732f8e5c551de1bec5d85",
+        "policy": "cross",
+        "elapsed_ns": 748749,
+        "ttft_p99_ns": 653697,
+        "tpot_p99_ns": 111986.0,
+        "itl_p99_ns": 137775,
+        "good_requests": 3,
+        "tokens_per_second": 14691.171540796715,
+        "paired_steps": 4,
+        "matrix_ops": 61440,
+        "pim_macs": 5327872,
+        "commands": 396,
+        "dispatch_windows": 4,
+        "max_quantum_ns": 403.095,
+        "refresh_misses": 0,
+        "roi_ticks": 748809500
+      },
+      "batch_histogram": {
+        "1": 2,
+        "2": 3
+      },
+      "speedup": 1.3437507095168073,
+      "schedule_sha256": "4468db7e2f15fd9219fd0fbc319e2b32b6eebe6724e982e8f730ed5ebc5f5851",
+      "samples": [
+        {
+          "epoch": 2,
+          "rows": 9,
+          "batch": 1,
+          "kv": 8,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 155612,
+          "cross_ns": 93206
+        },
+        {
+          "epoch": 3,
+          "rows": 9,
+          "batch": 1,
+          "kv": 9,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 154384,
+          "cross_ns": 98618
+        },
+        {
+          "epoch": 4,
+          "rows": 16,
+          "batch": 2,
+          "kv": 10,
+          "begin": 0,
+          "end": 2,
+          "serial_ns": 173155,
+          "cross_ns": 102923
+        },
+        {
+          "epoch": 5,
+          "rows": 16,
+          "batch": 2,
+          "kv": 11,
+          "begin": 2,
+          "end": 4,
+          "serial_ns": 207317,
+          "cross_ns": 137388
+        }
+      ]
+    },
+    {
+      "k": 4,
+      "batch": 1,
+      "serial": {
+        "receipt_sha256": "2612a47af8d84be99756c3f9dbf9ab69838a0e5bc59cc7ac45fe87631fa15309",
+        "policy": "serial",
+        "elapsed_ns": 1064962,
+        "ttft_p99_ns": 706489,
+        "tpot_p99_ns": 170038.0,
+        "itl_p99_ns": 307046,
+        "good_requests": 3,
+        "tokens_per_second": 10329.007044382804,
+        "paired_steps": 0,
+        "matrix_ops": 61440,
+        "pim_macs": 5327872,
+        "commands": 480,
+        "dispatch_windows": 0,
+        "max_quantum_ns": 364.505,
+        "refresh_misses": 0,
+        "roi_ticks": 1065022500
+      },
+      "cross": {
+        "receipt_sha256": "8f5a3b1c8898044015beace557355d26f78a882ada3bf006c4337be7778ef2af",
+        "policy": "cross",
+        "elapsed_ns": 936207,
+        "ttft_p99_ns": 576919,
+        "tpot_p99_ns": 144286.8,
+        "itl_p99_ns": 253973,
+        "good_requests": 3,
+        "tokens_per_second": 11749.538296551938,
+        "paired_steps": 2,
+        "matrix_ops": 61440,
+        "pim_macs": 5327872,
+        "commands": 480,
+        "dispatch_windows": 2,
+        "max_quantum_ns": 364.051,
+        "refresh_misses": 0,
+        "roi_ticks": 936267000
+      },
+      "batch_histogram": {
+        "1": 8
+      },
+      "speedup": 1.1375283457611405,
+      "schedule_sha256": "ba8fd712b3cce0be996bddcb15ba8bd04df878e5cd1eae9d76027a235dec6e8f",
+      "samples": [
+        {
+          "epoch": 1,
+          "rows": 9,
+          "batch": 1,
+          "kv": 8,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 246008,
+          "cross_ns": 170205
+        },
+        {
+          "epoch": 2,
+          "rows": 16,
+          "batch": 1,
+          "kv": 10,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 244737,
+          "cross_ns": 190969
+        }
+      ]
+    },
+    {
+      "k": 4,
+      "batch": 2,
+      "serial": {
+        "receipt_sha256": "e7845a17f331f8f90c1634c46bc1154796ffd8bf2f3d372fc072eab95fe7f967",
+        "policy": "serial",
+        "elapsed_ns": 1005195,
+        "ttft_p99_ns": 754435,
+        "tpot_p99_ns": 159752.66666666666,
+        "itl_p99_ns": 287909,
+        "good_requests": 3,
+        "tokens_per_second": 10943.150334014794,
+        "paired_steps": 0,
+        "matrix_ops": 61440,
+        "pim_macs": 5327872,
+        "commands": 396,
+        "dispatch_windows": 0,
+        "max_quantum_ns": 394.469,
+        "refresh_misses": 0,
+        "roi_ticks": 1005255000
+      },
+      "cross": {
+        "receipt_sha256": "0c197e6f981fe8bb53cdbf7de5fcd5d340b659d69b6074bb5bac0071cbfc400a",
+        "policy": "cross",
+        "elapsed_ns": 840605,
+        "ttft_p99_ns": 590302,
+        "tpot_p99_ns": 129937.33333333333,
+        "itl_p99_ns": 198322,
+        "good_requests": 3,
+        "tokens_per_second": 13085.813194068558,
+        "paired_steps": 2,
+        "matrix_ops": 61440,
+        "pim_macs": 5327872,
+        "commands": 396,
+        "dispatch_windows": 2,
+        "max_quantum_ns": 398.516,
+        "refresh_misses": 0,
+        "roi_ticks": 840665500
+      },
+      "batch_histogram": {
+        "1": 2,
+        "2": 3
+      },
+      "speedup": 1.1957994539647039,
+      "schedule_sha256": "75ce035b26d95fe0bc566d971bd304f99f093aacd96180ebf3b0e59cafd5bd92",
+      "samples": [
+        {
+          "epoch": 1,
+          "rows": 9,
+          "batch": 1,
+          "kv": 8,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 246835,
+          "cross_ns": 172910
+        },
+        {
+          "epoch": 2,
+          "rows": 16,
+          "batch": 2,
+          "kv": 9,
+          "begin": 0,
+          "end": 4,
+          "serial_ns": 287373,
+          "cross_ns": 197802
+        }
+      ]
+    }
+  ]
+}

@@ -8,10 +8,14 @@
 
 - **MLIR `ace` Dialect & LLVM `acev1` Codegen (`include/ace/`, `lib/`)**: Compiles HuggingFace Transformer configs into multi-tile BF16 ACE Prefill GEMM kernels (`TOP2BF16PS` + AVX10 vectorized packing + fused `TCVTROWPS2BF16L/H + VORPS` KV epilogues + instruction scheduling and software prefetching) alongside heterogeneous execution plans.
 - **Unified Heterogeneous Runtime (`runtime/`, `tools/ace-run/`)**: Real BF16 model bundle execution (`config.json`, `weights.bin`, `plan.json`, `ace-host`, `ace-sde`, `ace-gem5`) with addressed DDR DIMM-PIM GEMV/Attention (`ace_addressed_pim.c`), dynamic request queue (`ace_queue.c`), cooperative Prefill/Decode scheduler (`ace_inference.c`, `ace_decode_progress.c`), and AVX10.2 Non-GEMM kernels (`ace_nn_ops_avx10.c`).
-- **Cycle-accurate simulation and calibration** use gem5 v26.0 X86 O3, ACE v1.15 and functional addressed DDR5 DIMM-PIM (patches 0001–0017). The tests compare SDE and gem5 outputs byte for byte and check numerical error against NumPy.
+- **Cycle-accurate simulation and calibration** use gem5 v26.0 X86 O3, ACE v1.15 and addressed DDR5 DIMM-PIM (patches 0001–0018). The tests compare SDE and gem5 captures and check numerical error against NumPy. The PIM timing model still needs independent hardware validation.
 
 ## Documentation
 
+- [P6.1 validation, 7B evidence and reproduction commands](experiments/placement/P61_VALIDATION.md)
+- [Independent attention and FFN grid selection](experiments/placement/P61_DEPLOYMENT.md)
+- [Numerical regression tests and PIM vocabulary timing](experiments/placement/P61_NUMERICS.md)
+- [Service model, SLO attainment and tail latency](experiments/placement/P6_SERVICE.md)
 - [P5 validation and scheduling results, including the 7B numerical check](experiments/placement/P5_VALIDATION.md)
 - [Preserving concurrent dispatch during replica selection](experiments/placement/P5_REPLICA.md)
 - [Trace tuning and held-out comparisons](experiments/placement/P5_TRACE_TUNING.md)
@@ -45,7 +49,7 @@ ACE-Compiler/
 │   ├── calibration/                 # Verified ACE, DDR4/5, oneDNN/LIBXSMM, PIM GEMV, and serving baselines
 │   └── traces/                      # Real LLM serving request traces (Azure Code / Conv)
 ├── tests/                           # Unit and integration tests (`framework/`, `cross_request/`, `refresh/`, `schedule/`)
-├── third_party/gem5-patches/        # `gem5 v26.0` ACE v1.15 + DDR DIMM-PIM patches (`0001–0014`)
+├── third_party/gem5-patches/        # `gem5 v26.0` ACE v1.15 + DDR DIMM-PIM patches (`0001–0018`)
 └── scripts/                         # Build, environment, and end-to-end verification entrypoints
 ```
 
@@ -58,6 +62,7 @@ python3 -B -m unittest discover -s tests/refresh -p 'test_*.py' -v
 python3 -B experiments/calibration/test_calibration.py -v
 
 # Full build & verification on experimental host (13950hx)
+bash scripts/check_p6.sh --o3
 bash scripts/check_framework.sh
 bash scripts/check_calibration.sh
 ```

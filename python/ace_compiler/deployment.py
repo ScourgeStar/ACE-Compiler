@@ -13,7 +13,7 @@ from statistics import median
 from .framework import GUEST_GIB, prepare_batch, require
 from .dispatch import pool_windows
 from .placement import _integer, compile_adaptive_policy, plan_placement
-from .prefill import grid_layout
+from .prefill import apply_ffn_grid_layout, grid_layout, hybrid_tensor_plan
 
 
 def _reservation(max_seq, generation):
@@ -75,11 +75,91 @@ def slot_capacity(cfg, placement, mem_gib, max_seq, *, decode_batch=4, tensor_pa
             hi = mid
     return lo
 
+def _grid_fits(cfg, placement, mem_gib, requests, slots, *, ffn_tensor_parallel=None,
+               pim_lm_head=False, **options):
+    """Charge FFN scratch after the historical unified-grid layout, including 24 GiB."""
+    tp = options.get("tensor_parallel", 1)
+    layout = _fits(cfg, placement, mem_gib, requests, slots, **options)
+    if layout is None:
+        return None
+    try:
+        apply_ffn_grid_layout(layout, cfg, tp, options.get("prefill_threads", 1), ffn_tensor_parallel)
+        if pim_lm_head:
+            from .framework import apply_head_layout
+            apply_head_layout(layout, cfg, {"pim_lm_head": True}, mem_gib)
+        return layout
+    except ValueError as exc:
+        if str(exc).startswith("guest memory budget exceeded"):
+            return None
+        raise
+
+
+def grid_slot_capacity(cfg, placement, mem_gib, max_seq, *, ffn_tensor_parallel=None,
+                       generation=128, pim_lm_head=False, **options):
+    """Maximum slots with independent attention/FFN grids. Keep P4/P5 calibration intact."""
+    options.setdefault("fast_runtime", True)
+    options.setdefault("decode_batch", 4)
+    require(type(pim_lm_head) is bool and (not pim_lm_head or
+            (options["fast_runtime"] and placement["policy"] == "shared" and not cfg["vocab_size"] % 32)),
+            "invalid PIM lm_head layout")
+    tp = options.get("tensor_parallel", 1)
+    if ffn_tensor_parallel is not None and ffn_tensor_parallel != tp:
+        apply_ffn_grid_layout({}, cfg, tp, options.get("prefill_threads", 1), ffn_tensor_parallel)
+    upper = slot_capacity(cfg, placement, mem_gib, max_seq, generation=generation, **options)
+    if not upper or (not pim_lm_head and ffn_tensor_parallel in (None, tp)):
+        return upper
+    # More partials can only decrease the unified-grid upper bound.
+    r = _reservation(max_seq, generation)
+    def fits(n):
+        return _grid_fits(cfg, placement, mem_gib, [r]*n, n,
+                          ffn_tensor_parallel=ffn_tensor_parallel, pim_lm_head=pim_lm_head,
+                          **options) is not None
+    if fits(upper):
+        return upper
+    lo = 0
+    while upper - lo > 1:
+        mid = (lo + upper) // 2
+        if fits(mid):
+            lo = mid
+        else:
+            upper = mid
+    return lo
+
+
 # Milliseconds per two Qwen2.5-7B layers, M64. Reference points come from
 # p4_7b_tp_opt.json (P3 for 1x1 and 2x1). Unobserved grids use interpolation.
 _GRID_MS = {"1x1": 174.096, "2x1": 118.530, "4x1": 105.069, "2x2": 68.134,
             "1x4": 53.330, "2x4": 44.943}
 _REF_BYTES = 932184064
+
+# Paired standalone 8P Prefill points from p6_7b_p0_8p_reuse.json. Both
+# grids were measured on the same simulator, at pos=0 without a Decode.
+_GRID_8P_MS = {16: (26.4158, 19.3516), 32: (36.4576, 24.2363), 64: (44.8086, 34.1260)}
+
+_DDR = dict(pim_quantum_divisor=8, pim_host_turn_ns=0.0, pim_rank_stagger=False,
+            pim_dual_row_buffer=False)
+_DYNAMIC = dict(tpot_slo_ns=0, ttft_slo_ns=0, slice_coarse=0)
+
+
+def _launch_options(launch, depth):
+    """Reject unrecognized, inactive or unrepresentable deployment settings."""
+    require(isinstance(launch, dict) and launch.keys() <= (_DDR.keys() | _DYNAMIC.keys()),
+            "unknown deployment launch option")
+    opts = {**_DDR, **_DYNAMIC, **launch}
+    for name in _DYNAMIC:
+        require(_integer(opts[name], name) <= (depth if name == "slice_coarse" else (2**64-1)//10),
+                f"invalid {name}")
+    require(opts["tpot_slo_ns"] or not (opts["ttft_slo_ns"] or opts["slice_coarse"]),
+            "dynamic cadence requires --tpot-slo-ns")
+    require(_integer(opts["pim_quantum_divisor"], "pim_quantum_divisor", 2) <= 2**32-1,
+            "invalid PIM quantum divisor")
+    turn = opts["pim_host_turn_ns"]
+    require(type(turn) in (int, float) and math.isfinite(turn) and turn >= 0, "invalid PIM host turn")
+    require(all(type(opts[name]) is bool for name in ("pim_rank_stagger", "pim_dual_row_buffer")),
+            "invalid PIM mode")
+    require(not (opts["pim_dual_row_buffer"] and (turn or opts["pim_rank_stagger"])),
+            "dual row buffer bypasses host turns and rank staggering")
+    return opts
 
 
 def _key(data):
@@ -249,6 +329,10 @@ def _validated_profile(cfg, profile):
                 and p.get("placement") in ("shared", "staggered", "selective", "full")
                 and type(p.get("private_l2")) is bool and type(p.get("decode_thread")) is bool,
                 "invalid deployment profile point")
+        if "ffn_tensor_parallel" in p:
+            require(p["grid"] == "2x4" and type(p["ffn_tensor_parallel"]) is int
+                    and p["ffn_tensor_parallel"] in (4, 8), "invalid FFN grid in profile")
+            hybrid_tensor_plan(cfg, 4, p["ffn_tensor_parallel"])
         for f in ("batch", "rows", "group_size", "kv", "k", "replica_bytes"):
             _integer(p.get(f), f, 1 if f in ("batch", "rows", "group_size") else 0)
         require(p["k"] <= cfg["num_hidden_layers"] and p["rows"] <= 64 and p["batch"] <= 64
@@ -262,8 +346,54 @@ def _validated_profile(cfg, profile):
     return profile["points"]
 
 
-def _matching(points, grid, pl, k, dedicated, private_l2):
+def _grid_training(profile, inputs):
+    """Check P6 epoch receipts before using a paired timing as a grid score."""
+    source = (profile or {}).get("source", {})
+    if not isinstance(source, dict) or source.get("kind") != "gem5_grid_epoch":
+        return
+    try:
+        hw = source["hardware"]
+        require((inputs["cores"], inputs["mem_gib"], inputs["private_l2"], inputs["slots_required"],
+                 inputs["l2_bytes"]) == (hw["num_cores"], hw["memory_gib"], hw["private_l2"],
+                 hw["slots"], 512*1024) and hw["dram"] == "ddr5_4ch"
+                and hw["pim_detail"] and hw["pim_cacheable_io"] and hw["stable_argv"]
+                and hw["pim_quantum_divisor"] == 8 and not inputs.get("pim_lm_head")
+                and inputs.get("launch", {**_DDR, **_DYNAMIC}) == {**_DDR, **_DYNAMIC},
+                "grid profile and deployment platform differ")
+        grids = {row["ffn_tensor_parallel"]: row for row in source["grids"]}
+        require(len(profile["points"]) == len(source["grids"]) == 2
+                and set(grids) == {p["ffn_tensor_parallel"] for p in profile["points"]} == {4, 8},
+                "missing paired grid")
+        receipts = set()
+        for p in profile["points"]:
+            row = grids[p["ffn_tensor_parallel"]]
+            require(row["weights_sha256"] == source["work"]["weights_sha256"]
+                    and row["reference"]["greedy_match"] is True
+                    and all(0 <= row["reference"][k] < 1e-2 for k in ("max_abs_logits", "max_abs_kv"))
+                    and p["placement"] == "shared" and p["decode_thread"] and p["private_l2"]
+                    and (p["grid"], p["k"], p["kv"], p["batch"], p["rows"]) == ("2x4", 0, 17, 1, 64),
+                    "invalid grid control")
+            for mode in ("serial", "cross"):
+                obs = row[mode]
+                e = obs["epoch"]
+                receipts.add(obs["receipt_sha256"])
+                require(e["chunk"] == p["rows"] and e["prefill"] == 2 and e["decodes"] == [1]
+                        and sum(obs["matrix_ops_per_core"]) == source["work"]["matrix_ops"]
+                        and obs["refresh_misses"] == 0 and 0 < obs["max_quantum_ns"] < 3900
+                        and 0 <= e["start_ns"] < e["end_ns"]
+                        and e["end_ns"]*1000 <= obs["roi_end_tick"]-obs["roi_begin_tick"]
+                        and p[mode+"_ms"] == (e["end_ns"]-e["start_ns"])/1e6,
+                        "invalid paired epoch timing")
+        require(len(receipts) == 4 and all(len(d) == 64 for d in receipts),
+                "missing or duplicate grid receipt")
+    except (TypeError, KeyError, AttributeError) as exc:
+        raise ValueError("malformed grid profile") from exc
+
+
+def _matching(points, grid, pl, k, dedicated, private_l2, ffn_tp):
+    tp = int(grid.split("x")[1])
     return [p for p in points if p["grid"] == grid and p["placement"] == pl["policy"]
+            and p.get("ffn_tensor_parallel", tp) == ffn_tp
             and p["group_size"] == pl.get("group_size", 1) and p["k"] == k
             and p["replica_bytes"] == pl["replica_bytes"]
             and (pl["policy"] != "selective" or p["masks"] == pl["masks"])
@@ -314,7 +444,7 @@ def _placements(cfg, strict, budgets, benefits):
     yield plan_placement(cfg, "full")
 
 
-def _grids(cfg, cores, max_seq):
+def _grids(cfg, cores, max_seq, hybrid):
     for pt in (1, 2, 4, 8):
         if pt > cores:
             continue
@@ -323,7 +453,14 @@ def _grids(cfg, cores, max_seq):
                 grid_layout(cfg, max_seq, tp, pt)
             except ValueError:
                 continue
-            yield pt, tp, f"{pt//tp}x{tp}"
+            grid = f"{pt//tp}x{tp}"
+            yield pt, tp, grid, tp
+            if hybrid and (pt, tp) == (8, 4):
+                try:
+                    hybrid_tensor_plan(cfg, tp, 8)
+                except ValueError:
+                    continue
+                yield pt, tp, grid, 8
 
 
 def _base_latency(cfg, pl, grid, rows, kv, batch, benefits, costs=None, *, dedicated=False):
@@ -394,11 +531,20 @@ def _overlap_shape(depth, pl, k, dedicated):
         slices.append((end-start, spans))
     return slices
 
-def _estimate(cfg, pl, grid, batch, shape, rows, kv, policy, points, slots, benefits, goal, costs):
+def _estimate(cfg, pl, grid, batch, shape, rows, kv, policy, points, slots, benefits, goal, costs,
+              *, hybrid=False, ffn_tp=None):
     """Saturated service proxy. Each eligible slice admits at most one batch."""
     layers = cfg["num_hidden_layers"]
     dedicated = policy["decode_thread"]
     pre, dec, eff = _base_latency(cfg, pl, grid, rows, kv, batch, benefits, costs, dedicated=dedicated)
+    if hybrid and grid == "2x4":
+        # Use the 8P sweep only as a Prefill ranking proxy. An unpaired
+        # Hybrid grid gets no overlap credit from another layout or release.
+        factor = {"shared": 1.0, "full": 68.657/53.144}.get(pl["policy"], 59.703/53.144)
+        pre = _GRID_8P_MS[_rows(rows)][int(ffn_tp == 8)] * pl["projection_bytes"] / _REF_BYTES * factor
+        if pl["policy"] == "selective" and benefits is not None:
+            pre = max(pre / factor, pre - pl["score"]/1e6)
+        eff = 0.0
     if not dedicated:
         eff *= 0.5
     table = policy["min_kv_for_cross_dedicated" if dedicated else "min_kv_for_cross"]
@@ -424,6 +570,7 @@ def _estimate(cfg, pl, grid, batch, shape, rows, kv, policy, points, slots, bene
     score = (chunk**w * interval**(1-w) if slots > 1 else chunk) * footprint
     return dict(score=score, chunk_ms=chunk, token_interval_ms=interval,
                 source=("matched-profile" if hits and slots > 1 else
+                        "analytical-8p-prefill" if hybrid and grid == "2x4" else
                         "analytical-with-2l-calibration" if costs and costs.get("pairs") else
                         "analytical-with-standalone-costs" if costs else "analytical"),
                 sample_count=len(hits) if slots > 1 else 0,
@@ -434,7 +581,8 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
               decode_batch=4, tpot_slo_ms=None, ttft_slo_ms=None, l2_bytes=512*1024,
               strict_channel_isolation=False, latency_goal="balanced", generation=128,
               rows=64, kv=None, private_l2=True, replica_budgets=None, benefits=None,
-              profile=None, capture=False, measured_only=False, costs=None, preserve_pairing=False):
+              profile=None, capture=False, measured_only=False, costs=None, preserve_pairing=False,
+              hybrid=False, launch=None, pim_lm_head=False):
     """Enumerate executable, memory-legal grid/placement/cadence/batch candidates.
 
     An unsatisfied hard memory constraint raises. SLOs are soft surrogate
@@ -444,7 +592,17 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
                         (decode_batch, "decode_batch"), (l2_bytes, "l2_bytes")):
         _integer(value, name, 1)
     require(slots_required <= 65536, "too many slots")
+    require(type(hybrid) is bool, "invalid hybrid flag")
+    require(type(pim_lm_head) is bool and (not pim_lm_head or
+            (not strict_channel_isolation and not cfg["vocab_size"] % 32 and costs is None)),
+            "PIM lm_head requires shared placement, a vocabulary divisible by 32 and no CPU calibration")
+    depth = cfg["num_hidden_layers"]
+    controls = _launch_options({} if launch is None else launch, depth)
+    dynamic = controls["tpot_slo_ns"] > 0
+    require(not dynamic or (slots_required > 1 and depth > 1),
+            "dynamic cadence requires multiple slots and multiple layers")
     if costs is not None:
+        require(not hybrid and launch is None, "P4/P5 shape calibration excludes P6 grid and launch options")
         _validate_costs(cfg, costs)
         require(decode_batch <= 4 and private_l2 and l2_bytes == 512*1024,
                 "P4 shape calibration requires B<=4 and private 512 KiB L2")
@@ -471,7 +629,12 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
                   profile=profile, capture=capture, measured_only=measured_only, costs=costs)
     if preserve_pairing:
         inputs["preserve_pairing"] = True
-    depth = cfg["num_hidden_layers"]
+    if hybrid:
+        inputs["hybrid"] = True
+    if pim_lm_head:
+        inputs["pim_lm_head"] = True
+    if launch is not None:
+        inputs["launch"] = controls
     total = plan_placement(cfg, "shared")["projection_bytes"]
     if replica_budgets is None:
         replica_budgets = [total//n for n in (16, 8, 4)]
@@ -481,10 +644,16 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
     if benefits is not None:
         plan_placement(cfg, "selective", 0, benefits)
     records = _validated_profile(cfg, profile)
+    _grid_training(profile, inputs)
+    if records:
+        require(profile.get("pim_lm_head", False) is pim_lm_head,
+                "profile and deployment lm_head backends differ")
+        require(_launch_options(profile.get("launch", {}), depth) == controls,
+                "profile and deployment launch options differ")
     require(not measured_only or records, "measured-only search needs a paired profile")
     workers = (False, True) if cores > 1 and slots_required > 1 else (False,)
-    grids = [(worker, pt, tp, grid) for worker in workers
-             for pt, tp, grid in _grids(cfg, cores-int(worker), max_seq)]
+    grids = [(worker, pt, tp, grid, ftp) for worker in workers
+             for pt, tp, grid, ftp in _grids(cfg, cores-int(worker), max_seq, hybrid)]
     requests = [_reservation(max_seq, generation)] * slots_required
     upper = min(decode_batch, max(1, slots_required-1), 64)
     batches = sorted({1, upper, *(b for b in (2, 3, 4, 8, 16, 32) if b < upper),
@@ -492,34 +661,42 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
     steps = [0] if slots_required == 1 else sorted(
         {0, *(v for v in (1, 2, 4, depth//4, depth//2) if 0 < v < depth),
          *(p["k"] for p in records)})
+    if dynamic:
+        steps = [k for k in steps if 0 < k < depth and k <= (controls["slice_coarse"] or depth)]
     options, rejected = [], Counter()
     best = best_key = None
     seen = set()
     for original in _placements(cfg, strict_channel_isolation, budgets, benefits):
+        if pim_lm_head and original["policy"] != "shared":
+            continue
         for k in steps:
             variants = {w: original for w in workers}
             if preserve_pairing and True in workers and original["policy"] == "selective":
                 from .replica_windows import conservative_plan
                 variants[True] = conservative_plan(cfg, original, k)
             shapes = {w: _overlap_shape(depth, candidate, k, w) for w, candidate in variants.items()}
-            for worker, pt, tp, grid in grids:
+            for worker, pt, tp, grid, ftp in grids:
                 pl = variants[worker]
                 if preserve_pairing and worker and pl["policy"] == "selective":
-                    identity = (k, grid, pl.get("group_size", 1), tuple(pl["masks"]))
+                    identity = (k, grid, ftp, pl.get("group_size", 1), tuple(pl["masks"]))
                     if not pl["replica_bytes"] or identity in seen:
                         continue
                     seen.add(identity)
-                points = _matching(records, grid, pl, k, worker, private_l2)
+                points = _matching(records, grid, pl, k, worker, private_l2, ftp)
                 policy = _trained_policy(cfg, pl, points, worker, private_l2, latency_goal, l2_bytes)
                 for b in batches:
                     args = dict(decode_batch=b, prefill_slice_layers=k, tensor_parallel=tp,
                                 prefill_threads=pt, fast_runtime=True, capture=capture)
-                    layout = _fits(cfg, pl, mem_gib, requests, slots_required, **args)
+                    if ftp != tp:
+                        args["ffn_tensor_parallel"] = ftp
+                    if pim_lm_head:
+                        args["pim_lm_head"] = True
+                    layout = _grid_fits(cfg, pl, mem_gib, requests, slots_required, **args)
                     if layout is None:
                         rejected[pl["policy"]] += 1
                         continue
                     est = _estimate(cfg, pl, grid, b, shapes[worker], rows, kv, policy, points,
-                                    slots_required, benefits, latency_goal, costs)
+                                    slots_required, benefits, latency_goal, costs, hybrid=hybrid, ffn_tp=ftp)
                     if measured_only and not est["sample_count"]:
                         continue
                     violation = sum(max(0, metric/target - 1) for metric, target in (
@@ -529,6 +706,12 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
                                 replica_bytes=pl["replica_bytes"], k=k, batch=b, decode_thread=worker,
                                 replica_budget_bytes=pl["replica_budget_bytes"],
                                 violation=violation, **est)
+                    if ftp != tp:
+                        item.update(ffn_tensor_parallel=ftp, ffn_grid=layout["ffn_grid"])
+                    if pim_lm_head:
+                        item["pim_lm_head"] = True
+                        if not est["sample_count"]:
+                            item["lm_head_cost"] = "capacity-only, no latency calibration"
                     if costs and costs.get("pairs") and not est["sample_count"]:
                         anchor = 3 if b == 2 else b
                         if (worker and pl["policy"] == "shared" and rows == 64
@@ -546,7 +729,9 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
         mode = " with matching paired observations" if measured_only else ""
         raise ValueError(f"no feasible deployment{strict}{mode} for {slots_required} slots at {mem_gib} GiB")
     pl, args, layout, policy, selected = best
-    capacity = slot_capacity(cfg, pl, mem_gib, max_seq, generation=generation, **args)
+    capacity = grid_slot_capacity(cfg, pl, mem_gib, max_seq, generation=generation, **args)
+    extra = {name: selected[name] for name in ("ffn_tensor_parallel", "ffn_grid", "pim_lm_head")
+             if name in selected}
     return dict(version=1, model_sha256=_key(cfg), inputs=inputs, cores=cores,
                 prefill_threads=args["prefill_threads"], tensor_parallel=args["tensor_parallel"],
                 prefill_grid=selected["grid"], attention_order="fused", decode_thread=selected["decode_thread"],
@@ -555,7 +740,7 @@ def recommend(cfg, *, mem_gib=32, cores=5, max_seq=None, slots_required=1,
                 estimated_max_slots=capacity, slots_sufficient=capacity >= slots_required,
                 capacity_only=mem_gib not in GUEST_GIB, host_bytes=layout["host_estimate_bytes"],
                 window_bytes=layout["window_bytes"], decision_reason="min_slo_violation_then_weighted_latency",
-                selected=selected, candidates=options, rejected_capacity=dict(rejected))
+                selected=selected, candidates=options, rejected_capacity=dict(rejected), **extra)
 
 
 def validate_deployment(cfg, plan):
@@ -575,9 +760,12 @@ def validate_deployment(cfg, plan):
     require(not rebuilt["capacity_only"], "24 GiB is for capacity analysis only")
     return rebuilt
 
-def runtime_options(deployment, engine, *, live=False):
+def runtime_options(deployment, engine, *, live=False, timed=False):
     """Resolve exactly the launch options owned by a compiled deployment."""
     c = deployment["inputs"]
+    controls = {**_DDR, **_DYNAMIC, **c.get("launch", {})}
+    require(not controls["tpot_slo_ns"] or (timed and not live),
+            "dynamic cadence deployment requires replay")
     options = dict(policy=deployment.get("runtime_policy", "adaptive"),
                    slots=c["slots_required"], memory_gib=c["mem_gib"],
                    decode_batch=deployment["decode_batch"], decode_thread=deployment["decode_thread"],
@@ -585,9 +773,11 @@ def runtime_options(deployment, engine, *, live=False):
                    prefill_threads=deployment["prefill_threads"], attention_order=deployment["attention_order"])
     if live:
         options["capacity"] = c["max_seq"]
+    if timed:
+        options.update({key: controls[key] for key in _DYNAMIC})
     if engine == "gem5":
         options.update(private_l2=c["private_l2"], num_cores=c["cores"], pim_detail=True,
-                       pim_quantum_divisor=8, pim_cacheable_io=True)
+                       pim_cacheable_io=True, **{key: controls[key] for key in _DDR})
     return options
 
 
@@ -600,6 +790,19 @@ def apply_compiled_options(args):
             "expected an intact deployment bundle")
     d = read(plan)["deployment"]
     require(args.engine != "host", "deployment requires sde or gem5")
+    source = (d["inputs"].get("profile") or {}).get("source", {})
+    if isinstance(source, dict) and source.get("kind") == "gem5_grid_epoch" and d["selected"]["sample_count"]:
+        degree = d.get("ffn_tensor_parallel", d["tensor_parallel"])
+        grid = next(g for g in source["grids"] if g["ffn_tensor_parallel"] == degree)
+        require(not getattr(args, "fast_zero_weights", False)
+                and manifest["sha256"]["weights.bin"] == grid["weights_sha256"]
+                and manifest["sha256"]["ace-gem5"] == grid["elf_sha256"]
+                and manifest["sha256"]["ace-sde"] == grid["sde_sha256"], "grid training bundle changed")
+        if args.engine == "gem5":
+            from .framework import SE
+            require(digest(args.simulator) == source["tools"]["gem5.fast"]
+                    and digest(SE) == source["tools"]["se"], "grid simulator changed")
+            args.stable_argv = True
     if "training" in d["inputs"]:
         from .framework import SE
         training = d["inputs"]["training"]
@@ -610,8 +813,12 @@ def apply_compiled_options(args):
             require(digest(args.simulator) == training["tools"]["gem5.fast"]
                     and digest(SE) == training["tools"]["se"], "cadence simulator changed")
             args.stable_argv = True
-    for key, value in runtime_options(d, args.engine, live=args.action == "serve").items():
-        specified = getattr(args, key)
+    if args.engine != "gem5":
+        require(all(getattr(args, key, None) is None for key in _DDR),
+                "deployment DDR overrides require gem5")
+    for key, value in runtime_options(d, args.engine, live=args.action == "serve",
+                                      timed=args.action == "replay").items():
+        specified = getattr(args, key, None)
         require(specified is None or specified == value,
                 f"--{key.replace('_', '-')} conflicts with the compiled deployment")
         setattr(args, key, value)

@@ -108,11 +108,14 @@ def memory_layout(cfg, slots, capacity, placement=None, *, fast_runtime=False, d
 
 def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_bytes=None,
           benefits=None, fast_runtime=False, tail_tiles=False, group_size=1, layer_skew=None,
-          skip_weights=False, tensor_parallel=1, ffn_tensor_parallel=None, deployment=None):
+          skip_weights=False, tensor_parallel=1, ffn_tensor_parallel=None, deployment=None,
+          pim_lm_head=False, decode_micro_batch=0):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
     if deployment is not None:
         from .deployment import validate_deployment
+        require(not pim_lm_head, "deployment owns PIM lm_head placement")
+        require(not decode_micro_batch, "deployment owns Decode batching")
         require(placement is None and replica_budget_bytes is None and benefits is None
                 and group_size == 1 and layer_skew is None and tensor_parallel == 1
                 and ffn_tensor_parallel is None,
@@ -122,12 +125,21 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
             require(not skip_weights and not model, "matched cadence requires the synthetic training weights")
         pl = deployment["placement"]
         placement, tensor_parallel = pl["policy"], deployment["tensor_parallel"]
+        ffn_tensor_parallel = deployment.get("ffn_tensor_parallel")
+        pim_lm_head = deployment.get("pim_lm_head", False)
         group_size, layer_skew = pl.get("group_size", 1), pl.get("layer_skew")
         replica_budget_bytes, benefits = pl["replica_budget_bytes"], pl["benefits"]
         fast_runtime = tail_tiles = True
     eff_ffn_tp = tensor_parallel if ffn_tensor_parallel is None else ffn_tensor_parallel
     tensor = hybrid_tensor_plan(cfg, tensor_parallel, eff_ffn_tp if tensor_parallel > 1 else ffn_tensor_parallel)
     require(not (skip_weights and model), "timing-only builds require a config without a checkpoint")
+    require(type(decode_micro_batch) is int and 0 <= decode_micro_batch <= 64
+            and (not decode_micro_batch or (fast_runtime and placement == "shared")),
+            "Decode micro-batches require shared fast runtime and width in [1,64]")
+    require(type(pim_lm_head) is bool, "invalid PIM lm_head flag")
+    if pim_lm_head:
+        require(placement == "shared" and fast_runtime and cfg["vocab_size"] % 32 == 0,
+                "PIM lm_head requires shared fast runtime and a vocabulary divisible by 32")
     require(placement or (replica_budget_bytes is None and benefits is None), "select a placement first")
     require(placement != "cpu_ace" or fast_runtime, "cpu_ace placement requires --fast-runtime")
     weights = (plan_placement(cfg, placement, replica_budget_bytes, benefits,
@@ -139,6 +151,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     out.mkdir(parents=True)
     write(out / "config.json", cfg)
     plan = compile_kernels(cfg, out, ace_opt.resolve(), weights, deployment=deployment)
+    if decode_micro_batch:
+        plan["decode_micro_batch"] = decode_micro_batch
+    if pim_lm_head:
+        plan["lm_head"] = dict(engine="PIM", layout="panel32", batch_decode=True)
     if tensor:
         plan["tensor"] = tensor
     plan["dispatch_version"] = 1
@@ -162,6 +178,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         base.extend(["-include", out / "placement.h"])
     if fast_runtime:
         base.append("-DACE_ASYNC_RING=1")
+    if pim_lm_head:
+        base.append("-DACE_PIM_LM_HEAD=1")
+    if decode_micro_batch:
+        base.append(f"-DACE_DECODE_MICRO_BATCH={decode_micro_batch}")
     subprocess.run([*base, "-DACE_HOST_REFERENCE", ROOT / "tools/ace-run/host.c",
                     "-lm", "-o", out / "ace-host"], check=True)
     accel_flags = []
@@ -199,6 +219,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
                     ace_opt_sha256=digest(ace_opt), sha256={p: digest(out / p) for p in CURRENT})
     if fast_runtime:
         manifest["fast_runtime"] = True
+    if pim_lm_head:
+        manifest["pim_lm_head"] = True
+    if decode_micro_batch:
+        manifest["decode_micro_batch"] = decode_micro_batch
     if deployment is not None:
         if "training" in deployment["inputs"]:
             training = deployment["inputs"]["training"]
@@ -228,6 +252,19 @@ def open_bundle(bundle):
         require(manifest["sha256"].get(name) == digest(bundle / name),
                 f"model bundle mismatch: {name}")
     cfg, plan = read(bundle / "config.json"), read(bundle / "plan.json")
+    if "decode_micro_batch" in plan or "decode_micro_batch" in manifest:
+        width = plan.get("decode_micro_batch")
+        require(type(width) is int and 1 <= width <= 64
+                and type(manifest.get("decode_micro_batch")) is int and manifest["decode_micro_batch"] == width
+                and manifest.get("fast_runtime") is True and plan.get("placement", {}).get("policy") == "shared"
+                and "deployment" not in plan,
+                "inconsistent Decode micro-batch plan")
+    if "lm_head" in plan or "pim_lm_head" in manifest:
+        require(manifest.get("pim_lm_head") is True and manifest.get("fast_runtime") is True
+                and plan.get("placement", {}).get("policy") == "shared" and not cfg["vocab_size"] % 32
+                and plan.get("lm_head") == dict(engine="PIM", layout="panel32", batch_decode=True)
+                and plan["lm_head"]["batch_decode"] is True,
+                "inconsistent PIM lm_head plan")
     tp = manifest.get("tensor_parallel", 1)
     ffn_tp = manifest.get("ffn_tensor_parallel", tp)
     tensor = hybrid_tensor_plan(cfg, tp, ffn_tp if tp > 1 else None)
@@ -244,7 +281,8 @@ def open_bundle(bundle):
         require(d.get("version") == manifest.get("deployment_version") == 1
                 and d.get("placement") == plan.get("placement")
                 and d.get("adaptive_policy") == plan.get("adaptive_policy")
-                and d.get("tensor_parallel") == manifest.get("tensor_parallel", 1),
+                and d.get("pim_lm_head", False) is manifest.get("pim_lm_head", False)
+                and d.get("tensor_parallel") == tp and d.get("ffn_tensor_parallel", tp) == ffn_tp,
                 "compiled deployment mismatch")
     if "graph" in plan or "graph_version" in manifest:
         from .graph import _validate
@@ -327,9 +365,38 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
     return layout
 
 
+def apply_head_layout(layout, cfg, manifest, memory_gib=None):
+    """Move one [V,D] tensor into the shared PIM window. Reuse ring scratch."""
+    if not manifest.get("pim_lm_head"):
+        return
+    require(layout.get("fast_runtime") and layout.get("placement") == "shared" and not cfg["vocab_size"] % 32
+            and not layout.get("pim_lm_head"), "invalid PIM lm_head layout")
+    lanes = layout["decode_batch"]
+    d, f, v = cfg["hidden_size"], cfg["intermediate_size"], cfg["vocab_size"]
+    kv, dh = cfg["num_key_value_heads"], cfg["head_dim"]
+    g, rows = cfg["num_attention_heads"] // kv, layout["capacity"]
+    def aligned(n):
+        return (n + 15) // 16 * 16
+    old_y = max(aligned(lanes*d) + 2*aligned(lanes*kv*dh), 2*aligned(lanes*f),
+                lanes*kv*aligned(g*rows), lanes*kv*aligned(g*dh), 64)
+    extra = 4 * max(0, lanes*v - old_y)
+    head = 2*d*v
+    arena = layout["arena_bytes"] + head + extra
+    window = (arena + 4095) // 4096 * 4096
+    host = layout["host_estimate_bytes"] - head
+    # Loading uses 32 rows of scratch, covered by prepare_batch's 2*D*max(D,F).
+    gib = memory_gib or next((g for g in GUEST_GIB if host + window <= g << 30), None)
+    require(gib and host + window <= gib << 30, "guest memory budget exceeded with PIM lm_head")
+    base = (gib << 30) - window
+    layout.update(pim_lm_head=True, lm_head_bytes=head, lm_head_extra_y_bytes=extra,
+                  arena_bytes=arena, window_bytes=window, memory_gib=gib,
+                  window_base=base, host_budget_bytes=base, host_estimate_bytes=host,
+                  vector_bytes=layout["vector_bytes"] + extra)
+
+
 def fit_replicas(cfg, requests, slots, capture, decode_batch, memory_gib, benefits=None, *,
                  fast_runtime=False, prefill_slice_layers=0, tensor_parallel=1, prefill_threads=1,
-                 group_size=1, layer_skew=None):
+                 group_size=1, layer_skew=None, ffn_tensor_parallel=None):
     """Fit persistent replicas after reserving both KV regions and CPU workspace."""
     require(memory_gib in GUEST_GIB, "automatic selective placement requires --memory-gib")
     zero = plan_placement(cfg, "selective", 0, group_size=group_size, layer_skew=layer_skew)
@@ -337,6 +404,7 @@ def fit_replicas(cfg, requests, slots, capture, decode_batch, memory_gib, benefi
     fixed = prepare_batch(*args, placement=zero, fast_runtime=fast_runtime,
                           tensor_parallel=tensor_parallel, prefill_threads=prefill_threads,
                           prefill_slice_layers=prefill_slice_layers)
+    apply_ffn_grid_layout(fixed, cfg, tensor_parallel, prefill_threads, ffn_tensor_parallel)
     residual = fixed["host_budget_bytes"] - fixed["host_estimate_bytes"]
     budget = min(zero["projection_bytes"], residual)
     plan = plan_placement(cfg, "selective", budget, benefits,
@@ -344,6 +412,7 @@ def fit_replicas(cfg, requests, slots, capture, decode_batch, memory_gib, benefi
     layout = prepare_batch(*args, placement=plan, fast_runtime=fast_runtime,
                            tensor_parallel=tensor_parallel, prefill_threads=prefill_threads,
                            prefill_slice_layers=prefill_slice_layers)
+    apply_ffn_grid_layout(layout, cfg, tensor_parallel, prefill_threads, ffn_tensor_parallel)
     layout.update(replica_budget_bytes=budget, unallocated_host_bytes=residual-plan["replica_bytes"])
     return layout
 
@@ -521,6 +590,22 @@ def serial_epoch(plan, mode, begin, rows, batch, kv_sum, *, decode_thread=False,
     return kv_sum // len(batch) < tbl[mb][bb]
 
 
+def ring_command_count(plan, layout, batches, published):
+    """The seven linear projections run once per micro-batch and layer.
+    Attention remains per request. The head coalesces the complete snapshot.
+    """
+    width = plan.get("decode_micro_batch", layout["decode_batch"])
+    if "decode_micro_batch" in plan or "decode_micro_batch" in layout:
+        require("decode_micro_batch" in plan and layout.get("decode_thread") is True
+                and type(layout.get("decode_micro_batch")) is int and width == layout["decode_micro_batch"],
+                "Decode micro-batches need a dedicated worker")
+    hkv = len({cmd[3] for cmd in plan["decode_program"] if cmd[0] == 2})
+    groups = [len(b) for b in batches if b]
+    cmds = plan["layers"] * sum(7*((n+width-1)//width) + 2*n*hkv for n in groups)
+    require(bool(plan.get("lm_head")) == bool(layout.get("pim_lm_head")), "incorrect head placement")
+    return cmds + (published + len(groups) if layout.get("pim_lm_head") else 0)
+
+
 def audit_execution(g, requests, results, plan, layout, serial, host=False):
     """Replay logical dependencies independently of the queue implementation."""
     require(len(g["slots"]) == len(requests), "missing slot assignment")
@@ -601,8 +686,7 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
     require(not active and count == lengths, "queue did not drain")
     dispatch.check(g)
     if layout.get("fast_runtime"):
-        hkv = len({cmd[3] for cmd in plan["decode_program"] if cmd[0] == 2})
-        exp_cmds = layers * sum(7 + 2 * len(b) * hkv for b in batches if b)
+        exp_cmds = ring_command_count(plan, layout, batches, len(inputs))
     else:
         exp_cmds = steps * layers * plan["decode_commands_per_layer"]
     expected = dict(epochs=len(g["events"]), chunks=chunks, paired_steps=pairs, decode_steps=steps,
@@ -641,6 +725,13 @@ def check_mapping(sim, summary, layout):
     cfg = configparser.ConfigParser(interpolation=None)
     cfg.read(sim / "config.ini")
     bell = cfg["board.cache_hierarchy.pim_doorbell"]
+    for option, default in (("pim_quantum_divisor", 2), ("pim_host_turn_ns", 0),
+                            ("pim_rank_stagger", False), ("pim_dual_row_buffer", False),
+                            ("pim_cacheable_io", False)):
+        require(summary.get(option, default) == layout.get(option, default),
+                f"unexpected gem5 option {option}")
+    require(bell.getboolean("pim_cacheable_io", fallback=False) == layout.get("pim_cacheable_io", False),
+            "unexpected PIM cacheability")
     require(summary.get("cpu_only", False) == (layout.get("placement") in ("cpu", "cpu_ace")),
             "unexpected software Decode backend")
     if layout.get("pim_channels") == 4:
@@ -654,6 +745,12 @@ def check_mapping(sim, summary, layout):
     for ch in range(4):
         start = (ch//2)*(dram//2)
         ctrl = cfg[f"board.memory.mem_ctrl{ch}.dram"]
+        turn = layout.get("pim_host_turn_ns", 0)
+        require(ctrl.getint("pim_quantum_divisor", fallback=2) == layout.get("pim_quantum_divisor", 2)
+                and ctrl.getint("pim_host_turn_window", fallback=0) == round(float(f"{turn:g}")*1000)
+                and ctrl.getboolean("pim_rank_stagger", fallback=False) == layout.get("pim_rank_stagger", False)
+                and ctrl.getboolean("pim_dual_row_buffer", fallback=False) == layout.get("pim_dual_row_buffer", False),
+                f"PIM arbitration mismatch on channel {ch}")
         addr_range = (f"0:{dram}:{ch}:64:128" if layout.get("memory_map") == "shared_ddr"
                       else f"{start}:{start+dram//2}:{ch%2}:64")
         require(ctrl["range"] == addr_range
@@ -699,6 +796,9 @@ def check_device(directory, cfg, results, requests, execution, layout):
     positions = sum(sum(range(len(r["prompt"])+1, o["valid_kv"]+1))
                     for r, o in zip(requests, results))
     macs = layers*(matrices*execution["decode_steps"] + 2*d*positions)
+    head_outputs = (sum(len(o["token_ids"]) for o in results) * cfg["vocab_size"]
+                    if layout.get("pim_lm_head") else 0)
+    macs += d*head_outputs
     matrix_ops = sum(v for k, v in values.items()
                      if k.endswith(".commitStats0.committedInstType::MatrixOP"))
     # Layer-weighted padded row counts include cancelled partial prompts.
@@ -774,7 +874,7 @@ def check_device(directory, cfg, results, requests, execution, layout):
     if layout.get("pim_detail"):
         c = summary["detail_counters"]
         steps = execution["decode_steps"]
-        outputs = layers*((4*d+2*h+2*f)*steps + cfg["num_attention_heads"]*positions)
+        outputs = layers*((4*d+2*h+2*f)*steps + cfg["num_attention_heads"]*positions) + head_outputs
         published = layers*sum(o["valid_kv"] for o in results)
         burst_ok = (c["pimBurstBytes"] == 0 if macs == 0
                     else (c["pimBurstBytes"] > 0 if fast_rt else c["pimBurstBytes"] >= 2*macs))
@@ -802,13 +902,17 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         pim_host_turn_ns=0.0, pim_rank_stagger=False, pim_dual_row_buffer=False,
         pim_cacheable_io=False, num_cores=1, private_l2=False,
         prefill_threads=1, decode_thread=False, fast_zero_weights=False, prefill_slice_layers=0,
-        attention_order="fused"):
+        attention_order="fused", stable_argv=False):
     """Run new requests without rebuilding the kernels or changing the bundle."""
     require(engine in ("sde", "gem5", "host") and policy in ("cross", "serial", "adaptive"), "invalid execution mode")
     require(0 < max_ticks < 2**64, "invalid simulation tick limit")
     require(not pim_detail or engine == "gem5", "detailed PIM requires gem5")
     bundle, out = bundle.resolve(), out.resolve()
     cfg, plan, manifest = open_bundle(bundle)
+    from .deployment import _launch_options
+    _launch_options(dict(pim_rank_stagger=pim_rank_stagger, pim_dual_row_buffer=pim_dual_row_buffer,
+                         pim_quantum_divisor=pim_quantum_divisor, pim_host_turn_ns=pim_host_turn_ns),
+                    cfg["num_hidden_layers"])
     tp = check_backend(manifest, engine, fast_zero_weights, verify)
     ffn_tp = manifest.get("ffn_tensor_parallel", tp)
     require(not prefill_slice_layers or manifest.get("prefill_slice_version") == 1,
@@ -819,6 +923,10 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
                            tensor_parallel=tp, prefill_threads=prefill_threads,
                            placement=plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers)
     apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
+    apply_head_layout(layout, cfg, manifest, memory_gib)
+    if "decode_micro_batch" in plan:
+        require(decode_thread, "Decode micro-batches need a dedicated worker")
+        layout["decode_micro_batch"] = plan["decode_micro_batch"]
     if manifest.get("tail_tiles"):
         layout["tail_tiles"] = True
     set_attention_order(layout, manifest, engine, attention_order)
@@ -828,6 +936,8 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         layout["fast_zero_weights"] = True
     if engine == "gem5":
         layout["doorbell_va"] = manifest.get("doorbell_va", 0x80000000)
+        if stable_argv:
+            layout["stable_argv"] = True
         layout["pim_detail"] = pim_detail
         if pim_quantum_divisor != 2:
             layout["pim_quantum_divisor"] = pim_quantum_divisor
@@ -892,6 +1002,8 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
                                        ("atol", "max_abs_logits", "max_abs_kv", "greedy_match")}
                 if tp > 1:
                     report["reference"]["tensor_parallel"] = tp
+                    if ffn_tp != tp:
+                        report["reference"]["ffn_tensor_parallel"] = ffn_tp
                     report["unsplit_reference"] = {key: oracle["unsplit_reference"][key] for key in
                                                    ("atol", "max_abs_logits", "max_abs_kv", "greedy_match", "passed")}
         else:

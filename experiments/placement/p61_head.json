@@ -1,0 +1,674 @@
+{
+  "version": 1,
+  "ddr": {
+    "ranks_per_channel": 2,
+    "banks_per_rank": 32,
+    "bank_groups_per_rank": 8,
+    "tREFI": 3900000,
+    "tRFC": 295000,
+    "pim_quantum_divisor": 8
+  },
+  "source": {
+    "elf_sha256": "0927083da70d0affc0274ff0df4fce29edc231a1ab35ac59ed88664cb6acc7f3",
+    "provenance_sha256": "7d05993e4b11664a3c44dbe7f101c031331fce0c7ba68482f719e279ea4a1623",
+    "timings_sha256": "675c7671627458ba49ad7e33fa354d5856580426f7f1d5b9267d1351230fc49f",
+    "provenance": {
+      "version": 1,
+      "suite": "current",
+      "revision": "21299a0737f9bb37077b9bc22f3c8a0ca1bc1ae1",
+      "dirty": true,
+      "files": {
+        "experiments/placement/bench_p6_lmhead.py": "faddd9ce00981df439f74de6a9e8f41cffcb61e5e86ac008d2451e15f32bbd2f",
+        "experiments/placement/p4_provenance.py": "f3d137997be0d39d25b1882cd8bf2925376ecb35dd76fe23096b0054bdcd5065",
+        "experiments/placement/qwen7b_lmhead_driver.c": "f319be1bc34e78ddf374efff8b0a83f67ac4b33a9507eb7e664a0af68dcbd618",
+        "include/ace/Conversion/ACEToLLVM/ACEToLLVM.h": "0b7cddba3c148b84bfd45f5abbe5448bd7b9617392001ca6c48b9f77553d4f3b",
+        "include/ace/Dialect/ACE/ACEDialect.h": "8c6bde19ae9064a59e07dadbdd6eb4ede728a64101f5c61b2d844706171d7fba",
+        "include/ace/Dialect/ACE/ACEDialect.td": "ff0f70fd256808fdb0ba6ae2ab4f12a965ed9c87c2c8204ae194fad47f87ea3d",
+        "include/ace/Dialect/ACE/ACEOps.td": "bb15982c2d9a191a2f26f73cfe013de2c8a501c1dc58d7e9bb22fb8749f2b7c7",
+        "include/ace/Dialect/ACE/ACETypes.td": "322b25ee04159a697f47cd1d8532c2a0f31a6c2e92700607639f00194cf87c01",
+        "include/ace/Runtime/ace_addressed_pim.h": "76e2614231f15704a104ffa23015166ab0991228791f2e11191dbf8e901ce9f7",
+        "include/ace/Runtime/ace_ddr_pim_abi.h": "e1780fcdc782c4222a0a8ad438f3d37ba741c5b941c423cfae43061a0c55cf5b",
+        "include/ace/Runtime/ace_graph.h": "4fc2509a2bc039f13d60dff2026eac1ac9e8904a0945b72a6c323fca7310c265",
+        "include/ace/Runtime/ace_hetero_runtime.h": "152168f3196131bf63fa2d7128815f30b90ea0dd2d6fb78476ade9ac9aae92ab",
+        "include/ace/Runtime/ace_inference.h": "4326e45d5b2bd2de59c87d66205e79bf902868de9278c66ee5dea382f253faaf",
+        "include/ace/Runtime/ace_queue.h": "2bb22a62fe3677540994658dba990cd1c028ee9d6beadae499a68c6dbbc4bf81",
+        "include/ace/Runtime/ace_tensor.h": "9f0e4b775e7123f807713f75c48fe4aa0ec76cab750b3abd4d5539cdd7b1c235",
+        "include/ace/Transforms/Passes.h": "572c6ee993abfba47cf469bad279ab335e7d2f535fdc01cbc843f3285563abea",
+        "include/ace/Transforms/Passes.td": "5917362f5b816cafe05a7c82edbf305588977cc8e88a827b1c95fb3bb0772430",
+        "lib/Conversion/ACEToLLVM/LowerACEToLLVM.cpp": "4d3e57b97816a1bfc3aafa19bb648e71483e0fdf1577c732ab21839d55ef9f16",
+        "lib/Dialect/ACE/ACEDialect.cpp": "f9298daa98792b58473fa06716b1f594d56bb3f0843391176a024d01df88258a",
+        "lib/Transforms/ACEHeteroPasses.cpp": "2d24207a196beae4f135f660423a2f1f4a9d6b6321d51d81eeb5f8af952f0abe",
+        "python/ace_compiler/__init__.py": "f8075654decad5c042d8f9c7932481488b90789ffe28cdf234939c6b19aea956",
+        "python/ace_compiler/__main__.py": "7a9a896718c216ac5f32567b4e15f9eeb6aa7a834d34d70e97e5522c6b585d44",
+        "python/ace_compiler/cadence.py": "6f073e4d5a0d2476efba55e5814789d99762521aff890bfd0838cbaab25e2c28",
+        "python/ace_compiler/deployment.py": "d1afbec63da04e9e63128278b48f704131e5843693bce01728024affdc302952",
+        "python/ace_compiler/dispatch.py": "524f7f31cb288270a5bd300374212dd9bcb86fd316d63b70699a7e329eb7c9d7",
+        "python/ace_compiler/emit_model_mlir.py": "2f71b7627234e67aa326cbfdaa4bb80db878bb79c1011fc2b0e773fc37539a74",
+        "python/ace_compiler/framework.py": "83e7975f4975c13cb7a65bb90df43eb40b6f606ad7bdb2c54b8097e807410199",
+        "python/ace_compiler/graph.py": "452b4596102764f44478898eeccfaf6f988b6a9111c0c11b0832391b2b66c6dc",
+        "python/ace_compiler/pipeline.py": "8558ecedeb385dcd03bc1de0a906d5aff1c0d0634fc0d731c9ec48fdd9f21fb2",
+        "python/ace_compiler/placement.py": "73a0202e2244b6e58998c999bfa73cfb4a438c486178e366f6b426df951b4d1d",
+        "python/ace_compiler/prefill.py": "27eb7ddf395e44965f356b69e7d6d2f1cc16cf96f51a9b98f09db175611dd2b2",
+        "python/ace_compiler/replay.py": "b0f6fcb4651369ed5631cc7e4c3f85207c9559bd763cb59d9b91f47a83a455fa",
+        "python/ace_compiler/replica_windows.py": "cdf6280278200ab3210667256dc4124a1ead90de91c1fffe18e1dc6c8eb9338a",
+        "python/ace_compiler/requests.py": "8d44cd19dee1b8614357f7317b790fcbd62bbbccf909a93efb98f367ee2c5ead",
+        "python/ace_compiler/service.py": "b3df806e4dca957b9726a08010e0689dd73d04b36a368fcebbe018c5be82917f",
+        "python/ace_compiler/tensor_kernels.py": "d5895209bd45f4c0ff1fc6313ed9a8877d1dc248532d58ead131037c752cd493",
+        "python/ace_compiler/weights.py": "336af6ef9e26361fd9eda84a9f64c0c3ccf263d4590156f8b0fcd433cd93fb23",
+        "runtime/ace_addressed_pim.c": "b05a82a910af70d9cad1bd13480ec11abbe32f1e15549e6040aa5de0e1326408",
+        "runtime/ace_decode_microbatch.h": "73a4be6574d5049f0efc5b43890d52058481f2e8266f74a9e30fb85f51dc81a1",
+        "runtime/ace_decode_progress.c": "004df37edbc9838d4af303fc0e7c5e4fda3d0640bbabef96bafa1400ca7207ec",
+        "runtime/ace_doorbell.c": "acf3774976db957166dc12a99738c066362d8e905821286cd2afa5571d978bb7",
+        "runtime/ace_graph.c": "71610f919419280b5533fc986e4e4eaab1a152a415f54a716c8e1f68ff54326b",
+        "runtime/ace_inference.c": "c11928e3f4c4a05f057d81baeadd7b45ab61d0380d632badd8eb165d24d14d50",
+        "runtime/ace_kv_pool.c": "d90ed97cdfb2a175998fb341bf6fc683a20486288a2f668c6373049ac5218065",
+        "runtime/ace_nn_ops.c": "a2728109832ed721b7eed4ce0506a099952a183651a8a5528cc969bb229d0af8",
+        "runtime/ace_nn_ops_avx10.c": "1976e2622866e3bdb19143221c5568a2cd94e54d5aaabe2dd71e24d5fc53bec3",
+        "runtime/ace_queue.c": "e316e9f7a8c1ee21d2ec509f79a3d92253f426a2cf4065d1bbbfe9142d0a7265",
+        "runtime/ace_scheduler.c": "cce5bc59b13fb76ce3d881909fa330986fdb3a463666dca5dbbad776f5926be8",
+        "runtime/ace_tensor.c": "601218c44c9a9eb4074e50d8da5b091bca7ff3b78248731b8ee3cf825bf123ee",
+        "runtime/ace_transformer_layer.c": "02954a4ab73560642dd89d8de80b1a2aaeaab804fb8867fb99164808b94deeba",
+        "sim/se_ace_pim.py": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+        "sim/se_ddr_o3.py": "fbb7a9393b4ead7181dcff36aa84362f323be0e2e5dcb7a89d185a430698e4aa",
+        "tools/ace-opt/ace-opt.cpp": "a09230e6a2b23f205a115b99463a4ba647cbab64e38134ca47ecea2c08e6369b",
+        "tools/ace-run/cadence.h": "fc5060a5be5fd8e2d0c5755692a2b4b7f512817848218ca230edda87e3f38f54",
+        "tools/ace-run/host.c": "a4bdc31fff2b31933d37b2b9c0cf5db72f0fac544a7fbaa6a7bdb3cf2a4dffbf",
+        "tools/ace-run/live.c": "d41e8b2186366c9dfb7394ea3a0621ebb99f269ca479419f3f1eb39a6103eb60",
+        "tools/ace-run/main.c": "531ae7e09ae976b077d63fd615abc89c7b792897ce0c40245799db4a651e0841",
+        "tools/ace-run/replay.c": "6886b26ca980756d51e74f138a1ce71e9796df0b4f0a0eb532ad046910c3dc15"
+      },
+      "tools": {
+        "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+        "gem5.fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+        "se": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+        "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+        "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+        "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+      },
+      "runner": "bench_p6_lmhead.py"
+    }
+  },
+  "rows": [
+    {
+      "tag": "lmhead_pim_4ch_b1",
+      "mode": "pim_4ch",
+      "batch": 1,
+      "threads": 1,
+      "cores": 1,
+      "elf_sha256": "0927083da70d0affc0274ff0df4fce29edc231a1ab35ac59ed88664cb6acc7f3",
+      "provenance_sha256": "7d05993e4b11664a3c44dbe7f101c031331fce0c7ba68482f719e279ea4a1623",
+      "weights": "zero-timing",
+      "refresh_deadline_misses": 0,
+      "max_quantum_ns": 482.95,
+      "roi_ms": 3.3833585,
+      "embed_us": 1.183,
+      "norm_us": 10.966,
+      "lm_head_ms": 2.64196,
+      "argmax_ms": 0.7291920000000001,
+      "dram_rd_mib": 0.59716796875,
+      "pim_burst_mib": 1039.5
+    },
+    {
+      "tag": "lmhead_pim_4ch_b2",
+      "mode": "pim_4ch",
+      "batch": 2,
+      "threads": 1,
+      "cores": 1,
+      "elf_sha256": "0927083da70d0affc0274ff0df4fce29edc231a1ab35ac59ed88664cb6acc7f3",
+      "provenance_sha256": "7d05993e4b11664a3c44dbe7f101c031331fce0c7ba68482f719e279ea4a1623",
+      "weights": "zero-timing",
+      "refresh_deadline_misses": 0,
+      "max_quantum_ns": 474.863,
+      "roi_ms": 4.295278000000001,
+      "embed_us": 2.877,
+      "norm_us": 20.277,
+      "lm_head_ms": 2.814074,
+      "argmax_ms": 1.457992,
+      "dram_rd_mib": 1.1910400390625,
+      "pim_burst_mib": 1039.5
+    },
+    {
+      "tag": "lmhead_pim_4ch_b3",
+      "mode": "pim_4ch",
+      "batch": 3,
+      "threads": 1,
+      "cores": 1,
+      "elf_sha256": "0927083da70d0affc0274ff0df4fce29edc231a1ab35ac59ed88664cb6acc7f3",
+      "provenance_sha256": "7d05993e4b11664a3c44dbe7f101c031331fce0c7ba68482f719e279ea4a1623",
+      "weights": "zero-timing",
+      "refresh_deadline_misses": 0,
+      "max_quantum_ns": 484.992,
+      "roi_ms": 6.440804,
+      "embed_us": 4.465,
+      "norm_us": 29.779,
+      "lm_head_ms": 4.219792,
+      "argmax_ms": 2.186711,
+      "dram_rd_mib": 1.78497314453125,
+      "pim_burst_mib": 1039.5
+    },
+    {
+      "tag": "lmhead_pim_4ch_b4",
+      "mode": "pim_4ch",
+      "batch": 4,
+      "threads": 1,
+      "cores": 1,
+      "elf_sha256": "0927083da70d0affc0274ff0df4fce29edc231a1ab35ac59ed88664cb6acc7f3",
+      "provenance_sha256": "7d05993e4b11664a3c44dbe7f101c031331fce0c7ba68482f719e279ea4a1623",
+      "weights": "zero-timing",
+      "refresh_deadline_misses": 0,
+      "max_quantum_ns": 484.054,
+      "roi_ms": 8.5860185,
+      "embed_us": 6.037,
+      "norm_us": 38.984,
+      "lm_head_ms": 5.625169,
+      "argmax_ms": 2.9157710000000003,
+      "dram_rd_mib": 2.37884521484375,
+      "pim_burst_mib": 1039.5
+    }
+  ],
+  "evidence": {
+    "lmhead_pim_4ch_b1": {
+      "artifacts": {
+        "summary.json": "3f9069dadfcb1c0747bf18e4d19ceeff494e183b619ea134fda4497ae727dac3",
+        "stats.txt": "42cff8612cee43bbf87386a002ce18afaedd452fb488597e7c32803b8ee53af3",
+        "config.ini": "68b2a2cfc8b894fcfa33ad29a90ba3fd6a6c1a3ec10e4dd748c9fd112159e6b3",
+        "guest.bin": "0bee85538b82fc97dd43b7a196a64178e29da1cd12aca283d671da527a6e57c3"
+      },
+      "channels": {
+        "receipt_sha256": "e786ca78d79db1dbd7afa3c6f148c874e66371280d0bb8b426a806d0faa7a39d",
+        "ticks": 3383358500,
+        "pimRefreshCount": [
+          1734,
+          1734,
+          1734,
+          1734
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          0,
+          45103,
+          74651,
+          74651
+        ],
+        "pimMaxQuantumTicks": [
+          482950,
+          482950,
+          482950,
+          482950
+        ],
+        "pimOpsSubmitted": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "pimChunksCompleted": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "pimQuantaCompleted": [
+          9250,
+          9250,
+          9250,
+          9250
+        ],
+        "pimMacOps": [
+          136249344,
+          136249344,
+          136249344,
+          136249344
+        ],
+        "pimWaitHostTicks": [
+          0,
+          0,
+          14545,
+          0
+        ],
+        "pimWaitRefreshTicks": [
+          895069476,
+          895069476,
+          895458696,
+          895069476
+        ],
+        "hostPktsBlockedByPim": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "bytesRead::total": [
+          156736,
+          156544,
+          156416,
+          156480
+        ],
+        "bytesWritten::total": [
+          15744,
+          16064,
+          15744,
+          15872
+        ],
+        "pimMatrixBytes": [
+          272498688,
+          272498688,
+          272498688,
+          272498688
+        ],
+        "pimDqTransferBytes": [
+          451520,
+          451520,
+          451520,
+          451520
+        ]
+      },
+      "guest": {
+        "mode": "pim_4ch",
+        "vocab": 152064,
+        "d": 3584,
+        "batch": 1,
+        "threads": 1,
+        "embed_us": 1.183,
+        "norm_us": 10.966,
+        "lm_head_us": 2641.96,
+        "argmax_us": 729.192,
+        "total_us": 3383.302,
+        "sink": 0,
+        "tokens": [
+          0
+        ]
+      },
+      "roi_begin_tick": 125305000,
+      "roi_end_tick": 3508663500,
+      "active_ticks": 2633828609,
+      "burst_bytes": 1089994752,
+      "partial_outputs": 437184,
+      "reduction_adds": 285120
+    },
+    "lmhead_pim_4ch_b2": {
+      "artifacts": {
+        "summary.json": "02138a56227dc83beda290422cf4d80408251e82572fb10fd67b001885c24d68",
+        "stats.txt": "bc92a9432928ec618ba5f74879b4ff57896832635dc45643c3a811ba3c043fbd",
+        "config.ini": "a6d3ac1a524e0b72af14924a0a4308ff11293751d08e7277e772123322ebdabe",
+        "guest.bin": "a17b575f925bb4281ce6c53096d856d0be5249a387b0002cdf8f13be84e4a377"
+      },
+      "channels": {
+        "receipt_sha256": "f57113c033a4d67a623a0787d0caff267e9e0745300de5a78ee14c93c0f93e26",
+        "ticks": 4295278000,
+        "pimRefreshCount": [
+          2202,
+          2202,
+          2202,
+          2202
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          0,
+          45103,
+          45103,
+          45103
+        ],
+        "pimMaxQuantumTicks": [
+          471776,
+          471776,
+          471776,
+          474863
+        ],
+        "pimOpsSubmitted": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "pimChunksCompleted": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "pimQuantaCompleted": [
+          9642,
+          9642,
+          9642,
+          9642
+        ],
+        "pimMacOps": [
+          272498688,
+          272498688,
+          272498688,
+          272498688
+        ],
+        "pimWaitHostTicks": [
+          0,
+          0,
+          0,
+          32268
+        ],
+        "pimWaitRefreshTicks": [
+          929667756,
+          929667756,
+          929667756,
+          929621117
+        ],
+        "hostPktsBlockedByPim": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "bytesRead::total": [
+          312576,
+          312192,
+          312064,
+          312064
+        ],
+        "bytesWritten::total": [
+          24704,
+          25088,
+          24704,
+          24832
+        ],
+        "pimMatrixBytes": [
+          272498688,
+          272498688,
+          272498688,
+          272498688
+        ],
+        "pimDqTransferBytes": [
+          903040,
+          903040,
+          903040,
+          903040
+        ]
+      },
+      "guest": {
+        "mode": "pim_4ch",
+        "vocab": 152064,
+        "d": 3584,
+        "batch": 2,
+        "threads": 1,
+        "embed_us": 2.877,
+        "norm_us": 20.277,
+        "lm_head_us": 2814.074,
+        "argmax_us": 1457.992,
+        "total_us": 4295.221,
+        "sink": 0,
+        "tokens": [
+          0,
+          0
+        ]
+      },
+      "roi_begin_tick": 145513500,
+      "roi_end_tick": 4440791500,
+      "active_ticks": 2799481424,
+      "burst_bytes": 1089994752,
+      "partial_outputs": 874368,
+      "reduction_adds": 570240
+    },
+    "lmhead_pim_4ch_b3": {
+      "artifacts": {
+        "summary.json": "34c9a7ff4ed7f7d9a312f57ec7e94acab07bedc241bfedef9a6b3ad93e169a6a",
+        "stats.txt": "d5834c49d62405160a3c765c5daac1ab7dac7ab9698f2303bf777bd0a86d4b24",
+        "config.ini": "57052d6895c862a76aa76232e4478d9d65d3431f5a725d3f0c2ae6423fc49c5d",
+        "guest.bin": "9bc44ca74af4ecdbfb420e6fcff013d27799d8e952c4ae04e9e15a41a5218a75"
+      },
+      "channels": {
+        "receipt_sha256": "c2363210c13015efadb092604c2a5d9bb02b94e11e042131ceb146cddc16a8cb",
+        "ticks": 6440804000,
+        "pimRefreshCount": [
+          3302,
+          3302,
+          3302,
+          3302
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          0,
+          77123,
+          46471,
+          74651
+        ],
+        "pimMaxQuantumTicks": [
+          484992,
+          484992,
+          484992,
+          484992
+        ],
+        "pimOpsSubmitted": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "pimChunksCompleted": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "pimQuantaCompleted": [
+          14462,
+          14462,
+          14462,
+          14462
+        ],
+        "pimMacOps": [
+          408748032,
+          408748032,
+          408748032,
+          408748032
+        ],
+        "pimWaitHostTicks": [
+          0,
+          0,
+          14545,
+          0
+        ],
+        "pimWaitRefreshTicks": [
+          1420085038,
+          1420085038,
+          1420022772,
+          1420085038
+        ],
+        "hostPktsBlockedByPim": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "bytesRead::total": [
+          468288,
+          467904,
+          467712,
+          467776
+        ],
+        "bytesWritten::total": [
+          33664,
+          34112,
+          33664,
+          33792
+        ],
+        "pimMatrixBytes": [
+          272498688,
+          272498688,
+          272498688,
+          272498688
+        ],
+        "pimDqTransferBytes": [
+          1354560,
+          1354560,
+          1354560,
+          1354560
+        ]
+      },
+      "guest": {
+        "mode": "pim_4ch",
+        "vocab": 152064,
+        "d": 3584,
+        "batch": 3,
+        "threads": 1,
+        "embed_us": 4.465,
+        "norm_us": 29.779,
+        "lm_head_us": 4219.792,
+        "argmax_us": 2186.711,
+        "total_us": 6440.747,
+        "sink": 0,
+        "tokens": [
+          0,
+          0,
+          0
+        ]
+      },
+      "roi_begin_tick": 165573000,
+      "roi_end_tick": 6606377000,
+      "active_ticks": 4198389313,
+      "burst_bytes": 1089994752,
+      "partial_outputs": 1311552,
+      "reduction_adds": 855360
+    },
+    "lmhead_pim_4ch_b4": {
+      "artifacts": {
+        "summary.json": "b8929549d69ef4e85cbe0199e75ba8f5c11cf73d0fc7c34d9000628e80b8fca1",
+        "stats.txt": "d6a23a9a93a94af7aafbb3f0fd490414074b4a59d02de90b5236d2546a1a500c",
+        "config.ini": "c2facd5e1640b0ab8e4683b550d0ccdb618979e85ff798b8408df9414a7db1f6",
+        "guest.bin": "6cbb2477a4bb538e543b25d10f3d3217351bd12db182c256807a5ad9f6dbf9f1"
+      },
+      "channels": {
+        "receipt_sha256": "a29663f668edb5de93acb9a65aecde342b77c4eef8ec6ef17fbcbff0be94fa23",
+        "ticks": 8586018500,
+        "pimRefreshCount": [
+          4404,
+          4404,
+          4404,
+          4404
+        ],
+        "pimRefreshDeadlineMisses": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pimMaxRefreshDelayTicks": [
+          5045,
+          74651,
+          77123,
+          74651
+        ],
+        "pimMaxQuantumTicks": [
+          484054,
+          484054,
+          484054,
+          484054
+        ],
+        "pimOpsSubmitted": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "pimChunksCompleted": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "pimQuantaCompleted": [
+          19282,
+          19282,
+          19282,
+          19282
+        ],
+        "pimMacOps": [
+          544997376,
+          544997376,
+          544997376,
+          544997376
+        ],
+        "pimWaitHostTicks": [
+          0,
+          0,
+          14545,
+          0
+        ],
+        "pimWaitRefreshTicks": [
+          1909926325,
+          1909926325,
+          1910321363,
+          1909926325
+        ],
+        "hostPktsBlockedByPim": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "bytesRead::total": [
+          624000,
+          623616,
+          623360,
+          623424
+        ],
+        "bytesWritten::total": [
+          42624,
+          43136,
+          42624,
+          42752
+        ],
+        "pimMatrixBytes": [
+          272498688,
+          272498688,
+          272498688,
+          272498688
+        ],
+        "pimDqTransferBytes": [
+          1806080,
+          1806080,
+          1806080,
+          1806080
+        ]
+      },
+      "guest": {
+        "mode": "pim_4ch",
+        "vocab": 152064,
+        "d": 3584,
+        "batch": 4,
+        "threads": 1,
+        "embed_us": 6.037,
+        "norm_us": 38.984,
+        "lm_head_us": 5625.169,
+        "argmax_us": 2915.771,
+        "total_us": 8585.961,
+        "sink": 0,
+        "tokens": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "roi_begin_tick": 185839500,
+      "roi_end_tick": 8771858000,
+      "active_ticks": 5596954373,
+      "burst_bytes": 1089994752,
+      "partial_outputs": 1748736,
+      "reduction_adds": 1140480
+    }
+  },
+  "sha256": "c7ceeb8aacbaf7eaeb172a61265b45e5f7baf7a00d31a7fc844701d8b64105ab"
+}

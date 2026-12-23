@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-from ace_compiler.framework import GEM5, build, read, run, write
+from ace_compiler.framework import GEM5, build, check_mapping, read, run, write
 
 TEST_CFG = {
     "model_type": "qwen2",
@@ -27,6 +27,13 @@ TEST_CFG = {
 }
 
 
+TEST_REQUESTS = [
+    {"id": 1, "arrival_epoch": 0, "prompt": [i % 64 for i in range(64)], "max_new_tokens": 4},
+    {"id": 2, "arrival_epoch": 0, "prompt": [(i + 5) % 64 for i in range(64)], "max_new_tokens": 4},
+    {"id": 3, "arrival_epoch": 1, "prompt": [(i + 11) % 64 for i in range(64)], "max_new_tokens": 3},
+]
+
+
 class Patch0018Tests(unittest.TestCase):
     @unittest.skipUnless(os.getenv("ACE_TEST_PATCH_0018"), "set ACE_TEST_PATCH_0018=1 to run gem5 O3 checks")
     def test_contention_control_zero_ulp_and_multicore_overlap(self):
@@ -35,23 +42,19 @@ class Patch0018Tests(unittest.TestCase):
             cfg_p = root / "cfg.json"
             req_p = root / "req.json"
             write(cfg_p, TEST_CFG)
-            write(req_p, [
-                {"id": 1, "arrival_epoch": 0, "prompt": [i % 64 for i in range(64)], "max_new_tokens": 4},
-                {"id": 2, "arrival_epoch": 0, "prompt": [(i + 5) % 64 for i in range(64)], "max_new_tokens": 4},
-                {"id": 3, "arrival_epoch": 1, "prompt": [(i + 11) % 64 for i in range(64)], "max_new_tokens": 3},
-            ])
+            write(req_p, TEST_REQUESTS)
             bundle = root / "bundle"
             build(cfg_p, None, bundle, placement="shared", fast_runtime=True, tail_tiles=True,
                   tensor_parallel=4)
             base = run(bundle, req_p, root / "legacy", slots=3, decode_batch=2, policy="cross",
                        engine="gem5", verify=True, prefill_threads=4, decode_thread=True,
                        num_cores=5, private_l2=True, pim_detail=True, pim_quantum_divisor=8,
-                       pim_cacheable_io=True, simulator=GEM5)
+                       pim_cacheable_io=True, simulator=GEM5, stable_argv=True)
             opt = run(bundle, req_p, root / "p018", slots=3, decode_batch=2, policy="cross",
                       engine="gem5", verify=True, prefill_threads=4, decode_thread=True,
                       num_cores=5, private_l2=True, pim_detail=True, pim_quantum_divisor=8,
                       pim_cacheable_io=True, pim_host_turn_ns=200.0, pim_rank_stagger=True,
-                      simulator=GEM5)
+                      simulator=GEM5, stable_argv=True)
             # Bit-for-bit numerical identity & zero refresh misses
             self.assertTrue(base["verified"] and opt["verified"])
             self.assertEqual(base["output_sha256"], opt["output_sha256"])
@@ -65,10 +68,21 @@ class Patch0018Tests(unittest.TestCase):
             # Multicore overlap fix: true Prefill x PIM overlap must be substantial (>20% of active window)
             rc_opt = opt["device"]["ring_counters"]
             self.assertGreater(rc_opt["pimPrefillOverlapTicks"] / rc_opt["pimActiveWindowTicks"], 0.20)
-            # Contention control must trigger host-turn / rank-stagger arbitration without hurting timing or correctness
+            # Different directory lengths perturb the SE guest stack and the
+            # controller state at ROI entry. Require the exact same workload.
             sum_base = read(root / "legacy/gem5-cross/gem5/summary.json")
             sum_opt = read(root / "p018/gem5-cross/gem5/summary.json")
             bm, om = sum_base["roi_metrics"], sum_opt["roi_metrics"]
+            self.assertEqual(sum_base["guest_args"], sum_opt["guest_args"])
+            self.assertEqual(sum_base["guest_args"][-3:], ["../../bundle/weights.bin", "batch.bin", "actual.bin"])
+            self.assertEqual(sum_opt["pim_host_turn_ns"], 200.0)
+            self.assertTrue(sum_opt["pim_rank_stagger"])
+            self.assertGreater(om["pim_host_turns"], 0)
+            self.assertEqual(bm["pim_rank_stagger_defers"], 0)
+            self.assertEqual(base["device"]["pim_macs"], opt["device"]["pim_macs"])
+            with self.assertRaisesRegex(ValueError, "arbitration mismatch"):
+                check_mapping(root/"p018/gem5-cross/gem5", dict(sum_opt, pim_host_turn_ns=0),
+                              dict(opt["memory"], pim_host_turn_ns=0))
             print(f"\n  [Patch0018 test] legacy: roi={sum_base['roi_us']:.1f}us blk={bm['host_pkts_blocked_by_pim']} "
                   f"rconf={bm['pim_row_conflicts_caused']} ovlp={base['device']['ring_counters']['pimPrefillOverlapTicks']/1e6:.1f}us",
                   flush=True)

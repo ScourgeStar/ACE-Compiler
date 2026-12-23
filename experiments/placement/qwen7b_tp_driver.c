@@ -1,15 +1,16 @@
-/* Real Qwen2.5-7B 2-Layer Tensor-Parallel & Multi-Batch Decode Profiling Driver.
+/* Qwen2.5-7B 2-layer shape-only TP & multi-batch Decode timing fixture.
  *
  * Executes production ace_tensor_phase() / ace_prefill_slice_phase_a/b() /
- * ace_msplit_attention() / ace_msplit_finish() kernels on authentic 932 MiB
- * Qwen2.5-7B BF16 weights (H=3584, D_ff=18944, 28Q/4KV, d_h=128) inside
+ * ace_msplit_attention() / ace_msplit_finish() kernels on zero BF16
+ * projection weights (H=3584, D_ff=18944, 28Q/4KV, d_h=128) inside
  * WORKBEGIN..WORKEND with nanosecond per-phase and barrier-wait attribution.
  *
  * Usage:
  *   qwen7b_tp_driver MODE M B S_KV POS_OFFSET P_THREADS D_THREAD ATTN_ORDER DEC_BATCHES WINDOW_BYTES
  *   MODE:       prefill | decode | serial | cross
  *   ATTN_ORDER: fused | contiguous | zigzag  (4x1 only; TP grids always fused)
- *   DEC_BATCHES: 1 (whole-chunk) or 2 (K=1, 1 full 2L Decode batch per Prefill layer)
+ *   DEC_BATCHES: disjoint B-request batches, each advancing a single token
+ *   through all layers at S_KV. Sampling and embedding are outside this fixture.
  */
 #define _POSIX_C_SOURCE 200112L
 #include "ace/Runtime/ace_addressed_pim.h"
@@ -25,6 +26,7 @@
 #include "plan.h"
 
 #include <inttypes.h>
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -34,11 +36,25 @@
 
 #define ACE_BARRIER_SPIN_LIMIT 8192u
 
+static unsigned value(const char *s, unsigned limit) {
+    char *end;
+    errno = 0;
+    unsigned long v = strtoul(s, &end, 10);
+    if (errno || !*s || *end || *s == '-' || v > limit) {
+        fprintf(stderr, "Invalid driver argument: %s\n", s);
+        exit(2);
+    }
+    return (unsigned)v;
+}
+
 static void *alloc_lazy64(size_t bytes) {
     size_t sz = (bytes + 63u) & ~(size_t)63u;
     if (!sz) sz = 64u;
     void *p = NULL;
     if (posix_memalign(&p, 64, sz) != 0) abort();
+#ifndef ACE_GEM5_DOORBELL
+    memset(p, 0, sz);
+#endif
     return p;
 }
 
@@ -161,18 +177,22 @@ static void init_matrix(ctx_t *c, uint16_t **rm, uint16_t **vnni,
 static void run_decode_range(ctx_t *c, ace_decode_batch_t *batch,
                              unsigned l0, unsigned l1, unsigned reps) {
     batch->count = c->b_dec;
+    /* A skew boundary can separate two layer ranges by several batches.
+     * Only per-layer scratch is recycled. Keep all B*reps hidden states
+     * and KV histories live until the last layer has finished. */
     for (unsigned rep = 0; rep < reps; ++rep) {
         for (unsigned l = l0; l < l1; ++l) {
 #if ACE_COLORED_LAYERS
             c->dev.mask = ace_layer_channels[l];
 #endif
             for (unsigned j = 0; j < c->b_dec; ++j) {
-                size_t off = (size_t)j * c->d;
+                unsigned slot = rep * c->b_dec + j;
+                size_t off = (size_t)slot * c->d;
                 c->steps[j] = (ace_decode_progress_t){
                     .cfg = &c->cfg, .weights = c->layers + l, .ws = c->dec_ws + j,
-                    .dev = &c->dev, .kv = c->cache + (size_t)j * c->l + l,
-                    .owner = ((uint64_t)(j + 1u) << 32) | l,
-                    .pos = c->s_kv + rep,
+                    .dev = &c->dev, .kv = c->cache + (size_t)slot * c->l + l,
+                    .owner = ((uint64_t)(slot + 1u) << 32) | l,
+                    .pos = c->s_kv,
                     .input = c->dec[l % 2] + off, .output = c->dec[1 - l % 2] + off,
                     .scores = c->scores, .prob = c->prob,
                     .program = ace_program_commands,
@@ -429,24 +449,33 @@ int main(int argc, char **argv) {
     c.kt32 = model_m32_get_kernel_table();
     c.kt16 = model_m16_get_kernel_table();
 #endif
-    c.chunk_m     = (uint32_t)strtoul(argv[2], NULL, 10);
-    c.b_dec       = (uint32_t)strtoul(argv[3], NULL, 10);
-    c.s_kv        = (uint32_t)strtoul(argv[4], NULL, 10);
-    c.pos_offset  = (uint32_t)strtoul(argv[5], NULL, 10);
-    c.p_threads   = (uint32_t)strtoul(argv[6], NULL, 10);
-    c.d_thread    = (int)strtol(argv[7], NULL, 10);
+    c.chunk_m     = value(argv[2], 64);
+    c.b_dec       = value(argv[3], 64);
+    c.s_kv        = value(argv[4], ACE_MAX_POSITIONS);
+    c.pos_offset  = value(argv[5], ACE_MAX_POSITIONS);
+    c.p_threads   = value(argv[6], 8);
+    c.d_thread    = value(argv[7], 1);
     const char *ao = argv[8];
     c.attn_order  = !strcmp(ao, "zigzag") ? 2 : (!strcmp(ao, "contiguous") ? 1 : 0);
-    c.dec_batches = (uint32_t)strtoul(argv[9], NULL, 10);
-    if (c.dec_batches == 0u) c.dec_batches = 1u;
+    c.dec_batches = value(argv[9], 64);
     size_t window_bytes = (size_t)strtoull(argv[10], NULL, 10);
+    if (!c.chunk_m || !c.s_kv || !c.b_dec || !c.dec_batches ||
+        !c.p_threads || (c.p_threads & (c.p_threads-1u)) ||
+        c.pos_offset + c.chunk_m > ACE_MAX_POSITIONS ||
+        (!strcmp(mode, "cross") && !c.d_thread) ||
+        (strcmp(mode, "prefill") && strcmp(mode, "decode") &&
+         strcmp(mode, "serial") && strcmp(mode, "cross"))) return 2;
+#ifdef ACE_TENSOR_PARALLEL
+    if (c.p_threads % ACE_TENSOR_PARALLEL || c.p_threads % ACE_FFN_TENSOR_PARALLEL) return 2;
+#endif
+    const unsigned slots = c.b_dec * c.dec_batches;
 
     c.d  = (uint32_t)c.cfg.hidden_size;
     c.kv = (uint32_t)(c.cfg.num_kv_heads * c.cfg.head_dim);
     c.f  = (uint32_t)c.cfg.intermediate_size;
     c.l  = (uint32_t)c.cfg.num_layers;
-    uint32_t max_rows = (c.pos_offset + c.chunk_m > c.s_kv + c.dec_batches + 16u)
-                        ? (c.pos_offset + c.chunk_m) : (c.s_kv + c.dec_batches + 16u);
+    uint32_t max_rows = (c.pos_offset + c.chunk_m > c.s_kv + 17u)
+                        ? (c.pos_offset + c.chunk_m) : (c.s_kv + 17u);
     c.stride = (max_rows + 64u) & ~1u;
 
     unsigned vcap = c.f > c.d ? c.f : c.d;
@@ -465,16 +494,20 @@ int main(int argc, char **argv) {
     if (pv_e > ry_elems) ry_elems = pv_e;
 
     ace_addressed_init_window(&c.dev, ACE_PLAN_PIM_CHANNEL_MASK, vcap, window_bytes);
+    window_bytes = c.dev.window_bytes;
     ace_ring_init_buffers(&c.dev, rx_elems, ry_elems);
 
     size_t mat_bytes = 2ULL * c.d * (2ULL * c.d + 2ULL * c.kv + 3ULL * c.f);
     size_t hist_bytes = 4ULL * c.stride * c.kv;
+    size_t per_layer = mat_bytes + (size_t)slots * hist_bytes;
 #if ACE_COLORED_LAYERS
     size_t base_vec = c.dev.used;
     size_t half_win = window_bytes / 2u;
-    unsigned g0 = (c.l + 1u) / 2u;
-    size_t need0 = base_vec + (size_t)g0 * (mat_bytes + (size_t)c.b_dec * hist_bytes);
-    size_t need1 = (size_t)(c.l - g0) * (mat_bytes + (size_t)c.b_dec * hist_bytes);
+    unsigned g0 = 0;
+    for (unsigned l = 0; l < c.l; ++l)
+        if (((l / ACE_GROUP_SIZE) & 1u) == 0) ++g0;
+    size_t need0 = base_vec + (size_t)g0 * per_layer;
+    size_t need1 = (size_t)(c.l - g0) * per_layer;
     if (need0 > half_win || need1 > half_win) {
         fprintf(stderr, "qwen7b_tp_driver: half_win %zu too small\n", half_win);
         return 2;
@@ -483,6 +516,14 @@ int main(int argc, char **argv) {
     c.end[0] = half_win;
     c.cursor[1] = half_win;
     c.end[1] = window_bytes;
+#else
+    if (c.l * per_layer > window_bytes - c.dev.used) {
+        fprintf(stderr, "qwen7b_tp_driver: PIM window too small for %u independent requests\n", slots);
+        return 2;
+    }
+#endif
+#ifndef ACE_GEM5_DOORBELL
+    memset(c.dev.base, 0, window_bytes);
 #endif
 
     c.layers = (ace_layer_weights_t *)calloc(c.l, sizeof(*c.layers));
@@ -534,10 +575,12 @@ int main(int argc, char **argv) {
 
     for (int i = 0; i < 2; ++i) {
         c.pre[i] = (float *)alloc_lazy64((size_t)64 * c.d * 4u);
-        c.dec[i] = (float *)alloc_lazy64((size_t)c.b_dec * c.d * 4u);
+        c.dec[i] = (float *)alloc_lazy64((size_t)slots * c.d * 4u);
     }
+    memset(c.pre[0], 0, (size_t)64 * c.d * sizeof(float));
+    memset(c.dec[0], 0, (size_t)slots * c.d * sizeof(float));
     for (unsigned j = 0; j < c.chunk_m; ++j) c.pre[0][(size_t)j * c.d] = 0.25f;
-    for (unsigned j = 0; j < c.b_dec; ++j) c.dec[0][(size_t)j * c.d] = 0.25f;
+    for (unsigned j = 0; j < slots; ++j) c.dec[0][(size_t)j * c.d] = 0.25f * (j + 1u);
 
     c.scores = (float *)ace_aligned64_alloc((size_t)c.stride * 4u, 0);
     c.prob   = (uint16_t *)ace_aligned64_alloc((size_t)c.stride * 2u, 0);
@@ -550,7 +593,7 @@ int main(int argc, char **argv) {
 
     size_t kv_plane_bytes = (size_t)c.stride * c.kv * 2u;
     c.prefix = (ace_prefill_prefix_t *)calloc(c.l, sizeof(*c.prefix));
-    c.cache  = (ace_pim_cache_t *)calloc((size_t)c.b_dec * c.l, sizeof(*c.cache));
+    c.cache  = (ace_pim_cache_t *)calloc((size_t)slots * c.l, sizeof(*c.cache));
     for (unsigned l = 0; l < c.l; ++l) {
         c.prefix[l] = (ace_prefill_prefix_t){
             .k = (uint16_t *)alloc_lazy64(kv_plane_bytes),
@@ -561,7 +604,7 @@ int main(int argc, char **argv) {
 #if ACE_COLORED_LAYERS
     c.dev.used = window_bytes;
 #endif
-    for (unsigned j = 0; j < c.b_dec; ++j) {
+    for (unsigned j = 0; j < slots; ++j) {
         for (unsigned l = 0; l < c.l; ++l) {
             ace_pim_cache_t *p = c.cache + (size_t)j * c.l + l;
             *p = (ace_pim_cache_t){
@@ -684,14 +727,26 @@ int main(int argc, char **argv) {
         pthread_join(c.dec_th, NULL);
     }
 
+    /* Zero projections leave each distinct residual intact. Check it after
+     * the ROI along with one KV append per request per layer. */
+    const unsigned decoded = strcmp(mode, "prefill") ? slots : 0;
+    for (unsigned j = 0; j < decoded; ++j) {
+        if (c.dec[c.l % 2][(size_t)j * c.d] != 0.25f * (j + 1u)) abort();
+        for (unsigned l = 0; l < c.l; ++l) {
+            ace_pim_cache_t *p = c.cache + (size_t)j * c.l + l;
+            if (p->owner != (((uint64_t)(j + 1u) << 32) | l) || p->rows != c.s_kv + 1u)
+                abort();
+        }
+    }
     printf("ACE_TP_JSON {\"mode\":\"%s\",\"m\":%u,\"b\":%u,\"s_kv\":%u,\"pos_offset\":%u,"
            "\"p_threads\":%u,\"d_thread\":%d,\"attn_order\":\"%s\",\"dec_batches\":%u,"
+           "\"independent_decode_requests\":%u,"
            "\"norm_us\":%.3f,\"qkv_us\":%.3f,\"attn_o_us\":%.3f,\"reduce_o_us\":%.3f,"
            "\"ffn_us\":%.3f,\"reduce_down_us\":%.3f,\"barrier_us\":%.3f,"
            "\"prefill_us\":%.3f,\"decode_us\":%.3f,\"prefill_ovlp_ticks\":%" PRIu64
            ",\"commands\":%" PRIu64 ",\"sink\":%.4f}\n",
            mode, c.chunk_m, c.b_dec, c.s_kv, c.pos_offset, c.p_threads, c.d_thread, ao,
-           c.dec_batches,
+           c.dec_batches, decoded,
            c.prof.norm_ticks / 1e6, c.prof.qkv_ticks / 1e6, c.prof.attn_o_ticks / 1e6,
            c.prof.reduce_o_ticks / 1e6, c.prof.ffn_ticks / 1e6, c.prof.reduce_down_ticks / 1e6,
            c.prof.barrier_wait_ticks / 1e6, c.prof.total_prefill_ticks / 1e6,

@@ -1,9 +1,9 @@
-"""P2 #5: Real gem5 O3 Runtime Dynamic K_eff (TTFT/TPOT-Aware Adaptive Slicing) Benchmark.
+"""Historical five-core O3 comparison of fixed and feedback-controlled slices.
 
-Evaluates the C runtime closed-form dynamic slice controller (--tpot-slo-ns / --ttft-slo-ns
-/ --slice-coarse) against fixed slicing (K=0/8, K=4, K=2) and Serial on a realistic
-multi-phase arrival burst (cold Prefill phase -> heavy concurrent Prefill x B=4 Decode burst
--> quiet tail) in real 5-core gem5 O3 with Patch 0018 contention control.
+The H256 eight-layer workload uses zero weights and quantum divisor eight.
+Host-turn windows, stagger and dual row buffers remain disabled.
+Use an empty output directory. This driver reuses existing bundles and
+result.json files by path without validating their provenance.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed

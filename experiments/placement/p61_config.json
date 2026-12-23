@@ -1,0 +1,18 @@
+{
+  "model_type": "qwen2",
+  "model_name": "P61-4L-H128-TP4",
+  "hidden_size": 128,
+  "num_attention_heads": 4,
+  "num_key_value_heads": 4,
+  "head_dim": 32,
+  "intermediate_size": 256,
+  "num_hidden_layers": 4,
+  "vocab_size": 128,
+  "max_position_embeddings": 256,
+  "tie_word_embeddings": false,
+  "rms_norm_eps": 1e-06,
+  "rope_theta": 10000.0,
+  "qkv_bias": true,
+  "torch_dtype": "bfloat16",
+  "hidden_act": "silu"
+}

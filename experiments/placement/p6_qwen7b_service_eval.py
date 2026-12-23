@@ -1,25 +1,17 @@
-"""P2 #6: Full Qwen2.5-7B 28-Layer Service-Level Paper Baseline & P6 Co-Design Evaluation.
+"""Rebuild P6 analytical service estimates or compare them with the archive.
 
-Strictly separates:
-  (A) Direct measured 2-layer Qwen2.5-7B O3 & direct full-vocab lm_head (V=152,064) O3 results.
-  (B) Projected 28-layer (14x 2L + direct measured lm_head) service-level Azure Code/Conv
-      and P5 unseen holdout (1,200 requests, rows 1400..1600) tables across all paper baselines:
-        1. CPU-AVX512 (4P, Serial)
-        2. CPU-ACE16 (4P, Serial)
-        3. Full 2+2 (4P+1D, 1x4, K=4 Cross, 2.0x weights)
-        4. Staggered G-half (4P+1D, 1x4, K=4 Cross, 1.0x weights)
-        5. Selective 12.5% (4P+1D, 1x4, K=4 Cross, 1.125x weights)
-        6. P3 Shared 4x1 (4P+1D, K=0 Cross)
-        7. P4 Shared 1x4 (4P+1D, K=4 Cross)
-        8. P5 Shared 2x4 (8P+1D, K=4 Cross)
-        9. P6 Shared Hybrid-8P (8P+1D, Attn 2x4 + FFN 1x8, Single-RB, Fixed K=4 Cross)
-       10. P6 Shared Hybrid-8P + Dynamic K_eff (8P+1D, Single-RB, P1 Async)
-       11. P6 Shared Hybrid-8P + Dual-RB Co-Design + Dynamic K_eff (8P+1D, Zero-PREA Ceiling)
+All simulations use the same queue, head accounting, energy assumptions and
+partial-slice overhead. Historical controls and hardware sensitivities are
+identified separately from the P6 serial versus cross-request comparison.
 """
 import argparse
+from collections import Counter
+from functools import lru_cache
+import hashlib
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -27,336 +19,277 @@ sys.path.insert(0, str(ROOT / "python"))
 sys.path.insert(0, str(HERE))
 
 from ace_compiler import deployment
-from ace_compiler.framework import read, write
+from ace_compiler.framework import read, require
 from ace_compiler.weights import normalize_config
 import p3_qwen7b_azure_sim as p3
 import p4_qwen7b_azure_eval as p4
 import p5_trace_tuning as p5
 import p6_adaptive_tuning as p6t
 
+ARCHIVE = HERE / "p6_qwen7b_service_eval.json"
+HISTORICAL = ("p3_qwen7b_summary", "p4_7b_tp_baseline", "p4_7b_tp_opt",
+              "p4_7b_shape_calibration", "p5_7b_pairs")
+V2 = ("p6_7b_p0_contention_v2", "p6_7b_p2_7b_anchors")
+SLO = {"code": (120., 0.500), "conv": (60., 0.400)}
+STRESS = {"code": (0.008, 0.016, 0.024), "conv": (0.014, 0.024, 0.036)}
+FIRST = {"code": (0.016, 0.024, 0.032), "conv": (0.024, 0.036, 0.048)}
 
-def _load_opt(path: Path):
-    return read(path) if path and path.is_file() else []
+
+def index(rows):
+    result = {r["tag"]: r for r in rows}
+    require(len(result) == len(rows), "duplicate calibration tag")
+    return result
 
 
-def _cost_row(r):
+def cost(table, tag, mode, *, m=64, pos=0, b=4, kv=128, dual=False):
+    r = table.get(tag, {})
+    require(all(r.get(k) == v for k, v in dict(
+        placement="shared", mode=mode, m=m, b=b, s_kv=kv, pos_offset=pos,
+        dec_batches=1, refresh_deadline_misses=0, tp=4,
+        sim_extra=["--pim-dual-row-buffer"] if dual else []).items()),
+        f"invalid or missing single-batch anchor {tag}")
+    require((r["grid"], r["ffn_tp"], r["num_cores"]) ==
+            (("1x4", 4, 5) if mode == "decode" and b == 4 else
+             ("2x4+ffn1x8", 8, 8 if mode == "prefill" else 9)),
+            f"wrong grid in {tag}")
     return p4._cost(r)
 
 
+def hybrid_curves(v2, prior):
+    """Use one simulator generation for the P6 Decode curve and overlap.
+
+    B1..3 have a single measured S128 point each. Estimate the KV increment
+    per request from B4 on the same simulator, preserving all observations.
+    """
+    base = {b: cost(v2, f"anc_dec_shared_b{b}_s128", "decode", b=b) for b in (1, 2, 3)}
+    base[4] = cost(v2, "dec_v2_b4_s128_legacy", "decode")
+    high = cost(v2, "dec_v2_b4_s2048_legacy", "decode", kv=2048)
+    delta = [a-b for a, b in zip(high, base[4])]
+    require(min(delta) >= 0 and all(base[b][0] <= base[b+1][0] for b in (1, 2, 3)),
+            "nonmonotone Decode calibration")
+    dec = {(b, 128): v for b, v in base.items()}
+    dec[4, 2048] = high
+    for b in (1, 2, 3):
+        dec[b, 2048] = tuple(x + dx*b/4 for x, dx in zip(base[b], delta))
+
+    pre = {(64, 0): cost(v2, "pre_v2_hyb8p_m64_pos0", "prefill")[:2]}
+    single = []
+    for m, b in ((64, 1), (64, 2), (64, 3), (32, 4), (16, 4)):
+        ser, cross = [cost(v2, f"anc_hyb8p_m{m}_b{b}_s128_{policy}", policy, m=m, b=b)
+                      for policy in ("serial", "cross")]
+        local = tuple(x-y for x, y in zip(ser[:2], base[b][:2]))
+        require(min(local) > 0, "serial-minus-decode must leave positive Prefill work")
+        if m != 64:
+            pre[m, 0] = local
+        eff = (ser[0]-cross[0])/min(local[0], base[b][0])
+        require(eff <= 1, "impossible overlap")
+        single.append((m, 0, b, 128, eff))
+
+    # The two position probes are paired within the older 8P reuse suite.
+    # Transfer only their incremental context cost, never the base latency.
+    lo, hi = [cost(prior, f"pre_hyb8p_m64_pos{pos}", "prefill", pos=pos) for pos in (0, 512)]
+    increase = [a-b for a, b in zip(hi[:2], lo[:2])]
+    require(min(increase) >= 0, "invalid context cost")
+    for m in (16, 32, 64):
+        pre[m, 512] = tuple(x + dx*m/64 for x, dx in zip(pre[m, 0], increase))
+
+    # Optimistic hardware sensitivity. Isolate the overlap effect by keeping
+    # the same standalone costs and computing efficiency from Dual-RB probes.
+    dual = []
+    for kv, tag in ((128, "pair_hyb8p_b4_db1_cross_drb"), (2048, "pair_hyb8p_b4_s2048_cross_drb")):
+        d = cost(v2, f"dec_v2_b4_s{kv}_drb", "decode", kv=kv, dual=True)[0]
+        c = cost(v2, tag, "cross", kv=kv, dual=True)[0]
+        p = pre[64, 0][0]
+        eff = (p+d-c)/min(p, d)
+        require(eff <= 1, "impossible Dual-RB overlap")
+        dual.append((kv, eff))
+    return p4._curves(pre), p4._curves(dec), single, dual
+
+
 def build_p6_systems():
-    """Assemble full P3/P4/P5 + P6 calibrated 28-layer system models from archived O3 JSONs."""
-    from tempfile import TemporaryDirectory
-    p4_shape = HERE / "p4_7b_shape_calibration.json"
-    p5_pairs = HERE / "p5_7b_pairs.json"
-    if p4_shape.is_file() and p5_pairs.is_file():
-        with TemporaryDirectory() as tmp:
-            comb = Path(tmp) / "p5_combined_53.json"
-            comb.write_text(json.dumps(read(p4_shape) + read(p5_pairs)), encoding="utf-8")
-            systems = p4.build_p4_calibration(
-                HERE / "p3_qwen7b_summary.json",
-                HERE / "p4_7b_tp_baseline.json",
-                HERE / "p4_7b_tp_opt.json",
-                comb,
-            )
-    else:
-        systems = p4.build_p4_calibration(
-            HERE / "p3_qwen7b_summary.json",
-            HERE / "p4_7b_tp_baseline.json",
-            HERE / "p4_7b_tp_opt.json",
-        )
-    p0_reuse = _load_opt(HERE / "p6_7b_p0_8p_reuse.json")
-    p0_cont = _load_opt(HERE / "p6_7b_p0_contention.json")
-    p0_cont2 = _load_opt(HERE / "p6_7b_p0_contention_v2.json")
-    p2_anc = _load_opt(HERE / "p6_7b_p2_7b_anchors.json")
-    lmhead_rows = _load_opt(HERE / "p6_7b_lmhead.json")
-
-    by_tag = {}
-    for src in (p0_reuse, p0_cont, p0_cont2, p2_anc):
-        for r in src:
-            by_tag[r["tag"]] = r
-
-    # Measured full-vocab lm_head (V=152,064, H=3,584 = 1,039.5 MiB) overhead per step
-    lmhead_pim_b1_s = 0.0
-    lmhead_pim_b4_s = 0.0
-    lmhead_cpu_8c_s = 0.0
-    for r in lmhead_rows:
-        if r["tag"] == "lmhead_pim_4ch_b1":
-            lmhead_pim_b1_s = r["roi_ms"] / 1e3
-        elif r["tag"] == "lmhead_pim_4ch_b4":
-            lmhead_pim_b4_s = r["roi_ms"] / 1e3
-        elif r["tag"] == "lmhead_cpu_8c_b1":
-            lmhead_cpu_8c_s = r["roi_ms"] / 1e3
-
-    # Ensure P5 2x4 baseline ALSO gets its measured single-batch overlap from P6/P5 (100% fair!)
-    if not systems["p4_opt_2x4_k4_crs"]["overlap"]:
-        if "pair_2x4_db1_serial" in by_tag and "pair_2x4_db1_cross" in by_tag:
-            s2 = _cost_row(by_tag["pair_2x4_db1_serial"])[0]
-            c2 = _cost_row(by_tag["pair_2x4_db1_cross"])[0]
-            d2 = p4._decode(systems["p4_opt_2x4_k4_crs"]["decode"], 4, 128)[0]
-            eff2 = max(0.0, min(1.0, (s2 - c2) / min(s2 - d2, d2)))
-            systems["p4_opt_2x4_k4_crs"] = dict(systems["p4_opt_2x4_k4_crs"], overlap=[(64, 0, 4, 128, eff2)])
-
-    # Build Hybrid-8P base system cloned from p4_opt_2x4_k4_crs with exact measured P6 curves
-    base_2x4 = systems["p4_opt_2x4_k4_crs"]
-    pre_hyb = {}
-    for m in (64, 32, 16):
-        t_pos0 = f"pre_hyb8p_m{m}_pos0"
-        if m == 64 and "pre_v2_hyb8p_m64_pos0" in by_tag:
-            t_pos0 = "pre_v2_hyb8p_m64_pos0"
-        if t_pos0 in by_tag:
-            pre_hyb[(m, 0)] = _cost_row(by_tag[t_pos0])[:2]
-    if "pre_hyb8p_m64_pos512" in by_tag:
-        pre_hyb[(64, 512)] = _cost_row(by_tag["pre_hyb8p_m64_pos512"])[:2]
-
-    # Decode curves: start from P5 shared decode, update with P1#3/P6 measured points if present
-    dec_shared = {k: list(v) for k, v in base_2x4["decode"].items()}
-    dec_p1 = {}
-    for b in (1, 2, 3, 4):
-        for s_kv in (128, 2048):
-            tag = f"anc_dec_shared_b{b}_s{s_kv}"
-            if tag in by_tag:
-                dec_p1[(b, s_kv)] = _cost_row(by_tag[tag])
-    if "dec_v2_b4_s128_legacy" in by_tag:
-        dec_p1[(4, 128)] = _cost_row(by_tag["dec_v2_b4_s128_legacy"])
-    if "dec_v2_b4_s2048_legacy" in by_tag:
-        dec_p1[(4, 2048)] = _cost_row(by_tag["dec_v2_b4_s2048_legacy"])
-    if dec_p1:
-        # Merge into P5 curves
-        merged = {}
-        for b_s, pts in dec_shared.items():
-            for pt in pts:
-                merged[(int(b_s), pt[0])] = tuple(pt[1:])
-        merged.update(dec_p1)
-        dec_curves_hyb = p4._curves(merged)
-    else:
-        dec_curves_hyb = dec_shared
-
-    def compute_eff(ser_tag, crs_tag, b, kv, dec_tag_override=None):
-        if ser_tag not in by_tag or crs_tag not in by_tag:
-            return None
-        ser_s = _cost_row(by_tag[ser_tag])[0]
-        crs_s = _cost_row(by_tag[crs_tag])[0]
-        if dec_tag_override and dec_tag_override in by_tag:
-            dec_s = _cost_row(by_tag[dec_tag_override])[0]
-        else:
-            dec_s = p4._decode(dec_curves_hyb, b, kv)[0]
-        poss = min(ser_s - dec_s, dec_s)
-        if poss <= 0:
-            return None
-        return max(0.0, min(1.0, (ser_s - crs_s) / poss))
-
-    # Single-RB Hybrid-8P overlap anchors (strict matched-provenance denominators!)
-    ovlp_single_rb = []
-    for (m, pos, b, kv, ser_t, crs_t, dec_t) in (
-        (64, 0, 4, 128,  "pair_hyb8p_b4_db1_serial",      "pair_hyb8p_b4_db1_cross_legacy",   "dec_b4_s128_legacy"),
-        (64, 0, 4, 2048, "pair_hyb8p_b4_s2048_serial",    "pair_hyb8p_b4_s2048_cross_legacy", "dec_b4_s2048_legacy"),
-        (64, 0, 1, 128,  "anc_hyb8p_m64_b1_s128_serial",  "anc_hyb8p_m64_b1_s128_cross",      "anc_dec_shared_b1_s128"),
-        (64, 0, 2, 128,  "anc_hyb8p_m64_b2_s128_serial",  "anc_hyb8p_m64_b2_s128_cross",      "anc_dec_shared_b2_s128"),
-        (64, 0, 3, 128,  "anc_hyb8p_m64_b3_s128_serial",  "anc_hyb8p_m64_b3_s128_cross",      "anc_dec_shared_b3_s128"),
-        (32, 0, 4, 128,  "anc_hyb8p_m32_b4_s128_serial",  "anc_hyb8p_m32_b4_s128_cross",      "dec_v2_b4_s128_legacy"),
-        (16, 0, 4, 128,  "anc_hyb8p_m16_b4_s128_serial",  "anc_hyb8p_m16_b4_s128_cross",      "dec_v2_b4_s128_legacy"),
+    names = (*HISTORICAL, *V2, "p6_7b_p0_8p_reuse", "p6_7b_lmhead")
+    sources = {s: HERE / (s + ".json") for s in names}
+    with TemporaryDirectory() as tmp:
+        combined = Path(tmp) / "historical.json"
+        combined.write_text(json.dumps(read(sources[HISTORICAL[3]]) + read(sources[HISTORICAL[4]])),
+                            encoding="utf-8")
+        systems = p4.build_p4_calibration(*(sources[s] for s in HISTORICAL[:3]), combined)
+    v2 = index([row for name in V2 for row in read(sources[name])])
+    pre, dec, single, dual = hybrid_curves(v2, index(read(sources["p6_7b_p0_8p_reuse"])))
+    head_rows = read(sources["p6_7b_lmhead"])
+    heads = p6t.head_costs(head_rows)
+    for scfg in systems.values():
+        scfg.update(head_backend="cpu_1c", head_cost=heads["cpu_1c"], comparison="historical")
+    base = systems["p4_opt_2x4_k4_crs"]
+    for key, policy, head, drb in (
+        ("p6_hyb8p_cpu_k4_crs", "cross", "cpu_1c", False),
+        ("p6_hyb8p_k4_ser", "serial", "pim_4ch", False),
+        ("p6_hyb8p_k4_crs", "cross", "pim_4ch", False),
+        ("p6_hyb8p_drb_k4_crs", "cross", "pim_4ch", True),
     ):
-        eff = compute_eff(ser_t, crs_t, b, kv, dec_t)
-        if eff is not None:
-            ovlp_single_rb.append((m, pos, b, kv, eff))
+        systems[key] = dict(base, label=key, grid="2x4+ffn1x8", ffn_tensor_parallel=8,
+                            policy=policy, prefill=pre, decode=dec, overlap=single if policy == "cross" else [],
+                            dual_efficiency={(64, 4): dual} if drb else {},
+                            head_backend=head, head_cost=heads[head],
+                            comparison="hardware-sensitivity" if drb else "P6",
+                            overlap_source="v2 single-batch", active_grid_tail_proxy=[])
 
-    # Dual-RB Hybrid-8P overlap anchors (strict matched post-P1#3 pre_v2 + dec_v2_drb baseline!)
-    ovlp_drb = []
-    if "pre_v2_hyb8p_m64_pos0" in by_tag:
-        pre_s = _cost_row(by_tag["pre_v2_hyb8p_m64_pos0"])[0]
-        for (kv, dec_t, crs_t) in (
-            (128,  "dec_v2_b4_s128_drb",  "pair_hyb8p_b4_db1_cross_drb"),
-            (2048, "dec_v2_b4_s2048_drb", "pair_hyb8p_b4_s2048_cross_drb"),
-        ):
-            if dec_t in by_tag and crs_t in by_tag:
-                dec_s = _cost_row(by_tag[dec_t])[0]
-                crs_s = _cost_row(by_tag[crs_t])[0]
-                eff = max(0.0, min(1.0, (pre_s + dec_s - crs_s) / min(pre_s, dec_s)))
-                ovlp_drb.append((64, 0, 4, kv, eff))
+    standard = systems["p6_hyb8p_k4_crs"]
+    systems["p6_hyb8p_exact_k4_crs"] = dict(standard, same_context=True, comparison="overlap-sensitivity")
+    systems["p6_hyb8p_capped"] = dict(standard, k_coarse=4, comparison="cadence-sensitivity")
 
-    slope_hyb = base_2x4["fallback_slope"]
-    if (64, 512) in pre_hyb and (64, 0) in pre_hyb:
-        slope_hyb = max(0.0, (pre_hyb[(64, 512)][0] - pre_hyb[(64, 0)][0]) / 512.0)
-
-    def make_hyb(label, k, policy, ovlp):
-        s = dict(base_2x4)
-        s.update(
-            label=label,
-            grid="2x4+ffn1x8",
-            slice_k=k,
-            policy=policy,
-            prefill=p4._curves(pre_hyb),
-            decode=dec_curves_hyb,
-            overlap=ovlp if policy == "cross" else [],
-            fallback_slope=slope_hyb,
-            overlap_source="P6 Hybrid-8P measured 2L O3 pairs",
-        )
-        return s
-
-    if pre_hyb:
-        systems["p6_hyb8p_k4_ser"] = make_hyb("P6 Hybrid-8P shared K=4 serial", 4, "serial", [])
-        systems["p6_hyb8p_k4_crs"] = make_hyb("P6 Hybrid-8P shared K=4 cross (Single-RB)", 4, "cross", ovlp_single_rb)
-        systems["p6_hyb8p_k7_crs"] = make_hyb("P6 Hybrid-8P shared K=7 cross (Single-RB)", 7, "cross", ovlp_single_rb)
-        if ovlp_drb:
-            systems["p6_hyb8p_drb_k4_crs"] = make_hyb("P6 Hybrid-8P shared K=4 cross (Dual-RB)", 4, "cross", ovlp_drb)
-            systems["p6_hyb8p_drb_k7_crs"] = make_hyb("P6 Hybrid-8P shared K=7 cross (Dual-RB)", 7, "cross", ovlp_drb)
-
+    files = [*sources.values(), p3.QWEN7B_CFG_PATH, Path(__file__),
+             *(Path(module.__file__) for module in (p3, p4, p5, p6t)),
+             ROOT / "tools/ace-run/cadence.h", ROOT / "tools/ace-run/replay.c",
+             *(ROOT / f"experiments/traces/AzureLLMInferenceTrace_{k}.csv" for k in SLO)]
     meta = dict(
-        lmhead_pim_b1_ms=lmhead_pim_b1_s * 1e3,
-        lmhead_pim_b4_ms=lmhead_pim_b4_s * 1e3,
-        lmhead_cpu_8c_ms=lmhead_cpu_8c_s * 1e3,
-        hybrid_8p_overlap_single_rb=ovlp_single_rb,
-        hybrid_8p_overlap_dual_rb=ovlp_drb,
+        sha256_lf={str(p.relative_to(ROOT).as_posix()): hashlib.sha256(
+            p.read_text(encoding="utf-8").encode()).hexdigest() for p in files},
+        model="Qwen2.5-7B BF16, 28 layers, 4 DDR5 channels, maximum 4096 KV rows",
+        cost_units=["ns", "decimal GB host reads", "decimal GB PIM bursts"],
+        head_costs=heads, head_pim_batches_measured=sorted(r["batch"] for r in head_rows if r["mode"] == "pim_4ch"),
+        hybrid_8p_overlap_single_rb=single, dual_m64_b4_pos0=dual,
+        partial_slice_ns=p6t.SLICE_OVERHEAD_NS,
+        dynamic=dict(fine=2, coarse=7, capped_coarse=4, layers=28, ttft_release_fraction=0.7,
+                     tpot_reserve_fraction=0.1),
+        slo_seconds=SLO,
+        limits=[
+            "14x two-layer zero-weight timing, uniform layers. No 28-layer O3 service measurement.",
+            "Historical grids use P3-P5 costs and CPU-1c sampling. Compare policies within a grid and head backend.",
+            "P6 v2 and anchors share a simulator. B4 standalone Decode is a 5-core proxy for 9 cores.",
+            "B1-B3 at S128 are measured. Scale the B4 S128-S2048 KV increment by B/4. Flat below, linear above.",
+            "Hybrid M64 uses v2 reads. M16/32 use serial minus Decode. Earlier Hybrid pos0-512 deltas scale by M/64.",
+            "Single-RB transfers efficiency only within measured M and B. Unmatched shapes receive zero savings.",
+            "The strict context sensitivity also requires matching Prefill position and mean input KV.",
+            "Dual-RB only changes M64 B4 pos0 overlap inside S128-2048. All other pairs use Single-RB.",
+            "Each first token adds a separate B1 head. Decode adds one PIM batch (missing B2/3 interpolated) or B CPU-1c calls.",
+            "Head ROIs include one embedding, final norm and greedy sampling. Prompt embedding traffic is not separately calibrated.",
+            "Every partial slice adds the same assumed 200 us. Slice barriers and heads earn no overlap credit.",
+            "Power coefficients are scenarios. Static CPU, DRAM and PIM plus dynamic host reads, PIM bursts and dense MACs.",
+            "24 GiB is capacity analysis only. Each holdout group replays 400 unique rows at three rates, capped at 256 outputs.",
+        ],
     )
     return systems, meta
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", type=Path, default=HERE / "p6_qwen7b_service_eval.json")
-    args = ap.parse_args()
+# (short ID, calibration, dynamic slicing, display label)
+CONTROLS = (
+    ("cpu_avx512", "cpu_avx512_1x4_opt", False, "CPU AVX-512"),
+    ("cpu_ace16", "cpu_ace16_1x4_opt", False, "CPU ACE16"),
+    ("full", "p4_opt_full_k4_crs", False, "Full 2+2"),
+    ("staggered", "p4_opt_ghalf_k4_crs", False, "Staggered G-half"),
+    ("selective", "p4_opt_sel125_k4_crs", False, "Selective 12.5%"),
+    ("p3", "p3_4x1_k0", False, "P3 Shared 4x1"),
+)
+POLICIES = (
+    ("p4_1x4_k4", "p4_opt_1x4_k4_crs", False, "P4 1x4 fixed K4"),
+    ("p5_2x4_k4", "p4_opt_2x4_k4_crs", False, "P5 2x4 fixed K4"),
+    ("p6_hyb8p_cpu", "p6_hyb8p_cpu_k4_crs", False, "P6 Hybrid, CPU head, K4"),
+    ("p6_hyb8p_ser", "p6_hyb8p_k4_ser", False, "P6 Hybrid, PIM head, serial K4"),
+    ("p6_hyb8p_k4", "p6_hyb8p_k4_crs", False, "P6 Hybrid, PIM head, cross K4"),
+    ("p6_hyb8p_exact", "p6_hyb8p_exact_k4_crs", False, "P6 K4, strict context sensitivity"),
+    ("p6_hyb8p_dyn4", "p6_hyb8p_capped", True, "P6 Hybrid, PIM head, dynamic K2..4"),
+    ("p6_hyb8p_dyn", "p6_hyb8p_k4_crs", True, "P6 Hybrid, PIM head, dynamic K"),
+    ("p6_hyb8p_drb_dyn", "p6_hyb8p_drb_k4_crs", True, "P6 Dual-RB sensitivity, dynamic K"),
+)
 
+
+def evaluate():
     cfg = normalize_config(read(p3.QWEN7B_CFG_PATH))
     plans = p4._plans(cfg)
     systems, meta = build_p6_systems()
+    traces = {}
+    for kind in SLO:
+        path = ROOT / f"experiments/traces/AzureLLMInferenceTrace_{kind}.csv"
+        traces[kind, "first"] = p3.load_azure_trace(path, 200)
+        traces[kind, "holdout"] = p5.load_split(kind, "holdout")[0]
 
-    # Exact slot capacities for 24 GiB & 32 GiB DDR5-4ch
-    caps = {}
-    for key, scfg in systems.items():
-        caps[key] = {
-            mem: deployment.slot_capacity(
-                cfg, plans[scfg["placement"]], mem, p3.KV_ROWS, generation=p3.PLAN_GENERATE,
-                decode_batch=4, prefill_threads=scfg["prefill_threads"],
-                tensor_parallel=scfg["tensor_parallel"], prefill_slice_layers=scfg["slice_k"],
-            )
-            for mem in (24, 32)
-        }
+    @lru_cache(maxsize=None)
+    def slots(key, dynamic, mem):
+        s = systems[key]
+        return deployment.grid_slot_capacity(
+            cfg, plans[s["placement"]], mem, p3.KV_ROWS, generation=p5.MAX_GEN,
+            decode_batch=4, prefill_threads=s["prefill_threads"], tensor_parallel=s["tensor_parallel"],
+            ffn_tensor_parallel=s.get("ffn_tensor_parallel"), pim_lm_head=s["head_backend"] == "pim_4ch",
+            prefill_slice_layers=2 if dynamic else s["slice_k"])
 
-    # 1. Paper Baseline Table: 32 GiB & 24 GiB DDR5-4ch on Azure Code (0.024 rps) & Conv (0.036 rps)
-    paper_keys = [
-        ("cpu_avx512_1x4_opt",  False, "CPU-AVX512 (4P, Serial)"),
-        ("cpu_ace16_1x4_opt",   False, "CPU-ACE16 (4P, Serial)"),
-        ("p4_opt_full_k4_crs",  False, "Full 2+2 (4P+1D, 1x4, 2.0x wt)"),
-        ("p4_opt_ghalf_k4_crs", False, "Staggered G-half (4P+1D, 1x4, 1.0x wt)"),
-        ("p4_opt_sel125_k4_crs",False, "Selective 12.5% (4P+1D, 1x4, 1.125x wt)"),
-        ("p3_4x1_k0",           False, "P3 Shared 4x1 (4P+1D, K=0)"),
-        ("p4_opt_1x4_k4_crs",   False, "P4 Shared 1x4 (4P+1D, K=4)"),
-        ("p4_opt_2x4_k4_crs",   False, "P5 Shared 2x4 (8P+1D, K=4)"),
-        ("p6_hyb8p_k4_ser",     False, "P6 Hybrid-8P (8P+1D, Serial)"),
-        ("p6_hyb8p_k4_crs",     False, "P6 Hybrid-8P (8P+1D, Single-RB, Fixed K=4)"),
-        ("p6_hyb8p_k4_crs",     True,  "P6 Hybrid-8P + Dynamic K_eff (Single-RB)"),
-        ("p6_hyb8p_drb_k4_crs", True,  "P6 Hybrid-8P + Dual-RB + Dynamic K_eff"),
-    ]
+    @lru_cache(maxsize=None)
+    def run(key, dynamic, mem, kind, split, rate):
+        ttft, tpot = SLO[kind]
+        return p6t.simulate_service(traces[kind, split], systems[key], slots=slots(key, dynamic, mem),
+                                    mem_gib=mem, dynamic=dynamic, offered_rps=rate,
+                                    k_coarse=systems[key].get("k_coarse", 7),
+                                    ttft_slo_s=ttft, tpot_slo_s=tpot)
 
-    azure_200 = []
-    for tname, rates, ttft_slo, tpot_slo in (
-        ("azure_code", [0.016, 0.024, 0.032], 120.0, 0.500),
-        ("azure_conv", [0.024, 0.036, 0.048],  60.0, 0.400),
-    ):
-        tpath = ROOT / f"experiments/traces/AzureLLMInferenceTrace_{tname[6:]}.csv"
-        trows = p3.load_azure_trace(tpath, 200)
+    first = []
+    for kind, rates in FIRST.items():
         for mem in (24, 32):
             for rate in rates:
-                for key, use_dyn, label in paper_keys:
-                    if key not in systems:
-                        continue
-                    scfg = systems[key]
-                    slots = caps[key][mem]
-                    if use_dyn:
-                        res = p6t.simulate_dynamic_cadence(
-                            trows, scfg, slots=slots, mem_gib=mem, decode_batch=4,
-                            offered_rps=rate, ttft_slo_s=ttft_slo, tpot_slo_s=tpot_slo,
-                            k_fine=2, k_coarse=7, tpot_guard_alpha=0.55,
-                        )
-                    else:
-                        res = p4.simulate_with_pos_slope(
-                            trows, scfg, slots=slots, mem_gib=mem, decode_batch=4,
-                            offered_rps=rate, ttft_slo_s=ttft_slo, tpot_slo_s=tpot_slo,
-                        )
-                    azure_200.append(dict(
-                        trace=tname, mem_gib=mem, offered_rps=rate,
-                        system=f"{key}{'_dyn' if use_dyn else ''}", label=label,
-                        slots=slots, weight_ratio=scfg["weight_ratio"],
-                        good_requests=res["good_requests"],
-                        slo_pct=res["slo_attainment_pct"], goodput_rps=res["goodput_rps"],
-                        output_tok_s=res["total_tok_s"],
-                        ttft_p50_ms=res["ttft_p50_ms"], ttft_p99_ms=res["ttft_p99_ms"],
-                        tpot_p50_ms=res["tpot_p50_ms"], tpot_p99_ms=res["tpot_p99_ms"],
-                        output_tok_per_j=res.get("total_tok_per_j", 0.0),
-                    ))
+                for _, key, dynamic, label in CONTROLS + POLICIES:
+                    s = systems[key]
+                    r = run(key, dynamic, mem, kind, "first", rate)
+                    first.append(dict(
+                        trace="azure_"+kind, mem_gib=mem, offered_rps=rate,
+                        system=key+("_dyn" if dynamic else ""), label=label,
+                        comparison=s["comparison"], head=s["head_backend"], oom=r["oom"],
+                        slots=slots(key, dynamic, mem), weight_ratio=s["weight_ratio"],
+                        good_requests=r["good_requests"], slo_pct=r["slo_attainment_pct"],
+                        goodput_rps=r["goodput_rps"], output_tok_s=r["total_tok_s"],
+                        ttft_p99_ms=r["ttft_p99_ms"], tpot_p99_ms=r["tpot_p99_ms"],
+                        ttft_p50_ms=r["ttft_p50_ms"], tpot_p50_ms=r["tpot_p50_ms"],
+                        itl_p99_ms=r["itl_p99_ms"], output_tok_per_j=r["total_tok_per_j"]))
 
-    # 2. P5 Unseen Holdout Splits (1,200 unseen requests: rows 1400..1600)
-    #    Evaluate BOTH exact P5 rates (Code 0.008/0.016/0.024, Conv 0.014/0.024/0.036)
-    #    AND high-load stress rates (Code 0.016/0.024/0.032, Conv 0.024/0.036/0.048).
-    def eval_holdout(split_spec):
-        out_map = {}
-        for sys_id, key, use_dyn, label in (
-            ("p4_1x4_k4",         "p4_opt_1x4_k4_crs",   False, "P4 1x4 Fixed K=4"),
-            ("p5_2x4_k4",         "p4_opt_2x4_k4_crs",   False, "P5 2x4 Fixed K=4 (fair paired ovlp)"),
-            ("p6_hyb8p_ser",      "p6_hyb8p_k4_ser",     False, "P6 Hybrid-8P Serial"),
-            ("p6_hyb8p_k4",       "p6_hyb8p_k4_crs",     False, "P6 Hybrid-8P Fixed K=4 (Single-RB)"),
-            ("p6_hyb8p_dyn",      "p6_hyb8p_k4_crs",     True,  "P6 Hybrid-8P Dynamic K_eff (Single-RB)"),
-            ("p6_hyb8p_drb_dyn",  "p6_hyb8p_drb_k4_crs", True,  "P6 Hybrid-8P Dual-RB Dynamic K_eff"),
-        ):
-            if key not in systems:
-                continue
-            scfg = systems[key]
-            slots = caps[key][32]
-            tot_good = 0
-            max_p99_tpot = 0.0
-            max_p99_ttft = 0.0
-            per_split = []
-            for tname, rate, ttft_slo, tpot_slo in split_spec:
-                trows = p5.load_split(tname[6:], "holdout")[0]
-                if use_dyn:
-                    res = p6t.simulate_dynamic_cadence(
-                        trows, scfg, slots=slots, mem_gib=32, decode_batch=4,
-                        offered_rps=rate, ttft_slo_s=ttft_slo, tpot_slo_s=tpot_slo,
-                        k_fine=2, k_coarse=7, tpot_guard_alpha=0.55,
-                    )
-                else:
-                    res = p4.simulate_with_pos_slope(
-                        trows, scfg, slots=slots, mem_gib=32, decode_batch=4,
-                        offered_rps=rate, ttft_slo_s=ttft_slo, tpot_slo_s=tpot_slo,
-                    )
-                good = int(res["good_requests"])
-                tot_good += good
-                max_p99_tpot = max(max_p99_tpot, res["tpot_p99_ms"] or 0.0)
-                max_p99_ttft = max(max_p99_ttft, res["ttft_p99_ms"] or 0.0)
-                per_split.append(dict(trace=tname, rps=rate, good=good, slo_pct=res["slo_attainment_pct"],
-                                      ttft_p99_ms=res["ttft_p99_ms"], tpot_p99_ms=res["tpot_p99_ms"],
-                                      output_tok_s=res["total_tok_s"]))
-            out_map[sys_id] = dict(
-                label=label, good_of_1200=tot_good, slo_pct=100.0 * tot_good / 1200.0,
-                worst_ttft_p99_ms=max_p99_ttft, worst_tpot_p99_ms=max_p99_tpot, splits=per_split,
-            )
-        return out_map
+    def holdout(loads):
+        results = {}
+        for sid, key, dynamic, label in POLICIES:
+            runs = []
+            hist, coverage = Counter(), Counter()
+            for kind, rates in loads.items():
+                for rate in rates:
+                    r = run(key, dynamic, 32, kind, "holdout", rate)
+                    require(not r["oom"], "unexpected 32 GiB OOM")
+                    hist.update(r["batch_hist"])
+                    coverage.update(r["coverage"])
+                    runs.append(dict(trace="azure_"+kind, rps=rate, good=r["good_requests"],
+                                     slo_pct=r["slo_attainment_pct"], ttft_p99_ms=r["ttft_p99_ms"],
+                                     tpot_p99_ms=r["tpot_p99_ms"], itl_p99_ms=r["itl_p99_ms"],
+                                     output_tok_s=r["total_tok_s"], goodput_rps=r["goodput_rps"],
+                                     output_tok_per_j=r["total_tok_per_j"], head_ns=r["head_ns"],
+                                     saved_ns=r["saved_ns"], slice_overhead_ns=r["slice_overhead_ns"],
+                                     k_hist=r["k_hist"]))
+            good = sum(r["good"] for r in runs)
+            results[sid] = dict(
+                label=label, comparison=systems[key]["comparison"], head=systems[key]["head_backend"],
+                slots=slots(key, dynamic, 32), good_of_1200=good, slo_pct=100*good/1200,
+                worst_ttft_p99_ms=max(r["ttft_p99_ms"] for r in runs),
+                worst_tpot_p99_ms=max(r["tpot_p99_ms"] for r in runs),
+                worst_itl_p99_ms=max(r["itl_p99_ms"] for r in runs),
+                batch_hist=dict(hist), coverage=dict(coverage), splits=runs)
+        return results
 
-    holdout_p5 = eval_holdout([
-        ("azure_code", r, 120.0, 0.500) for r in p5.RATES["code"]
-    ] + [
-        ("azure_conv", r,  60.0, 0.400) for r in p5.RATES["conv"]
-    ])
-    holdout_stress = eval_holdout([
-        ("azure_code", 0.008, 120.0, 0.500), ("azure_code", 0.016, 120.0, 0.500), ("azure_code", 0.024, 120.0, 0.500),
-        ("azure_conv", 0.014,  60.0, 0.400), ("azure_conv", 0.024,  60.0, 0.400), ("azure_conv", 0.036,  60.0, 0.400),
-    ])
+    return dict(version=2, note="Analytical service estimates from archived O3 timing and explicit proxies.",
+                meta=meta, azure_200=first, holdout_1200_p5_rates=holdout(p5.RATES),
+                holdout_1200_stress_rates=holdout(STRESS))
 
-    out_doc = dict(
-        note="Projected 28-layer Qwen2.5-7B service tables derived from measured 2L O3 + direct V=152,064 lm_head O3.",
-        meta=meta,
-        azure_200=azure_200,
-        holdout_1200_p5_rates=holdout_p5,
-        holdout_1200_stress_rates=holdout_stress,
-    )
-    write(args.out, out_doc)
-    print(f"Saved {args.out}")
-    for title, hmap in (("P5 Exact Holdout Rates (1,200 unseen reqs)", holdout_p5),
-                        ("High-Load Stress Rates (1,200 unseen reqs)", holdout_stress)):
-        print(f"\n=== {title} (32 GiB DDR5-4ch) ===")
-        for sid, h in hmap.items():
-            print(f"  {h['label']:42s}: {h['good_of_1200']:4d}/1200 ({h['slo_pct']:5.2f}%) "
-                  f"worstTTFT99={h['worst_ttft_p99_ms']/1e3:6.1f}s worstTPOT99={h['worst_tpot_p99_ms']:5.1f}ms")
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--out", type=Path)
+    group.add_argument("--check", type=Path, nargs="?", const=ARCHIVE)
+    args = parser.parse_args()
+    report = evaluate()
+    encoded = json.dumps(report, indent=2, allow_nan=False) + "\n"
+    if args.check:
+        require(json.loads(encoded) == read(args.check), "P6 service projection differs from archive")
+        print("P6 service projection verified")
+    else:
+        (args.out or ARCHIVE).write_bytes(encoded.encode())
+    for key in ("holdout_1200_p5_rates", "holdout_1200_stress_rates"):
+        print(key)
+        for sid, row in report[key].items():
+            print(f"  {sid:25s} {row['good_of_1200']:4d}/1200  "
+                  f"worst TTFT99={row['worst_ttft_p99_ms']/1000:.1f}s TPOT99={row['worst_tpot_p99_ms']:.1f}ms")
 
 
 if __name__ == "__main__":

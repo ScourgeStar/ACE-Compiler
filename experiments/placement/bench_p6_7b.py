@@ -1,6 +1,6 @@
 """P6 Qwen2.5-7B 2-Layer Performance Optimization Benchmark Runner.
 
-Measures real gem5 O3 2-layer Qwen2.5-7B (889 MiB projection weights = 1,778x L2)
+Measures zero-weight gem5 O3 fixtures at Qwen2.5-7B dimensions (889 MiB projections)
 for P0 #1 (Decoupled 8P weight-reuse grid: Attn 2x4 + FFN 1x8 vs baseline 1x4 & 2x4)
 and P0 #2 (Shared-DDR ACE vs PIM contention control: host-turn window + rank stagger).
 """
@@ -157,6 +157,11 @@ def run_case(args):
     dc = raw.get("detail_counters", {})
     extra = parse_extra_stats(outdir / "stats.txt")
     tp_j = parse_tp_json(outdir / "guest.bin")
+    expected = dict(mode=mode, m=m, b=b_dec, s_kv=s_kv, pos_offset=pos_off,
+                    p_threads=pt, d_thread=dt, dec_batches=dbat,
+                    independent_decode_requests=0 if mode == "prefill" else b_dec * dbat)
+    if any(tp_j.get(k) != v for k, v in expected.items()):
+        raise RuntimeError(f"missing or inconsistent guest output for {tag}")
     if not reused:
         cache.finish(outdir, inputs, files)
     act = rc.get("pimActiveWindowTicks", 0) / 1e6
@@ -180,6 +185,10 @@ def run_case(args):
         "prefill_threads": pt,
         "decode_thread": dt,
         "dec_batches": dbat,
+        "independent_decode_requests": tp_j["independent_decode_requests"],
+        "weights": "zero-timing",
+        "elf_sha256": inputs["elf"],
+        "provenance_sha256": digest(root / "provenance.json"),
         "sim_extra": list(sim_extra),
         "roi_2l_us": raw["roi_us"],
         "proj_28l_ms": raw["roi_us"] * 14.0 / 1e3,
@@ -217,7 +226,15 @@ def make_cases(root, suite):
                       cfg["ffn_tensor_parallel"], elf, mode, m, b, s_kv, pos,
                       nc, pt, dt, dbat, tuple(sim_extra)))
 
-    if suite == "p0_8p_reuse":
+    if suite == "p61_small_batch":
+        # Three probes at representative positions and rounded KV lengths. Use
+        # identical 9-core topology, thread placement, ELF and controller
+        # flags in the four arms. Only the execution mode changes.
+        for b, pos, kv in ((1, 320, 1280), (2, 448, 1280), (1, 960, 4032)):
+            for mode in ("prefill", "decode", "serial", "cross"):
+                tag = f"p61_hyb8p_m64_pos{pos}_b{b}_s{kv}_{mode}"
+                add(tag, "shared_t4_f8", mode, 64, b, kv, pos, 9, 8, 1)
+    elif suite == "p0_8p_reuse":
         # Direct A/B of baseline 1x4 (4P), baseline 2x4 (8P), and Hybrid-8P (Attn 2x4 + FFN 1x8)
         for m in (64, 32, 16):
             add(f"pre_1x4_m{m}_pos0",     "shared_t4",    "prefill", m, 4, 128, 0,   4, 4, 0)
@@ -323,7 +340,7 @@ def make_cases(root, suite):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--suite", choices=("p0_8p_reuse", "p0_contention", "p0_contention_v2", "p1_7b_replica", "p2_7b_anchors"), required=True)
+    ap.add_argument("--suite", choices=("p61_small_batch", "p0_8p_reuse", "p0_contention", "p0_contention_v2", "p1_7b_replica", "p2_7b_anchors"), required=True)
     ap.add_argument("--only", help="regex matching full case tags")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--fresh", action="store_true")
@@ -357,7 +374,8 @@ def main():
                 flush=True,
             )
     results.sort(key=lambda x: x["tag"])
-    out_json = root / f"p6_7b_{args.suite}.json"
+    stem = f"p6_7b_{args.suite}"
+    out_json = cache.result_path(root, stem, tasks) if args.only else root / f"{stem}.json"
     if failures:
         write(out_json.with_suffix(".incomplete.json"), dict(failed=sorted(failures), completed=results))
         raise SystemExit(f"Missing {len(failures)} cases")

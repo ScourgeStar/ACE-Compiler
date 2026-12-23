@@ -13,6 +13,7 @@ import time
 
 from .framework import digest, open_bundle, prepare_batch, require, write
 from .prefill import apply_ffn_grid_layout, check_backend, set_attention_order
+from .framework import apply_head_layout
 from .replay import _audit, metrics
 from .requests import normalize_requests, decode_tokens
 
@@ -106,6 +107,10 @@ class Session:
                                     tensor_parallel=tp, prefill_threads=prefill_threads,
                                     prefill_slice_layers=prefill_slice_layers)
         apply_ffn_grid_layout(self.layout, self.cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
+        apply_head_layout(self.layout, self.cfg, self.manifest, memory_gib)
+        if "decode_micro_batch" in self.plan:
+            require(decode_thread, "Decode micro-batches need a dedicated worker")
+            self.layout["decode_micro_batch"] = self.plan["decode_micro_batch"]
         if decode_thread:
             self.layout["decode_thread"] = True
         if self.manifest.get("tail_tiles"):

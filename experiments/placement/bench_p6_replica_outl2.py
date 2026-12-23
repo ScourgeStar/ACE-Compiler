@@ -1,16 +1,11 @@
-"""P1 #4: Out-of-L2 Selective Replication vs Shared Contention Control vs Staggered vs Full 2+2.
+"""Historical five-core O3 replay of an eight-layer H256 zero-weight model.
 
-Closes the P5_REPLICA.md limitation (which only tested an L2-resident 288 KiB model < 512 KiB L2)
-by measuring real gem5 O3 full-inference bursts on an out-of-L2 8-layer model:
-  - 8L, H=256, 4Q/4KV, d_h=64, F=1024 -> 8.0 MiB projection weights = 16x 512 KiB private L2!
-Compares equal memory budget (2 GiB DDR5-4ch, 4P+1D, 1x4 TP=4, K=2, B=4) across:
-  1. shared_legacy:        1.0x weight, shared 4ch, legacy arbitration
-  2. shared_p018:          1.0x weight, shared 4ch, Patch 0018 (host_turn=200ns + rank_stagger)
-  3. staggered_ghalf:      1.0x weight, G=4 (Pool 0 L0..3, Pool 1 L4..7), skew=4
-  4. selective_whole_p1:   1.25x weight (2 MiB replica: whole Pool-1 layers L4..5 mask=127 -> Pool 0,
-                           100% disjoint-window-preserving!)
-  5. selective_p5_p0:      1.25x weight (2 MiB replica: P5 --preserve-pairing Pool-0 layers L0..1)
-  6. full_2x2:             2.0x weight (8 MiB replica: full Pool 0 + Pool 1 copy)
+The 16 MiB of BF16 projections exceed the 512 KiB private L2. Selective
+and full placements add 4 and 16 MiB respectively. Configurations also
+include G2 and G4 staggering, a shared host-turn window of 1200 ns with
+quantum divisor two and no rank stagger, and a separate dual-row-buffer
+case. Use an empty output directory for each revision. This driver
+reuses cached bundles and results by path.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed

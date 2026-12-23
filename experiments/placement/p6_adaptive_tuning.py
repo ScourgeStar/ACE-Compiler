@@ -1,15 +1,12 @@
-"""P2 #5: Tail-Guarded Offline Selector + Runtime Dynamic SLO-Aware Slice Cadence (K_eff).
+"""P6 analytical replay for fixed and feedback-controlled Prefill slicing.
 
-Evaluates on the exact P5 unseen holdout Azure Code & Conv splits (rows 1400..1600)
-against:
-  1) P5 unguarded trace tuning (which degraded held-out P99 TPOT on 11/12 cases)
-  2) Fixed K=4, B=4 Cross baseline
-  3) P6 Tail-Guarded offline selector (hard safety margin: train P99 TPOT <= 0.85 * SLO)
-  4) P6 Dynamic SLO-Aware Slice Cadence K_eff (coalesces Prefill when decoders are idle or
-     have ample TPOT slack; preempts at K_fine when any active decoder approaches TPOT SLO).
+The optional CLI reruns the historical P5 grid search with one common CPU
+sampling model. See p6_qwen7b_service_eval.py for the P6 Hybrid calibration.
 """
 import argparse
+from collections import Counter
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -20,195 +17,276 @@ sys.path.insert(0, str(HERE))
 import p4_qwen7b_azure_eval as p4
 import p5_trace_tuning as p5
 
+LAYERS = p4.LAYERS_7B
+NS = 10**9
+SLICE_OVERHEAD_NS = 200_000   # P6 sensitivity assumption for each partial slice
 
-def simulate_dynamic_cadence(trace_rows, scfg, *, slots, mem_gib=32, decode_batch=4,
-                             offered_rps=0.024, ttft_slo_s=60.0, tpot_slo_s=0.400,
-                             k_fine=2, k_coarse=14, tpot_guard_alpha=0.55,
-                             slice_overhead_s=0.0002):
-    """Queue-faithful 28-layer simulation with dynamic SLO-aware slice cadence K_eff.
 
-    Matches p3_qwen7b_azure_sim / p4_qwen7b_azure_eval physics identically, except
-    before each Prefill slice it chooses:
-      - K_eff = remaining layers (28 - next_layer) when NO decoders are ready
-      - K_eff = k_fine when any active decoder's wait or running TPOT exceeds alpha * tpot_slo_s
-      - K_eff = k_coarse otherwise (maximizing overlap & TTFT efficiency).
+class Cadence:
+    """Integer-ns mirror of tools/ace-run/cadence.h, checked step by step in CI."""
+
+    def __init__(self):
+        self.pre_1l_ns = 0
+        self.dec_ns = 0
+
+    def width(self, layers, fine, coarse, ndec, age, wait, tpot, ttft):
+        if not ndec:
+            return layers
+        if not fine <= coarse <= layers:
+            coarse = layers
+        budget = tpot - age - (self.dec_ns or tpot // 4)
+        if age * 2 >= tpot or budget <= 0:
+            return fine
+        if ttft and wait * 10 < ttft * 7:
+            budget -= tpot // 10
+            if budget <= 0:
+                return fine
+        return min(coarse, max(fine, budget // self.pre_1l_ns)) if self.pre_1l_ns else coarse
+
+    def observe(self, duration, layers, ndec):
+        def ema(old, sample):
+            return (3 * old + sample) // 4 if old else sample
+        if layers:
+            self.pre_1l_ns = ema(self.pre_1l_ns, max(1, duration // layers))
+            if ndec and not self.dec_ns:
+                self.dec_ns = duration // 2
+        elif ndec:
+            self.dec_ns = ema(self.dec_ns, duration)
+
+
+def head_costs(rows):
+    """One complete profiling ROI per call, including embedding, norm and argmax.
+
+    Units are ns and decimal GB. A CPU call consumes a single request. The PIM
+    model interpolates any missing interior batch sizes between measured neighbors.
     """
-    model = p4.Projection(dict(scfg, slice_k=0), bw_scale=1.0)
-    # Precompute windows for every legal slice width (for shared placement, 1 full window)
-    n_reqs = len(trace_rows)
-    scale = (n_reqs / offered_rps) / max(1e-6, trace_rows[-1][0] - trace_rows[0][0])
-    arrivals = [(row[0] - trace_rows[0][0]) * scale for row in trace_rows]
+    table = {}
+    for r in rows:
+        mode, b = r["mode"], r["batch"]
+        if mode not in ("cpu_1c", "pim_4ch"):
+            continue
+        if (mode, b) in table or b not in ((1,) if mode == "cpu_1c" else (1, 2, 3, 4)):
+            raise ValueError("unexpected or duplicate lm_head timing")
+        ns = round(p4._metric(r, "roi_ms") * 1e6)
+        if ns <= 0:
+            raise ValueError("missing lm_head time")
+        table[mode, b] = (ns, p4._metric(r, "dram_rd_mib") * 2**20 / NS,
+                          p4._metric(r, "pim_burst_mib") * 2**20 / NS)
+    if not {("cpu_1c", 1), ("pim_4ch", 1), ("pim_4ch", 4)} <= table.keys():
+        raise ValueError("incomplete lm_head calibration")
+    for b in (2, 3, 4):
+        table["cpu_1c", b] = tuple(v * b for v in table["cpu_1c", 1])
+    measured = sorted(b for mode, b in table if mode == "pim_4ch")
+    for left, right in zip(measured, measured[1:]):
+        lo, hi = table["pim_4ch", left], table["pim_4ch", right]
+        if lo[0] > hi[0]:
+            raise ValueError("reversed lm_head batch latency")
+        for b in range(left+1, right):
+            ns, host, pim = (x + (y-x)*(b-left)/(right-left) for x, y in zip(lo, hi))
+            table["pim_4ch", b] = (round(ns), host, pim)
+    return {mode: {b: table[mode, b] for b in range(1, 5)} for mode in ("cpu_1c", "pim_4ch")}
 
-    # Request states
-    waiting = 0
-    prefill_idx = None
-    active_slots = {}  # slot -> req idx
-    req_prefilled = [0] * n_reqs
-    req_next_layer = [0] * n_reqs
-    req_produced = [0] * n_reqs
-    req_first_tok = [None] * n_reqs
-    req_last_tok = [None] * n_reqs
-    req_finish = [None] * n_reqs
-    decode_cursor = 0
-    now = 0.0
-    completed = 0
-    paired_batches = 0
-    prefill_slices = 0
-    k_hist = {}
 
-    while completed < n_reqs:
-        # Advance clock if idle
-        if not active_slots and waiting < n_reqs and now < arrivals[waiting]:
-            now = arrivals[waiting]
-        # Admit FIFO if prefill slot free
-        if prefill_idx is None and waiting < n_reqs and arrivals[waiting] <= now and len(active_slots) < slots:
-            for sl in range(slots):
-                if sl not in active_slots:
-                    active_slots[sl] = waiting
-                    prefill_idx = waiting
-                    waiting += 1
-                    break
-        # Select ready decoders in round-robin slot order
-        decoders = []
-        for off in range(slots):
-            sl = (decode_cursor + off) % slots
-            idx = active_slots.get(sl)
-            if idx is not None and req_produced[idx] > 0:
-                decoders.append((sl, idx))
-                if len(decoders) == decode_batch:
-                    break
-        if prefill_idx is None and not decoders:
-            if waiting < n_reqs:
-                now = max(now, arrivals[waiting])
-                continue
-            break
+class Projection(p4.Projection):
+    """Use P4 interpolation and legal pool windows with P6-specific traffic."""
 
-        # Choose dynamic K_eff
-        p_time = 0.0
-        p_rows = 0
-        p_begin = p_end = 0
-        if prefill_idx is not None:
-            p_len = trace_rows[prefill_idx][1]
-            p_rows = min(64, p_len - req_prefilled[prefill_idx])
-            p_begin = req_next_layer[prefill_idx]
-            rem_layers = p4.LAYERS_7B - p_begin
-            if not decoders:
-                k_eff = rem_layers
-            else:
-                # Check Decode TPOT pressure across all active decoders (not just current batch!)
-                urgent = False
-                for sl_idx, r_idx in active_slots.items():
-                    if req_produced[r_idx] > 0:
-                        wait_gap = now - req_last_tok[r_idx]
-                        # Running average TPOT if we wait another slice
-                        if req_produced[r_idx] > 1:
-                            run_tpot = (now - req_first_tok[r_idx]) / (req_produced[r_idx] - 1)
-                        else:
-                            run_tpot = wait_gap
-                        if wait_gap >= tpot_guard_alpha * tpot_slo_s or run_tpot >= 0.80 * tpot_slo_s:
-                            urgent = True
-                            break
-                # Also check if more decoders are waiting than fit in 1 batch
-                total_dec = sum(1 for r_idx in active_slots.values() if req_produced[r_idx] > 0)
-                if total_dec > decode_batch:
-                    urgent = True
-                k_eff = k_fine if urgent else k_coarse
-            p_end = min(p4.LAYERS_7B, p_begin + k_eff)
-            k_used = p_end - p_begin
-            k_hist[k_used] = k_hist.get(k_used, 0) + 1
-            full_p_time, _ = model.prefill(p_rows, req_prefilled[prefill_idx])
-            p_time = full_p_time * (k_used / p4.LAYERS_7B) + (slice_overhead_s if k_used < p4.LAYERS_7B else 0.0)
-            prefill_slices += 1
+    def prefill(self, rows, pos):
+        if not self.s.get("ffn_tensor_parallel"):
+            return super().prefill(rows, pos)
+        # Hybrid streams FFN once. Preserve measured reads at each anchor
+        # instead of imposing the old two-copy lower bound on every matrix.
+        m = 16 if rows <= 16 else 32 if rows <= 32 else 64
+        return p4._lookup(self.curves[m], pos)
 
-        d_time = 0.0
-        if decoders:
-            kv_sum = sum(trace_rows[idx][1] + req_produced[idx] for _, idx in decoders)
-            d_time, _, _ = model.decode(len(decoders), kv_sum)
+    def credit(self, begin, end, pre, dec, rows, pos, batch, kv_sum):
+        if not self.s.get("ffn_tensor_parallel"):
+            # P4 precomputes only fixed-width windows. A dynamic shared
+            # slice can always pair its whole duration with one Decode.
+            if self.plan is None:
+                self.windows.setdefault((begin, end), [(1.0, 1.0)])
+            paired, saved = super().overlap(begin, end, pre, dec, rows, pos, batch, kv_sum)
+            return ("historical" if paired else "disjoint-unavailable"), saved
 
-        # Combine Serial vs Cross overlap
-        if prefill_idx is not None and decoders and scfg["policy"] == "cross":
-            # Use exact measured overlap coefficient for (m, pos, b, kv)
-            m_pad = 16 if p_rows <= 16 else 32 if p_rows <= 32 else 64
-            kv_sum = sum(trace_rows[idx][1] + req_produced[idx] for _, idx in decoders)
-            eff = min(scfg["overlap"], key=lambda x: (
-                abs(x[0] - m_pad), abs(x[1] - req_prefilled[prefill_idx]),
-                abs(x[2] - len(decoders)), -x[2], abs(x[3] + 1 - kv_sum / len(decoders))
-            ))[4]
-            saved = eff * min(p_time, d_time)
-            step_time = p_time + d_time - saved
-            paired_batches += 1
-        else:
-            step_time = p_time + d_time
+        # Single-RB permits context transfer only within an observed M/B.
+        # Dual-RB is an optimistic hardware sensitivity, with no B4 -> B1-3
+        # transfer or extrapolation beyond its measured context interval.
+        m = 16 if rows <= 16 else 32 if rows <= 32 else 64
+        kv = kv_sum / batch - 1
+        dual = self.s.get("dual_efficiency", {})
+        if (m, batch) in dual and pos == 0 and 128 <= kv <= 2048:
+            eff, = p4._lookup(dual[m, batch], kv)
+            return "dual", min(pre, dec) * eff
+        for am, ap, ab, akv, eff in self.s["overlap"]:
+            if (m, batch) == (am, ab):
+                if self.s.get("same_context") and (pos, kv) != (ap, akv):
+                    return "unmeasured", 0
+                return ("single-exact" if (pos, kv) == (ap, akv) else "single-context-proxy",
+                        min(pre, dec) * eff)
+        return "unmeasured", 0
 
-        now += step_time
 
-        # Commit Prefill
-        if prefill_idx is not None:
-            if p_end == p4.LAYERS_7B:
-                req_next_layer[prefill_idx] = 0
-                req_prefilled[prefill_idx] += p_rows
-                if req_prefilled[prefill_idx] == trace_rows[prefill_idx][1]:
-                    req_produced[prefill_idx] = 1
-                    req_first_tok[prefill_idx] = now
-                    req_last_tok[prefill_idx] = now
-                    if trace_rows[prefill_idx][2] == 1:
-                        req_finish[prefill_idx] = now
-                        for sl, r_i in list(active_slots.items()):
-                            if r_i == prefill_idx:
-                                del active_slots[sl]
-                                break
-                        completed += 1
-                    prefill_idx = None
-            else:
-                req_next_layer[prefill_idx] = p_end
+def simulate_service(trace_rows, scfg, *, slots, mem_gib=32, decode_batch=4,
+                     offered_rps=0.024, ttft_slo_s=60.0, tpot_slo_s=0.400,
+                     dynamic=False, k_fine=2, k_coarse=7,
+                     slice_overhead_ns=SLICE_OVERHEAD_NS, events=None):
+    """One Prefill request and a round-robin batch of distinct ready decoders.
 
-        # Commit Decodes
-        if decoders:
-            for sl, idx in decoders:
-                req_produced[idx] += 1
-                req_last_tok[idx] = now
-                if req_produced[idx] == trace_rows[idx][2]:
-                    req_finish[idx] = now
-                    del active_slots[sl]
-                    completed += 1
-            decode_cursor = (decoders[-1][0] + 1) % slots
+    Epochs finish after both sampling operations. Only layer work can overlap.
+    Times are integer ns after scaling Azure arrivals to the specified rate.
+    """
+    if (not trace_rows or not 1 <= decode_batch <= 4 or not 0 <= scfg["slice_k"] <= LAYERS
+            or scfg["policy"] not in ("serial", "cross") or slots < 0
+            or not all(math.isfinite(x) and x > 0 for x in (offered_rps, ttft_slo_s, tpot_slo_s))
+            or type(slice_overhead_ns) is not int or slice_overhead_ns < 0
+            or (dynamic and (not 1 <= k_fine <= k_coarse <= LAYERS or scfg["group_size"]))):
+        raise ValueError("unsupported service configuration")
+    if not slots:
+        return dict(oom=True, good_requests=0, slo_attainment_pct=0, goodput_rps=0,
+                    total_tok_s=0, total_tok_per_j=0, ttft_p50_ms=None, ttft_p99_ms=None,
+                    tpot_p50_ms=None, tpot_p99_ms=None, itl_p99_ms=None)
+    n = len(trace_rows)
+    t0 = trace_rows[0][0]
+    span = trace_rows[-1][0] - t0
+    scale = n * NS / (offered_rps * span) if span > 0 else 1
+    arrivals = [round((t - t0) * scale) for t, _, _ in trace_rows]
+    if (arrivals != sorted(arrivals) or
+            any(c <= 0 or g <= 0 or c+g-1 > p4.p3.KV_ROWS for _, c, g in trace_rows)):
+        raise ValueError("invalid arrival or KV reservation")
+    model = Projection(scfg)
+    controller = Cadence()
+    ttft, tpot = round(ttft_slo_s * NS), round(tpot_slo_s * NS)
+    waiting = cursor = now = 0
+    active = {}  # physical slot -> request index
+    pslot = None
+    produced = [0] * n
+    first = [0] * n
+    last = [0] * n
+    itls = []
+    head = scfg["head_cost"]
+    widths, batches, coverage = Counter(), Counter(), Counter()
+    host_gb = pim_gb = 0.0
+    head_ns = saved_ns = padded = overhead_ns = sampled = 0
+    while waiting < n or active:
+        if not active:
+            now = max(now, arrivals[waiting])
+        if pslot is None and waiting < n and arrivals[waiting] <= now and len(active) < slots:
+            pslot = next(i for i in range(slots) if i not in active)
+            active[pslot] = waiting
+            waiting += 1
+            pos = begin = 0
+        ready = [s for s in active if s != pslot]
+        decoders = sorted(ready, key=lambda s: (s - cursor) % slots)[:decode_batch]
+        b = len(decoders)
+        pre = dec = saved = width = 0
+        emit = False
+        if pslot is not None:
+            pi = active[pslot]
+            length = trace_rows[pi][1]
+            rows = min(64, length-pos)
+            k = scfg["slice_k"] or LAYERS
+            if dynamic:
+                age = max((now-last[active[s]] for s in ready), default=0)
+                k = controller.width(LAYERS, k_fine, k_coarse, len(ready), age,
+                                     now-arrivals[pi], tpot, ttft)
+            width = min(k, LAYERS-begin)
+            end = begin+width
+            widths[width] += 1
+            sec, host = model.prefill(rows, pos)
+            pre = round(sec * NS * width / LAYERS)
+            host_gb += host * width / LAYERS
+            if end == LAYERS:
+                padded += 16 if rows <= 16 else 32 if rows <= 32 else 64
+                emit = pos+rows == length
 
-    ttfts = sorted((req_first_tok[i] - arrivals[i]) * 1000.0 for i in range(n_reqs))
-    tpots = sorted(
-        ((req_finish[i] - req_first_tok[i]) / max(1, trace_rows[i][2] - 1)) * 1000.0
-        for i in range(n_reqs) if trace_rows[i][2] > 1
-    )
-    good = sum(
-        1 for i in range(n_reqs)
-        if (req_first_tok[i] - arrivals[i]) <= ttft_slo_s
-        and (trace_rows[i][2] <= 1 or (req_finish[i] - req_first_tok[i]) / (trace_rows[i][2] - 1) <= tpot_slo_s)
-    )
-    good_toks = sum(
-        trace_rows[i][2] for i in range(n_reqs)
-        if (req_first_tok[i] - arrivals[i]) <= ttft_slo_s
-        and (trace_rows[i][2] <= 1 or (req_finish[i] - req_first_tok[i]) / (trace_rows[i][2] - 1) <= tpot_slo_s)
-    )
-    total_gen_toks = sum(trace_rows[i][2] for i in range(n_reqs))
-    pct = lambda arr, p: arr[min(len(arr) - 1, (p * len(arr) + 99) // 100 - 1)] if arr else 0.0
-    cpu_w = {4: 42.0, 9: 68.0}.get(scfg["cores"], 48.0)
-    static_j = (cpu_w + 0.35 * mem_gib + 1.2 * scfg["pim_channels"]) * now
-    return dict(
-        good_requests=good,
-        good_tokens=good_toks,
-        slo_attainment_pct=round(100.0 * good / n_reqs, 3),
-        goodput_rps=round(good / now, 6) if now > 0 else 0.0,
-        total_tok_s=round(total_gen_toks / now, 4) if now > 0 else 0.0,
-        elapsed_s=round(now, 6),
-        paired_batches=paired_batches,
-        prefill_slices=prefill_slices,
-        ttft_p50_ms=round(pct(ttfts, 50), 3),
-        ttft_p99_ms=round(pct(ttfts, 99), 3),
-        tpot_p50_ms=round(pct(tpots, 50), 3),
-        tpot_p99_ms=round(pct(tpots, 99), 3),
-        total_tok_per_j=round(total_gen_toks / static_j, 5) if static_j > 0 else 0.0,
-        good_tok_per_j=round(good_toks / static_j, 5) if static_j > 0 else 0.0,
-        k_hist=k_hist,
-    )
+        if b:
+            cursor = (decoders[-1]+1) % slots
+            kv_sum = sum(trace_rows[active[s]][1] + produced[active[s]] for s in decoders)
+            sec, host, pim = model.decode(b, kv_sum)
+            dec = round(sec * NS)
+            host_gb += host
+            pim_gb += pim
+            if width and scfg["policy"] == "cross":
+                kind, saved = model.credit(begin, end, pre, dec, rows, pos, b, kv_sum)
+                saved = round(saved)
+                if saved > min(pre, dec):
+                    raise ValueError("invalid overlap duration")
+                saved_ns += saved
+                coverage[kind] += 1
+                batches[b] += 1
+
+        # Separate first-token and Decode heads. The profiling ROI already
+        # includes one embedding lookup and one final RMSNorm per token.
+        duration = pre + dec - saved
+        if 0 < width < LAYERS:
+            duration += slice_overhead_ns
+            overhead_ns += slice_overhead_ns
+        for size in (int(emit), b):
+            if size:
+                ns, host, pim = head[size]
+                duration += ns
+                head_ns += ns
+                sampled += size
+                host_gb += host
+                pim_gb += pim
+        if dynamic:
+            controller.observe(duration, width, b)
+        if events is not None:
+            events.append(dict(start=now, end=now+duration, width=width, first=emit,
+                               decode=[active[s] for s in decoders], saved_ns=saved))
+        now += duration
+        if width:
+            begin = end
+            if begin == LAYERS:
+                begin = 0
+                pos += rows
+                if emit:
+                    produced[pi] = 1
+                    first[pi] = last[pi] = now
+                    if trace_rows[pi][2] == 1:
+                        del active[pslot]
+                    pslot = None
+        for s in decoders:
+            i = active[s]
+            itls.append(now-last[i])
+            produced[i] += 1
+            last[i] = now
+            if produced[i] == trace_rows[i][2]:
+                del active[s]
+
+    model.prefill.cache_clear()
+    model.decode.cache_clear()
+    if produced != [g for _, _, g in trace_rows] or sampled != sum(produced):
+        raise ValueError("incomplete decoding or head accounting")
+
+    ttfts = [t-a for t, a in zip(first, arrivals)]
+    tpots = [(last[i]-first[i])/(g-1) if g > 1 else 0 for i, g in enumerate(produced)]
+    good = [g for g, t, p in zip(produced, ttfts, tpots) if t <= ttft and p <= tpot]
+
+    def percentile(values, p):
+        return round(sorted(values)[(p * len(values)+99)//100-1] / 1e6, 3) if values else None
+
+    multi = [p for p, g in zip(tpots, produced) if g > 1]
+    # Scenario coefficients follow P3. MACs cover dense projections, including
+    # padded Prefill and the full head. Attention and elementwise MACs excluded.
+    elapsed = now / NS
+    macs = (padded + sampled-n) * (scfg["projection_bytes"]//2) + sampled*152064*3584
+    cpu_w = {4: 42, 9: 68}.get(scfg["cores"], 48)
+    static_j = (cpu_w + 0.35*mem_gib + 1.2*scfg["pim_channels"]) * elapsed
+    dynamic_j = (24*host_gb + 4.5*pim_gb) * 1e-3 + macs * 0.4e-12
+    return dict(oom=False, good_requests=len(good), good_tokens=sum(good), output_tokens=sampled,
+                slo_attainment_pct=round(100*len(good)/n, 3), elapsed_s=round(elapsed, 6),
+                goodput_rps=round(len(good)/elapsed, 6), total_tok_s=round(sampled/elapsed, 4),
+                ttft_p50_ms=percentile(ttfts, 50), ttft_p99_ms=percentile(ttfts, 99),
+                tpot_p50_ms=percentile(multi, 50), tpot_p99_ms=percentile(multi, 99),
+                itl_p99_ms=percentile(itls, 99), static_j=round(static_j, 6),
+                dynamic_j=round(dynamic_j, 6), total_tok_per_j=round(sampled/(static_j + dynamic_j), 6),
+                head_ns=head_ns, saved_ns=saved_ns, slice_overhead_ns=overhead_ns,
+                paired_batches=sum(batches.values()), prefill_slices=sum(widths.values()),
+                k_hist=dict(widths), batch_hist=dict(batches), coverage=dict(coverage))
+
+
+def simulate_dynamic_cadence(trace_rows, scfg, **kwargs):
+    return simulate_service(trace_rows, scfg, dynamic=True, **kwargs)
 
 
 def choose_tail_guarded(results, budget, tpot_slo_ms, beta=0.85):
@@ -230,6 +308,16 @@ def main():
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
     specs, slots, _ = p5.inputs()
+    cpu = head_costs(p4.read(HERE / "p6_7b_lmhead.json"))["cpu_1c"]
+    specs = {c: dict(s, head_cost=cpu) for c, s in specs.items()}
+
+    def run(rows, case, rate, policy="cross", *, coarse=None):
+        c, k, b = case
+        return simulate_service(rows, dict(specs[c], slice_k=k, policy=policy),
+                                slots=slots[case], decode_batch=b, offered_rps=rate,
+                                ttft_slo_s=ttft_s, tpot_slo_s=tpot_s,
+                                dynamic=coarse is not None, k_coarse=coarse or 7)
+
     summary = {"5": [], "9": []}
     for kind, rates in p5.RATES.items():
         tr_rows, _ = p5.load_split(kind, "train")
@@ -237,7 +325,7 @@ def main():
         _, ttft_s, tpot_s = p4.WORKLOADS["azure_" + kind]
         tpot_ms = tpot_s * 1000.0
         for rate in rates:
-            tr_res = [p5.replay(tr_rows, specs[c], slots[(c, k, b)], (c, k, b), kind, rate)
+            tr_res = [run(tr_rows, (c, k, b), rate)
                       for (c, k, b) in p5.CANDIDATES]
             tr_scores = [[r["good_requests"], r["elapsed_s"]] for r in tr_res]
             for budget in (5, 9):
@@ -245,20 +333,13 @@ def main():
                 i_tg = choose_tail_guarded(tr_res, budget, tpot_ms, beta=0.50)
                 c_p5 = p5.CANDIDATES[i_p5]
                 c_tg = p5.CANDIDATES[i_tg]
-                r_p5 = p5.replay(ho_rows, specs[c_p5[0]], slots[c_p5], c_p5, kind, rate)
-                r_fx = p5.replay(ho_rows, specs[budget], slots[(budget, 4, 4)], (budget, 4, 4), kind, rate)
-                r_tg = p5.replay(ho_rows, specs[c_tg[0]], slots[c_tg], c_tg, kind, rate)
-                r_dy = simulate_dynamic_cadence(
-                    ho_rows, specs[budget], slots=79, decode_batch=4, offered_rps=rate,
-                    ttft_slo_s=ttft_s, tpot_slo_s=tpot_s, k_fine=2, k_coarse=4,
-                    tpot_guard_alpha=0.45, slice_overhead_s=0.0,
-                )
-                r_dy_c = simulate_dynamic_cadence(
-                    ho_rows, specs[budget], slots=79, decode_batch=4, offered_rps=rate,
-                    ttft_slo_s=ttft_s, tpot_slo_s=tpot_s, k_fine=2, k_coarse=7,
-                    tpot_guard_alpha=0.45, slice_overhead_s=0.0,
-                )
-                r_ser = p5.replay(ho_rows, specs[budget], slots[(budget, 4, 4)], (budget, 4, 4), kind, rate, "serial")
+                base = (budget, 4, 4)
+                r_p5 = run(ho_rows, c_p5, rate)
+                r_fx = run(ho_rows, base, rate)
+                r_tg = run(ho_rows, c_tg, rate)
+                r_dy = run(ho_rows, (budget, 2, 4), rate, coarse=4)
+                r_dy_c = run(ho_rows, (budget, 2, 4), rate, coarse=7)
+                r_ser = run(ho_rows, base, rate, "serial")
                 summary[str(budget)].append(dict(
                     trace=kind, rps=rate, tpot_slo_ms=tpot_ms,
                     p5_cfg=list(c_p5), tg_cfg=list(c_tg),
@@ -266,13 +347,13 @@ def main():
                 ))
     for b in ("5", "9"):
         rows = summary[b]
-        print(f"\n=== Budget {b} cores (1200 unseen holdout requests across 6 Azure Code/Conv splits) ===")
+        print(f"\n=== Budget {b} cores (400 Azure records at 3 offered rates each) ===")
         for label, key in (("Serial (K=4,B=4)", "serial"),
                            ("P5 Fixed (K=4,B=4)", "fixed"),
                            ("P5 Unguarded Tuned", "p5"),
                            ("P6 Tail-Guarded (0.50x)", "tail_guarded"),
-                           ("P6 Dynamic K_eff (2/4/28)", "dynamic_k24"),
-                           ("P6 Dynamic K_eff (2/7/28)", "dynamic_k27")):
+                           ("P6 Dynamic K_eff (2..4/28)", "dynamic_k24"),
+                           ("P6 Dynamic K_eff (2..7/28)", "dynamic_k27")):
             good = sum(r[key]["good_requests"] for r in rows)
             mean_tpot = sum(r[key]["tpot_p99_ms"] for r in rows) / len(rows)
             mean_ttft = sum(r[key]["ttft_p99_ms"] for r in rows) / len(rows)

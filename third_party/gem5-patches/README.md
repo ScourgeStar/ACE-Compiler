@@ -11,9 +11,13 @@ On `ssh 13950hx`, `~/workspace/gem5` integrates these three patches cleanly on b
 3. `0003-configs-add-ACE-v1.15-SE-O3-Atomic-ROI-evaluation-sc.patch`
    - Adds `configs/ace/se_o3.py` supporting `WORKBEGIN` / `WORKEND` ROI statistics reset/dump and configurable `MatrixOP` latency/throughput sweeps.
 
-### Reproducing all seventeen patches from clean gem5
+### Reproducing all eighteen patches from clean gem5
 
-Use a new worktree in a sibling directory. Run the following from the ACE-Compiler root. The first three patches supply the CPU baseline. Patches 0004–0009 complete the original simulator. Patches 0010–0017 are plain diffs applied in order. A checkout that already has patches 0001–0009 at commit `601bdb9efe7e` only needs the last eight.
+Use a new worktree in a sibling directory. Run the following from the ACE-Compiler root. The first three patches supply the CPU baseline. Patches 0004–0009 complete the original simulator. Patches 0010–0018 are plain diffs applied in order. A checkout that already has patches 0001–0009 at commit `601bdb9efe7e` only needs the last nine.
+
+[Patch 0018](0018-mem-pim-shared-ddr-contention-control.patch) extends a single-buffer host turn when reads wait and optionally staggers ranks on read demand. The default turn extension is zero and staggering is off. The separate dual-row-buffer model bypasses both controls and represents an optimistic hardware sensitivity. The updated overlap counter credits an active Prefill thread even when the Decode worker waits. It measures time inside marked Prefill windows while PIM is active. It cannot establish time saved without a serial control.
+
+Run `python3 -B scripts/check_gem5_sources.py --gem5 ../gem5` to verify a checkout. The script reconstructs all 51 touched files in a temporary directory and compares their contents. The O3 validation also checks the simulator executable against the recorded SHA-256.
 
 [Patch 0015](0015-mem-allow-shared-panel-weights-and-reserve-SE-window.patch) adds opcode 4 for immutable BF16 VNNI2 weights, channel mask 3, a relocatable operand window and reservation of its physical pages from the SE allocator. The legacy default base remains half of physical memory. The [placement study](../../experiments/placement/README.md) uses a separate simulator tree and checks both channel groups, panel indexing and address bounds.
 

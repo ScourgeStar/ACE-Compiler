@@ -2,6 +2,7 @@
  * Both arrival and cancellation deadlines are relative to the first poll. */
 #define _POSIX_C_SOURCE 200809L
 #include "ace/Runtime/ace_inference.h"
+#include "cadence.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -152,7 +153,7 @@ static int record_step(trace_t *t, const ace_step_t *s, uint64_t start, uint64_t
 static int run_trace(ace_stream_t *stream, const ace_program_t *p, trace_t *t) {
     uint32_t next = 0, cancel = 0, remaining = t->count;
     uint64_t origin = ticks(), now = origin;
-    uint64_t ema_pre_1l_ns = 0, ema_dec_ns = 0;
+    ace_cadence_t cadence = {0};
     if (origin == UINT64_MAX) return -1;
     while (remaining) {
         uint64_t start = (now-origin)/TICKS_PER_NS;
@@ -192,31 +193,9 @@ static int run_trace(ace_stream_t *stream, const ace_program_t *p, trace_t *t) {
                     if (w > pre_wait_ns) pre_wait_ns = w;
                 }
             }
-            const uint32_t k_fine = p->prefill_slice_layers;
-            const uint32_t L = (uint32_t)p->cfg.num_layers;
-            const uint32_t k_coarse = (ace_slice_coarse >= k_fine && ace_slice_coarse <= L)
-                                          ? ace_slice_coarse : L;
-            uint32_t k_eff = L;
-            if (n_dec > 0) {
-                uint64_t t_dec = ema_dec_ns ? ema_dec_ns : (ace_tpot_slo_ns / 4u);
-                uint64_t budget = (ace_tpot_slo_ns > max_itl_ns + t_dec)
-                                      ? (ace_tpot_slo_ns - max_itl_ns - t_dec) : 0ULL;
-                if (max_itl_ns * 2u >= ace_tpot_slo_ns || budget == 0ULL) {
-                    k_eff = k_fine;
-                } else if (ema_pre_1l_ns > 0) {
-                    uint64_t k_fit = budget / ema_pre_1l_ns;
-                    k_eff = (k_fit < k_fine) ? k_fine
-                                             : ((k_fit > k_coarse) ? k_coarse : (uint32_t)k_fit);
-                } else {
-                    k_eff = k_coarse;
-                }
-                if (ace_ttft_slo_ns > 0 &&
-                    pre_wait_ns * 10u >= ace_ttft_slo_ns * 7u &&
-                    max_itl_ns * 10u < ace_tpot_slo_ns * 7u &&
-                    k_eff < k_coarse) {
-                    k_eff = k_coarse;
-                }
-            }
+            uint32_t k_eff = ace_cadence_width(&cadence, p->cfg.num_layers,
+                p->prefill_slice_layers, ace_slice_coarse, n_dec, max_itl_ns, pre_wait_ns,
+                ace_tpot_slo_ns, ace_ttft_slo_ns);
             if (ace_stream_set_slice_layers(stream, k_eff) != 0) return -1;
         }
         ace_step_t step;
@@ -228,15 +207,8 @@ static int run_trace(ace_stream_t *stream, const ace_program_t *p, trace_t *t) {
             if (end == UINT64_MAX || end < now ||
                 record_step(t, &step, start, end_ns, &remaining)) return -1;
             if (ace_tpot_slo_ns > 0 && end_ns >= start) {
-                uint64_t dur = end_ns - start;
-                if (step.ndecode > 0 && step.prefill == 0) {
-                    ema_dec_ns = ema_dec_ns ? (ema_dec_ns * 3u + dur) / 4u : dur;
-                } else if (step.prefill != 0 && step.layer_end > step.layer_begin) {
-                    uint64_t per_l = dur / (step.layer_end - step.layer_begin);
-                    if (!per_l) per_l = 1u;
-                    ema_pre_1l_ns = ema_pre_1l_ns ? (ema_pre_1l_ns * 3u + per_l) / 4u : per_l;
-                    if (step.ndecode > 0 && !ema_dec_ns) ema_dec_ns = dur / 2u;
-                }
+                ace_cadence_observe(&cadence, end_ns - start,
+                    step.prefill ? step.layer_end - step.layer_begin : 0, step.ndecode);
             }
         } else {
             if (next >= t->count || t->rows[next].arrival <= start) return -1;

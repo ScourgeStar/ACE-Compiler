@@ -172,6 +172,10 @@ static size_t ring_y_elems(const session_t *s) {
     if (gu > need) need = gu;
     if (qk > need) need = qk;
     if (pv > need) need = pv;
+#if ACE_PIM_LM_HEAD
+    size_t logits = (size_t)lanes * s->program->vocab_size;
+    if (logits > need) need = logits;
+#endif
     return need ? need : 64u;
 }
 #endif
@@ -239,6 +243,11 @@ static int validate_shape(session_t *s) {
     base_vec += align64(ring_x_elems(s)*2) + align64(ring_y_elems(s)*4);
 #endif
     s->arena_size = base_vec + s->l*(matrices + b->slots*history);
+#if ACE_PIM_LM_HEAD
+    REQUIRE(ACE_ASYNC_RING && p->pim_mask == 15 && !(p->vocab_size % 32));
+    REQUIRE(p->vocab_size <= window / 2 / s->d);
+    s->arena_size += 2ULL * s->d * p->vocab_size;
+#endif
 #if ACE_COLORED_LAYERS
 #ifndef ACE_GROUP_SIZE
 #define ACE_GROUP_SIZE 1
@@ -424,17 +433,60 @@ static int matrix(session_t *s, FILE *file, uint16_t **rm, uint16_t **packed,
     return 0;
 }
 
+#if ACE_PIM_LM_HEAD
+/* The checkpoint is [V,D]. Transpose 32 rows at a time into the PIM
+ * panel layout [D,V]. Tied models gather embeddings from this same panel. */
+static int load_head(session_t *s, FILE *file) {
+    const unsigned d = s->d, v = s->program->vocab_size;
+    size_t bytes = (size_t)d*v*2;
+    s->lm_head = ace_addressed_alloc(&s->device, bytes);
+    if (s->program->tied) s->embedding = s->lm_head;
+    if (ace_fast_zero_weights) {
+#ifndef ACE_GEM5_DOORBELL
+        memset(s->lm_head, 0, bytes);
+#endif
+        if (s->program->tied)
+            for (unsigned t = 0; t < v; ++t)
+                s->lm_head[ace_panel32_index(d,t%d,t)] = 0x3b80u;
+        return 0;
+    }
+    size_t n = (size_t)32*d;
+    uint16_t *rows = allocate(n, 2);
+    REQUIRE(rows);
+    for (unsigned t = 0; t < v; t += 32) {
+        if (fread(rows, 2, n, file) != n) { free(rows); return -1; }
+        for (unsigned j = 0; j < d; j += 2) {
+            uint16_t *panel = s->lm_head + ace_panel32_index(d, j, t);
+            for (unsigned r = 0; r < 32; ++r) {
+                panel[2*r] = rows[(size_t)r*d+j];
+                panel[2*r+1] = rows[(size_t)r*d+j+1];
+            }
+        }
+    }
+    free(rows);
+    return 0;
+}
+#endif
+
 static int load_weights(session_t *s, FILE *file) {
     const unsigned d = s->d, h = s->kv, f = s->f;
     const size_t elements = (size_t)s->program->vocab_size*d;
     if (ace_fast_zero_weights) {
-        s->embedding = alloc_aligned64_lazy(elements * 2);
         s->gamma = allocate(d, sizeof(float));
-        REQUIRE(s->embedding && s->gamma);
+        REQUIRE(s->gamma);
         for (unsigned j = 0; j < d; ++j) s->gamma[j] = 1.0f;
-        for (unsigned t = 0; t < s->program->vocab_size; ++t)
-            s->embedding[(size_t)t * d + (t % d)] = 0x3b80u; /* ~0.00390625 BF16 */
+#if ACE_PIM_LM_HEAD
+        REQUIRE(!load_head(s, NULL));
+        if (!s->program->tied)
+#endif
+        {
+            s->embedding = alloc_aligned64_lazy(elements * 2);
+            for (unsigned t = 0; t < s->program->vocab_size; ++t)
+                s->embedding[(size_t)t * d + (t % d)] = 0x3b80u;
+        }
+#if !ACE_PIM_LM_HEAD
         s->lm_head = s->program->tied ? s->embedding : alloc_aligned64_lazy(elements * 2);
+#endif
         s->layers = calloc(s->l, sizeof(*s->layers));
         REQUIRE(s->layers);
         for (unsigned i = 0; i < s->l; ++i) {
@@ -465,15 +517,26 @@ static int load_weights(session_t *s, FILE *file) {
 #endif
         return 0;
     }
-    s->embedding = allocate(elements, 2);
-    REQUIRE(fread(s->embedding, 2, elements, file) == elements);
+#if ACE_PIM_LM_HEAD
+    if (s->program->tied) {
+        REQUIRE(!load_head(s, file));
+    } else
+#endif
+    {
+        s->embedding = allocate(elements, 2);
+        REQUIRE(fread(s->embedding, 2, elements, file) == elements);
+    }
     s->gamma = vector(file, d);
     REQUIRE(s->gamma);
+#if ACE_PIM_LM_HEAD
+    if (!s->program->tied) REQUIRE(!load_head(s, file));
+#else
     s->lm_head = s->embedding;
     if (!s->program->tied) {
         s->lm_head = allocate(elements, 2);
         REQUIRE(fread(s->lm_head, 2, elements, file) == elements);
     }
+#endif
     s->layers = calloc(s->l, sizeof(*s->layers));
     REQUIRE(s->layers);
     for (unsigned i = 0; i < s->l; ++i) {
@@ -586,7 +649,7 @@ static int setup(session_t *s) {
 
 static int run_decode_layer_range(session_t *s, const uint32_t *decoders, unsigned count,
                                   ace_decode_batch_t *batch, unsigned l_begin, unsigned l_end,
-                                  uint64_t *in_flight_out) {
+                                  unsigned base, uint64_t *in_flight_out) {
     const ace_program_t *program = s->program;
     ace_queue_item_t *items = s->queue.items;
     uint64_t in_flight = 0;
@@ -598,9 +661,9 @@ static int run_decode_layer_range(session_t *s, const uint32_t *decoders, unsign
         for (unsigned j = 0; j < count; ++j) {
             unsigned b = decoders[j];
             REQUIRE(!ace_graph_layer(tracker(s, b), owner(s, b, l)));
-            size_t offset = (size_t)j * s->d;
+            size_t offset = (size_t)(base+j) * s->d;
             s->steps[j] = (ace_decode_progress_t){
-                .cfg=&program->cfg, .weights=s->layers+l, .ws=s->dec_ws+j,
+                .cfg=&program->cfg, .weights=s->layers+l, .ws=s->dec_ws+base+j,
                 .dev=&s->device, .kv=s->cache+cache_index(s, b, l), .owner=owner(s, b, l),
                 .pos=items[b].prefilled+items[b].produced-1,
                 .input=s->dec[l%2]+offset, .output=s->dec[1-l%2]+offset,
@@ -620,7 +683,7 @@ static int run_decode_layer_range(session_t *s, const uint32_t *decoders, unsign
     if (in_flight_out) *in_flight_out = in_flight;
     return 0;
 }
-
+#include "ace_decode_microbatch.h"
 static void prefill_phase(session_t *s, int phase, unsigned tid) {
 #ifdef ACE_TENSOR_PARALLEL
     ace_tensor_phase(&s->tensor, phase, tid, s->pre_k_local[tid],
@@ -703,8 +766,8 @@ static void *dec_worker_main(void *arg) {
         pthread_mutex_unlock(&s->dec_mu);
         if (quit) break;
         uint64_t in_flight = 0;
-        int rc = run_decode_layer_range(s, s->dec_decoders, s->dec_count, &s->dec_batch,
-                                        s->dec_l_begin, s->dec_l_end, &in_flight);
+        int rc = run_decode_batches(s, s->dec_decoders, s->dec_count, &s->dec_batch,
+                                    s->dec_l_begin, s->dec_l_end, &in_flight);
         pthread_mutex_lock(&s->dec_mu);
         s->dec_status = rc;
         s->dec_in_flight = in_flight;
@@ -920,10 +983,57 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
 }
 
 static void embed(const session_t *s, float *x, unsigned token) {
+#if ACE_PIM_LM_HEAD
+    if (s->program->tied) {
+        for (unsigned j = 0; j < s->d; ++j)
+            x[j] = ace_bf16_to_fp32(s->lm_head[ace_panel32_index(s->d, j, token)]);
+        return;
+    }
+#endif
     const uint16_t *e = s->embedding+(size_t)token*s->d;
     for (unsigned j = 0; j < s->d; ++j) x[j] = ace_bf16_to_fp32(e[j]);
 }
 
+#if ACE_PIM_LM_HEAD
+/* The layer worker has drained its tickets. Reuse its X staging buffer
+ * and Y pool for one GEMV per Decode batch or completed prompt. */
+static int sample_batch(session_t *s, const uint32_t *ids, unsigned count,
+                        const float *x, uint32_t *tokens) {
+    unsigned v = s->program->vocab_size;
+    REQUIRE(count && (size_t)count*s->d <= s->ring_x_batch_cap);
+    for (unsigned j = 0; j < count; ++j) {
+        const float *row = x + (size_t)j*s->d;
+        uint16_t *z = s->ring_x_batch + (size_t)j*s->d;
+#ifdef ACE_ENABLE_AVX10_OPS
+        ace_rmsnorm_fp32_to_bf16_avx10(row, s->gamma, z, 1, s->d, s->program->cfg.rms_norm_eps);
+#else
+        ace_rmsnorm_fp32_to_bf16(row, s->gamma, z, 1, s->d, s->program->cfg.rms_norm_eps);
+#endif
+        REQUIRE(!ace_graph_node(tracker(s,ids[j]), ACE_G_FINAL_NORM));
+    }
+    float *y;
+    ace_ring_reset_y(&s->device);
+    uint64_t ticket = ace_ring_submit(&s->device, owner(s,ids[0],s->l), ACE_PANEL_GEMV,
+        count, s->ring_x_batch, s->lm_head, s->d, v, NULL, 0, &y);
+    ace_ring_wait(&s->device, ticket);
+    for (unsigned j = 0; j < count; ++j) {
+        unsigned i = ids[j], step = s->queue.items[i].produced;
+        ace_output_t *out = s->result->outputs+i;
+        const float *row = y + (size_t)j*v;
+        unsigned best = 0;
+        for (unsigned t = 0; t < v; ++t) {
+            REQUIRE(isfinite(row[t]));
+            if (row[t] > row[best]) best = t;
+        }
+        if (out->logits) memcpy(out->logits + (size_t)step*v, row, (size_t)v*4);
+        ace_graph_slot_t *g = tracker(s,i);
+        REQUIRE(!ace_graph_node(g,ACE_G_LM_HEAD) && !ace_graph_sample(g,step));
+        if (out->tokens) out->tokens[step] = best;
+        tokens[j] = best;
+    }
+    return 0;
+}
+#else
 static uint32_t sample(session_t *s, unsigned i, const float *x) {
     const unsigned v = s->program->vocab_size, step = s->queue.items[i].produced;
     ace_output_t *o = s->result->outputs+i;
@@ -957,6 +1067,7 @@ static uint32_t sample(session_t *s, unsigned i, const float *x) {
     if (o->tokens) o->tokens[step] = best;
     return best;
 }
+#endif
 
 static int publish(session_t *s, unsigned i) {
     unsigned rows = s->batch->requests[i].prompt_len;
@@ -1307,11 +1418,19 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
                         s->steps[j].next == ACE_FINISH + 1);
         }
     }
+#if ACE_PIM_LM_HEAD
+    if (count) REQUIRE(!sample_batch(s,decoders,count,s->dec[s->l%2],s->next_tokens));
+#else
     for (unsigned j = 0; j < count; ++j)
         s->next_tokens[j] = sample(s,decoders[j],s->dec[s->l%2]+(size_t)j*s->d);
+#endif
     if (a != NONE && end == s->l && items[a].prefilled+rows == s->batch->requests[a].prompt_len) {
         REQUIRE(publish(s,a) == 0);
+#if ACE_PIM_LM_HEAD
+        REQUIRE(!sample_batch(s,&a,1,s->pre[s->l%2]+(rows-1)*s->d,first));
+#else
         *first = sample(s,a,s->pre[s->l%2]+(rows-1)*s->d);
+#endif
     }
     return 0;
 }
@@ -1433,8 +1552,13 @@ static void close_session(session_t *s) {
 #undef RELEASE
 #endif
     }
+#if ACE_PIM_LM_HEAD
+    if (!s->program->tied) free_weight(s->embedding);
+#else
     if (s->lm_head != s->embedding) free_weight(s->lm_head);
-    free_weight(s->embedding); free(s->gamma); free(s->layers);
+    free_weight(s->embedding);
+#endif
+    free(s->gamma); free(s->layers);
     for (size_t j = 0; s->prefix && j < prefix_count(s); ++j) {
         free(s->prefix[j].k);
         free(s->prefix[j].v);

@@ -1,5 +1,7 @@
 # BF16 单份权重、跨请求错层与选择性复制
 
+最新结果见 [P6.1 验收](P61_VALIDATION.md)。本页保留早期单核、单命令布局实验的配置和比较方法。多核网格、异步队列及动态切片采用独立的实验记录。
+
 [测量结果](RESULTS.md) · [实验汇总](report.json) · [7B 容量边界](capacity.json) · [三层验证](odd.json) · [跨目录复测](repeat.json) · [成本和能耗口径](ECONOMICS.md)
 
 ## 比较对象

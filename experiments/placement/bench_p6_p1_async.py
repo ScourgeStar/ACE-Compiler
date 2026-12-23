@@ -1,12 +1,8 @@
-"""P1 #3: Continuous Async Multi-Batch Decode & Slice/Barrier Overhead O3 Benchmark.
+"""Historical five-core O3 replay of K0/1/2/4 on an eight-layer H256 model.
 
-Measures real gem5 O3 impact of:
-  1) Streaming per-(j, kh) GQA_QK -> AVX-512F Softmax -> GQA_PV pipelining
-  2) AVX-512F vectorized Decode post-ops (bias-add, FP32->BF16 pack, residual-add)
-  3) Lean MMIO fencing in ace_ring_submit (20 -> 3 O3 pipeline fences/cmd)
-  4) Bounded C11 atomic spin-assisted Prefill barrier (eliminating futex contention)
-  5) Slice cadence overhead (K=1 vs K=2 vs K=4 vs K=8/0) on 8-layer 1x4 TP=4 full inference
-     and 2-layer Qwen2.5-7B Decode (B=1,4; S=128,1024,2048) + Hybrid-8P Prefill.
+The zero-weight replay measures the current build as a whole. --label
+only names the bundle, cases and output files. Use an empty directory
+per revision because this driver reuses cached results by path.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed

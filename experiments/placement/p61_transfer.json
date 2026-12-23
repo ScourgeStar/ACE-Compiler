@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "pairs_sha256": "5aecf5650c000728ee6ead0d88be955f04df320488e3ae1224aaf33f1caad8fe",
+  "sensitivity_sha256": "d7e6e777831a804996bd2d48da915fd421c17bff1f81aa73d13cb0be65d6a355",
+  "context_order": [
+    "padded_m",
+    "prefill_position",
+    "batch",
+    "mean_input_kv"
+  ],
+  "scope": "Historical two-layer predictions vs zero-weight O3. K4 coverage counts coordinates only, regardless of slice depth. No changes to service costs.",
+  "estimates": {
+    "p61_hyb8p_m64_pos320_b1_s1280": {
+      "context": [
+        64,
+        320,
+        1,
+        1280
+      ],
+      "credit": "single-context-proxy",
+      "projected_us": {
+        "prefill": 38414.9839375,
+        "decode": 2773.3202249999995,
+        "serial": 41188.304162500004,
+        "cross": 41005.52452226608
+      },
+      "measured_us": {
+        "prefill": 37869.8335,
+        "decode": 3181.1685,
+        "serial": 41056.1385,
+        "cross": 40052.257
+      },
+      "error_pct": {
+        "prefill": 1.4395374553204832,
+        "decode": -12.820706447960895,
+        "serial": 0.32191449885137224,
+        "cross": 2.380059436515869
+      },
+      "projected_saving_us": 182.77964023392587,
+      "measured_saving_us": 1003.8815000000031
+    },
+    "p61_hyb8p_m64_pos448_b2_s1280": {
+      "context": [
+        64,
+        448,
+        2,
+        1280
+      ],
+      "credit": "single-context-proxy",
+      "projected_us": {
+        "prefill": 40072.992312500006,
+        "decode": 3502.83445,
+        "serial": 43575.82676250001,
+        "cross": 43372.40974775881
+      },
+      "measured_us": {
+        "prefill": 39398.642,
+        "decode": 4358.517,
+        "serial": 44094.083,
+        "cross": 41532.427
+      },
+      "error_pct": {
+        "prefill": 1.7116080104994547,
+        "decode": -19.632424285599892,
+        "serial": -1.175341910387362,
+        "cross": 4.430231702469012
+      },
+      "projected_saving_us": 203.41701474120154,
+      "measured_saving_us": 2561.6559999999954
+    },
+    "p61_hyb8p_m64_pos960_b1_s4032": {
+      "context": [
+        64,
+        960,
+        1,
+        4032
+      ],
+      "credit": "single-context-proxy",
+      "projected_us": {
+        "prefill": 46705.02581250001,
+        "decode": 3511.053845833333,
+        "serial": 50216.07965833334,
+        "cross": 49984.678627540605
+      },
+      "measured_us": {
+        "prefill": 52223.0555,
+        "decode": 5121.488,
+        "serial": 56633.2585,
+        "cross": 53914.3425
+      },
+      "error_pct": {
+        "prefill": -10.566271227657275,
+        "decode": -31.444653471152662,
+        "serial": -11.331113574661543,
+        "cross": -7.2887170467847096
+      },
+      "projected_saving_us": 231.4010307927418,
+      "measured_saving_us": 2718.9160000000047
+    }
+  },
+  "coverage": {
+    "holdout_1200_p5_rates": {
+      "pairs": 21636,
+      "exact_by_shape": {
+        "p61_hyb8p_m64_pos320_b1_s1280": 0,
+        "p61_hyb8p_m64_pos448_b2_s1280": 0,
+        "p61_hyb8p_m64_pos960_b1_s4032": 0
+      },
+      "exact": 0,
+      "ignoring_kv": {
+        "p61_hyb8p_m64_pos320_b1_s1280": 970,
+        "p61_hyb8p_m64_pos448_b2_s1280": 268,
+        "p61_hyb8p_m64_pos960_b1_s4032": 512
+      }
+    },
+    "holdout_1200_stress_rates": {
+      "pairs": 36480,
+      "exact_by_shape": {
+        "p61_hyb8p_m64_pos320_b1_s1280": 0,
+        "p61_hyb8p_m64_pos448_b2_s1280": 1,
+        "p61_hyb8p_m64_pos960_b1_s4032": 0
+      },
+      "exact": 1,
+      "ignoring_kv": {
+        "p61_hyb8p_m64_pos320_b1_s1280": 1476,
+        "p61_hyb8p_m64_pos448_b2_s1280": 541,
+        "p61_hyb8p_m64_pos960_b1_s4032": 772
+      }
+    }
+  }
+}

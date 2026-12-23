@@ -1,0 +1,215 @@
+{
+  "provenance": {
+    "version": 1,
+    "suite": "p61",
+    "revision": "21299a0737f9bb37077b9bc22f3c8a0ca1bc1ae1",
+    "dirty": true,
+    "files": {
+      "experiments/placement/p4_provenance.py": "f3d137997be0d39d25b1882cd8bf2925376ecb35dd76fe23096b0054bdcd5065",
+      "experiments/placement/p5_cadence_audit.py": "165435bdc665ef6c5cd96ebddfca423383ff12fcfd6fc4fae2f24751c35f1987",
+      "experiments/placement/p61_cadence.py": "f3db28f744d727454f8e38d1cb70ddf34db4bc907a9d0ac0c39a8449d9948500",
+      "include/ace/Conversion/ACEToLLVM/ACEToLLVM.h": "0b7cddba3c148b84bfd45f5abbe5448bd7b9617392001ca6c48b9f77553d4f3b",
+      "include/ace/Dialect/ACE/ACEDialect.h": "8c6bde19ae9064a59e07dadbdd6eb4ede728a64101f5c61b2d844706171d7fba",
+      "include/ace/Dialect/ACE/ACEDialect.td": "ff0f70fd256808fdb0ba6ae2ab4f12a965ed9c87c2c8204ae194fad47f87ea3d",
+      "include/ace/Dialect/ACE/ACEOps.td": "bb15982c2d9a191a2f26f73cfe013de2c8a501c1dc58d7e9bb22fb8749f2b7c7",
+      "include/ace/Dialect/ACE/ACETypes.td": "322b25ee04159a697f47cd1d8532c2a0f31a6c2e92700607639f00194cf87c01",
+      "include/ace/Runtime/ace_addressed_pim.h": "76e2614231f15704a104ffa23015166ab0991228791f2e11191dbf8e901ce9f7",
+      "include/ace/Runtime/ace_ddr_pim_abi.h": "e1780fcdc782c4222a0a8ad438f3d37ba741c5b941c423cfae43061a0c55cf5b",
+      "include/ace/Runtime/ace_graph.h": "4fc2509a2bc039f13d60dff2026eac1ac9e8904a0945b72a6c323fca7310c265",
+      "include/ace/Runtime/ace_hetero_runtime.h": "152168f3196131bf63fa2d7128815f30b90ea0dd2d6fb78476ade9ac9aae92ab",
+      "include/ace/Runtime/ace_inference.h": "4326e45d5b2bd2de59c87d66205e79bf902868de9278c66ee5dea382f253faaf",
+      "include/ace/Runtime/ace_queue.h": "2bb22a62fe3677540994658dba990cd1c028ee9d6beadae499a68c6dbbc4bf81",
+      "include/ace/Runtime/ace_tensor.h": "9f0e4b775e7123f807713f75c48fe4aa0ec76cab750b3abd4d5539cdd7b1c235",
+      "include/ace/Transforms/Passes.h": "572c6ee993abfba47cf469bad279ab335e7d2f535fdc01cbc843f3285563abea",
+      "include/ace/Transforms/Passes.td": "5917362f5b816cafe05a7c82edbf305588977cc8e88a827b1c95fb3bb0772430",
+      "lib/Conversion/ACEToLLVM/LowerACEToLLVM.cpp": "4d3e57b97816a1bfc3aafa19bb648e71483e0fdf1577c732ab21839d55ef9f16",
+      "lib/Dialect/ACE/ACEDialect.cpp": "f9298daa98792b58473fa06716b1f594d56bb3f0843391176a024d01df88258a",
+      "lib/Transforms/ACEHeteroPasses.cpp": "2d24207a196beae4f135f660423a2f1f4a9d6b6321d51d81eeb5f8af952f0abe",
+      "python/ace_compiler/__init__.py": "f8075654decad5c042d8f9c7932481488b90789ffe28cdf234939c6b19aea956",
+      "python/ace_compiler/__main__.py": "feb81c874b76fcef14d4b9dd0abd069e2bd7711cb1be8270b581f934e8f4d779",
+      "python/ace_compiler/cadence.py": "6f073e4d5a0d2476efba55e5814789d99762521aff890bfd0838cbaab25e2c28",
+      "python/ace_compiler/deployment.py": "939ff01a5328ad66c83316213b3d6fbe8b398dcae84bab39e06aeebbcdcb063f",
+      "python/ace_compiler/dispatch.py": "524f7f31cb288270a5bd300374212dd9bcb86fd316d63b70699a7e329eb7c9d7",
+      "python/ace_compiler/emit_model_mlir.py": "2f71b7627234e67aa326cbfdaa4bb80db878bb79c1011fc2b0e773fc37539a74",
+      "python/ace_compiler/framework.py": "88890bd13e564548d1daa5a56dfeb4029f59d66a59f34b837d7333a1a9d60c52",
+      "python/ace_compiler/graph.py": "1b6f1978a9bed0887f908654a5b6a8f80d69c1d3354a03fc1e2bb7672848d2e2",
+      "python/ace_compiler/pipeline.py": "8558ecedeb385dcd03bc1de0a906d5aff1c0d0634fc0d731c9ec48fdd9f21fb2",
+      "python/ace_compiler/placement.py": "73a0202e2244b6e58998c999bfa73cfb4a438c486178e366f6b426df951b4d1d",
+      "python/ace_compiler/prefill.py": "27eb7ddf395e44965f356b69e7d6d2f1cc16cf96f51a9b98f09db175611dd2b2",
+      "python/ace_compiler/replay.py": "2d1d59eabcb60cbe2bd99099c961443363543e2cd89b4fb7512eadbb883394c9",
+      "python/ace_compiler/replica_windows.py": "cdf6280278200ab3210667256dc4124a1ead90de91c1fffe18e1dc6c8eb9338a",
+      "python/ace_compiler/requests.py": "8d44cd19dee1b8614357f7317b790fcbd62bbbccf909a93efb98f367ee2c5ead",
+      "python/ace_compiler/service.py": "6e8b355c1701b76a443e55d4c24826ca0a902e1cdc817f35f4af0039a033e2df",
+      "python/ace_compiler/tensor_kernels.py": "d5895209bd45f4c0ff1fc6313ed9a8877d1dc248532d58ead131037c752cd493",
+      "python/ace_compiler/weights.py": "336af6ef9e26361fd9eda84a9f64c0c3ccf263d4590156f8b0fcd433cd93fb23",
+      "runtime/ace_addressed_pim.c": "b05a82a910af70d9cad1bd13480ec11abbe32f1e15549e6040aa5de0e1326408",
+      "runtime/ace_decode_progress.c": "004df37edbc9838d4af303fc0e7c5e4fda3d0640bbabef96bafa1400ca7207ec",
+      "runtime/ace_doorbell.c": "acf3774976db957166dc12a99738c066362d8e905821286cd2afa5571d978bb7",
+      "runtime/ace_graph.c": "71610f919419280b5533fc986e4e4eaab1a152a415f54a716c8e1f68ff54326b",
+      "runtime/ace_inference.c": "4a14d0c419c90fb719875438501a20db2c21d189ad3284a17f0e9b562f1a753b",
+      "runtime/ace_kv_pool.c": "d90ed97cdfb2a175998fb341bf6fc683a20486288a2f668c6373049ac5218065",
+      "runtime/ace_nn_ops.c": "a2728109832ed721b7eed4ce0506a099952a183651a8a5528cc969bb229d0af8",
+      "runtime/ace_nn_ops_avx10.c": "1976e2622866e3bdb19143221c5568a2cd94e54d5aaabe2dd71e24d5fc53bec3",
+      "runtime/ace_queue.c": "e316e9f7a8c1ee21d2ec509f79a3d92253f426a2cf4065d1bbbfe9142d0a7265",
+      "runtime/ace_scheduler.c": "cce5bc59b13fb76ce3d881909fa330986fdb3a463666dca5dbbad776f5926be8",
+      "runtime/ace_tensor.c": "601218c44c9a9eb4074e50d8da5b091bca7ff3b78248731b8ee3cf825bf123ee",
+      "runtime/ace_transformer_layer.c": "02954a4ab73560642dd89d8de80b1a2aaeaab804fb8867fb99164808b94deeba",
+      "sim/se_ace_pim.py": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+      "sim/se_ddr_o3.py": "fbb7a9393b4ead7181dcff36aa84362f323be0e2e5dcb7a89d185a430698e4aa",
+      "tests/framework/oracle.py": "56e5a3fa549e59021746b72538bc10451da4b3202d95051a05a9ad826e7b6fd6",
+      "tools/ace-opt/ace-opt.cpp": "a09230e6a2b23f205a115b99463a4ba647cbab64e38134ca47ecea2c08e6369b",
+      "tools/ace-run/cadence.h": "fc5060a5be5fd8e2d0c5755692a2b4b7f512817848218ca230edda87e3f38f54",
+      "tools/ace-run/host.c": "a4bdc31fff2b31933d37b2b9c0cf5db72f0fac544a7fbaa6a7bdb3cf2a4dffbf",
+      "tools/ace-run/live.c": "d41e8b2186366c9dfb7394ea3a0621ebb99f269ca479419f3f1eb39a6103eb60",
+      "tools/ace-run/main.c": "531ae7e09ae976b077d63fd615abc89c7b792897ce0c40245799db4a651e0841",
+      "tools/ace-run/replay.c": "6886b26ca980756d51e74f138a1ce71e9796df0b4f0a0eb532ad046910c3dc15"
+    },
+    "tools": {
+      "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+      "gem5.fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+      "se": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+      "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+      "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+      "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+    },
+    "runner": "p61_cadence.py",
+    "fresh": "3a2c41cfb354419bae5b7880106c2293"
+  },
+  "manifest_sha256": "6a18f3dfe83d9f45c232a956bd772e8026d8d64e33a0c149e63a2d89d31b2f62",
+  "elf_sha256": "78254f89b9ae1f2782762e4b2ed793d6405d5c4d8e961fc9ebe32c1fd4d35315",
+  "weights_sha256": "f33adeef4cd00fe9453d478b7d0f9d42fce3b5a2e245b3c5db9110355afb7237",
+  "captures": {
+    "train": "0a3cc51012743f2c127536735fa294a3ebdf1560c4b0407287d882b87737751e",
+    "test": "ee3869db9f8938cb4ea55e9f925896ee6d00893a1fa6d50bfc8572a64fbc2af9"
+  },
+  "runs": [
+    {
+      "tag": "train-k2-b1-serial",
+      "receipt_sha256": "08af962f35fb6dfed8190e51aecb3793194d05dd24e7401f843d73b8f9439312",
+      "kv_visibility_ticks": 4976000,
+      "overlap_ticks": 0,
+      "host_blocks": 15.0,
+      "dram_read_bytes": 3215616.0
+    },
+    {
+      "tag": "train-k2-b1-cross",
+      "receipt_sha256": "6beb0c4fb1ae1c3f98a48084c2cdea8fab452c6a478ec77c4de507e4628d8d33",
+      "kv_visibility_ticks": 4976000,
+      "overlap_ticks": 86344370,
+      "host_blocks": 12148.0,
+      "dram_read_bytes": 3215360.0
+    },
+    {
+      "tag": "train-k2-b2-serial",
+      "receipt_sha256": "ce1a9ba4d2b48d937915a8f1e88c148baacdf7d47fbbda52e21ece2fb7af69c8",
+      "kv_visibility_ticks": 4976000,
+      "overlap_ticks": 0,
+      "host_blocks": 18.0,
+      "dram_read_bytes": 3138944.0
+    },
+    {
+      "tag": "train-k2-b2-cross",
+      "receipt_sha256": "adb7e51b4236127dc978e795e1c678c53f87a509ebbe6b9faa2fa4943b4a36c4",
+      "kv_visibility_ticks": 4976000,
+      "overlap_ticks": 92897186,
+      "host_blocks": 13112.0,
+      "dram_read_bytes": 3143680.0
+    },
+    {
+      "tag": "train-k4-b1-serial",
+      "receipt_sha256": "829a15db58e517e206906a4f0e0ba648b5cb7ccf5186e418214eec199bed9111",
+      "kv_visibility_ticks": 4976000,
+      "overlap_ticks": 0,
+      "host_blocks": 41.0,
+      "dram_read_bytes": 3214528.0
+    },
+    {
+      "tag": "train-k4-b1-cross",
+      "receipt_sha256": "a620a1e0548abc47671849593838ac054ddddfa8a265cc4dac054b1c1a1f30a1",
+      "kv_visibility_ticks": 4976000,
+      "overlap_ticks": 45717026,
+      "host_blocks": 6345.0,
+      "dram_read_bytes": 3209216.0
+    },
+    {
+      "tag": "train-k4-b2-serial",
+      "receipt_sha256": "22d9fc296971a1e94efa53ed525f9a08b308381e95ed7e33c4439175ba3ef079",
+      "kv_visibility_ticks": 4976000,
+      "overlap_ticks": 0,
+      "host_blocks": 29.0,
+      "dram_read_bytes": 3129216.0
+    },
+    {
+      "tag": "train-k4-b2-cross",
+      "receipt_sha256": "43c13e10dca9905fe28c62559e568765d45bacbe86cbe8ce206ab7d59f5564af",
+      "kv_visibility_ticks": 4976000,
+      "overlap_ticks": 56882312,
+      "host_blocks": 8106.0,
+      "dram_read_bytes": 3126528.0
+    },
+    {
+      "tag": "test-k2-b1-serial",
+      "receipt_sha256": "003463274e563024d4fe9fd695f63411c9e39d720cad34716a312425ad7903ee",
+      "kv_visibility_ticks": 6000000,
+      "overlap_ticks": 0,
+      "host_blocks": 5.0,
+      "dram_read_bytes": 3246592.0
+    },
+    {
+      "tag": "test-k2-b1-cross",
+      "receipt_sha256": "aadcabaf0dc2a7ee0399c97feec0b24af2deb4a688b16e4752c289ac8347f462",
+      "kv_visibility_ticks": 6000000,
+      "overlap_ticks": 88535755,
+      "host_blocks": 11855.0,
+      "dram_read_bytes": 3246528.0
+    },
+    {
+      "tag": "test-k2-b2-serial",
+      "receipt_sha256": "93fb75135e08ef90f5c87100f57186607bee8cc327a27a7c8f6d5ec719dd55c7",
+      "kv_visibility_ticks": 6000000,
+      "overlap_ticks": 0,
+      "host_blocks": 28.0,
+      "dram_read_bytes": 3182144.0
+    },
+    {
+      "tag": "test-k2-b2-cross",
+      "receipt_sha256": "7621be77b862ff72ab3aad07444e8e057108cdebcf7732f8e5c551de1bec5d85",
+      "kv_visibility_ticks": 6000000,
+      "overlap_ticks": 96496637,
+      "host_blocks": 14289.0,
+      "dram_read_bytes": 3187456.0
+    },
+    {
+      "tag": "test-k4-b1-serial",
+      "receipt_sha256": "2612a47af8d84be99756c3f9dbf9ab69838a0e5bc59cc7ac45fe87631fa15309",
+      "kv_visibility_ticks": 6000000,
+      "overlap_ticks": 0,
+      "host_blocks": 15.0,
+      "dram_read_bytes": 3235840.0
+    },
+    {
+      "tag": "test-k4-b1-cross",
+      "receipt_sha256": "8f5a3b1c8898044015beace557355d26f78a882ada3bf006c4337be7778ef2af",
+      "kv_visibility_ticks": 6000000,
+      "overlap_ticks": 46366326,
+      "host_blocks": 6175.0,
+      "dram_read_bytes": 3229568.0
+    },
+    {
+      "tag": "test-k4-b2-serial",
+      "receipt_sha256": "e7845a17f331f8f90c1634c46bc1154796ffd8bf2f3d372fc072eab95fe7f967",
+      "kv_visibility_ticks": 6000000,
+      "overlap_ticks": 0,
+      "host_blocks": 15.0,
+      "dram_read_bytes": 3134144.0
+    },
+    {
+      "tag": "test-k4-b2-cross",
+      "receipt_sha256": "0c197e6f981fe8bb53cdbf7de5fcd5d340b659d69b6074bb5bac0071cbfc400a",
+      "kv_visibility_ticks": 6000000,
+      "overlap_ticks": 56471504,
+      "host_blocks": 7668.0,
+      "dram_read_bytes": 3133120.0
+    }
+  ]
+}

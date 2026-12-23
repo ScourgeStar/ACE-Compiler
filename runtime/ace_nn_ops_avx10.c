@@ -1233,6 +1233,19 @@ static float hmax16_and_tail_scalar(const float *pbuf, const float *sc,
     return peak;
 }
 
+/* BF16 rounding depends on the denominator as well as each numerator.
+ * Approximating expf and repairing nearby midpoints cannot account for
+ * accumulated error in long rows. Match the reference expf and FP32 order. */
+__attribute__((noinline, target("no-avx")))
+static float decode_exp_sum(float *scores, unsigned rows, float peak) {
+    float sum = 0.0f;
+    for (unsigned t = 0; t < rows; ++t) {
+        scores[t] = expf(scores[t] - peak);
+        sum += scores[t];
+    }
+    return sum;
+}
+
 void ace_decode_softmax_bf16_avx10(const float *sc, float *scores_scratch,
                                    uint16_t *prob_out, unsigned rows, float scale) {
     if (rows < 16u) {
@@ -1252,53 +1265,29 @@ void ace_decode_softmax_bf16_avx10(const float *sc, float *scores_scratch,
     __asm__ volatile("" : "+m"(pbuf));
     float peak = hmax16_and_tail_scalar(pbuf, sc, scores_scratch, t, rows, scale);
 
-    const __m512 v_pk = _mm512_set1_ps(peak);
-    const __m512i v_under = _mm512_set1_epi32((int)0xc2ae0000u); /* -87.0f */
-    __m512i v_flags = _mm512_setzero_si512();
-    float sum = 0.0f;
-    t = 0;
-    for (; t + 16u <= rows; t += 16u) {
-        __m512 diff = _mm512_sub_ps(_mm512_loadu_ps(scores_scratch + t), v_pk);
-        __m512i db = _mm512_castps_si512(diff);
-        v_flags = _mm512_or_si512(v_flags, _mm512_and_si512(db, _mm512_sub_epi32(v_under, db)));
-        __m512 e = ace_exp_ps_zmm(diff);
-        _mm512_storeu_ps(scores_scratch + t, e);
-        _mm512_store_ps(pbuf, e);
-        __asm__ volatile("" : "+m"(pbuf));
-        for (int k = 0; k < 16; ++k) sum += pbuf[k];
-    }
-    for (; t < rows; ++t) {
-        float e = expf(scores_scratch[t] - peak);
-        scores_scratch[t] = e;
-        sum += e;
-    }
-
-    const float inv = 1.0f / sum;
+    const float inv = 1.0f / decode_exp_sum(scores_scratch, rows, peak);
     const __m512 v_inv = _mm512_set1_ps(inv);
-    const __m512i v_add = _mm512_set1_epi32(0x8008);
-    const __m512i v_mask = _mm512_set1_epi32(0xffff);
-    const __m512i v_lim = _mm512_set1_epi32(17);
     t = 0;
     for (; t + 16u <= rows; t += 16u) {
         __m512 p = _mm512_mul_ps(_mm512_loadu_ps(scores_scratch + t), v_inv);
-        ace_store_cvtneps2bf16(prob_out + t, p);
-        __m512i low = _mm512_and_si512(_mm512_add_epi32(_mm512_castps_si512(p), v_add), v_mask);
-        v_flags = _mm512_or_si512(v_flags, _mm512_sub_epi32(low, v_lim));
+        /* VCVTNEPS2BF16 flushes FP32 subnormals. Reproduce the scalar
+         * integer RNE conversion if a positive probability is subnormal. */
+        __m512i bits = _mm512_castps_si512(p);
+        __m512i tiny = _mm512_sub_epi32(bits, _mm512_set1_epi32(0x00800000));
+        _Alignas(64) uint64_t flags[8];
+        _mm512_store_si512(flags, tiny);
+        __asm__ volatile("" : "+m"(flags));
+        uint64_t any = (flags[0] | flags[1]) | (flags[2] | flags[3]) |
+                       (flags[4] | flags[5]) | (flags[6] | flags[7]);
+        if (__builtin_expect((any & UINT64_C(0x8000000080000000)) != 0, 0)) {
+            _mm512_store_ps(pbuf, p);
+            __asm__ volatile("" : "+m"(pbuf));
+            for (unsigned i = 0; i < 16; ++i)
+                prob_out[t + i] = ace_fp32_to_bf16_rne(pbuf[i]);
+        } else {
+            ace_store_cvtneps2bf16(prob_out + t, p);
+        }
     }
-    uint32_t tail_near = 0u;
-    for (; t < rows; ++t) {
-        float p = scores_scratch[t] * inv;
-        prob_out[t] = ace_fp32_to_bf16_rne(p);
-        uint32_t bits;
-        memcpy(&bits, &p, sizeof(bits));
-        if (((bits + 0x8008u) & 0xffffu) < 17u) tail_near = 1u;
-    }
-    _Alignas(64) uint64_t fbuf[8];
-    _mm512_store_si512(fbuf, v_flags);
-    __asm__ volatile("" : "+m"(fbuf));
-    uint64_t any = (fbuf[0] | fbuf[1]) | (fbuf[2] | fbuf[3]) |
-                   (fbuf[4] | fbuf[5]) | (fbuf[6] | fbuf[7]);
-    if (__builtin_expect(((any & UINT64_C(0x8000000080000000)) != 0) || tail_near, 0)) {
-        decode_softmax_exact_scalar(sc, scores_scratch, prob_out, rows, scale);
-    }
+    for (; t < rows; ++t)
+        prob_out[t] = ace_fp32_to_bf16_rne(scores_scratch[t] * inv);
 }

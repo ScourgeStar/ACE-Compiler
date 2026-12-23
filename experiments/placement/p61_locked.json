@@ -1,0 +1,6 @@
+{
+  "train_sha256": "af0b93f885746b7f90d1f571249722055a2ef940d2befc8875447ca3f93b24f5",
+  "k": 2,
+  "batch": 2,
+  "policy": "cross"
+}
