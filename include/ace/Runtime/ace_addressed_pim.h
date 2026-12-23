@@ -103,6 +103,9 @@ typedef struct {
     const ace_proj_nobias_fn_t *dec_m16; /* Optional CPU-ACE M=16 linear Decode kernels */
     uint16_t *dec_ace_x;                 /* 64B-aligned [16, max(D,F)] BF16 scratch */
     float *dec_ace_y;                    /* 64B-aligned [16, max(D,F)] FP32 scratch */
+    /* P7 AW-PIM: optional Attention-Window phase gate (NULL = immediate dispatch). */
+    const volatile uint32_t *pim_phase_gate;
+    uint64_t pim_gate_wait_ticks;
 } ace_decode_batch_t;
 void ace_advance_decode_batch(void *state, int projection);
 

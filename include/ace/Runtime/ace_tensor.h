@@ -29,6 +29,8 @@ typedef struct {
      * duplicate FFN weight DRAM reads). Zero/NULL keeps ffn == attn grid. */
     const ace_tensor_kernels_t *ffn_kernels;
     int ffn_tp, ffn_groups;
+    /* P7 AW-PIM: optional phase gate (0=HOLD during GEMM, 1=GO_ATTN, 2=GO_FREE). */
+    volatile uint32_t *pim_phase_gate;
 } ace_tensor_job_t;
 
 enum ace_tensor_stage {

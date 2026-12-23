@@ -76,6 +76,8 @@ extern int ace_fast_zero_weights;
 extern uint64_t ace_tpot_slo_ns;
 extern uint64_t ace_ttft_slo_ns;
 extern uint32_t ace_slice_coarse;
+/* Optional P7 Attention-Window Phase-Aware PIM dispatch (0 = off, 1 = auto AW-PIM). */
+extern int ace_pim_phase_aware;
 
 /* One caller at a time (global MLIR callbacks and one MMIO device).
  * Start with a zeroed result. The caller owns output until destroy. */

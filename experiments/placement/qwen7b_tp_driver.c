@@ -93,6 +93,10 @@ typedef struct {
     unsigned ring_y_cap;
     uint32_t d, kv, f, l, stride, b_dec, s_kv, pos_offset, chunk_m, dec_batches;
     int attn_order; /* 0=fused, 1=contiguous, 2=zigzag */
+    int phase_mode; /* 0=off (immediate), 1=aw_pim (Attention-window aligned), 2=aw_pim_strict */
+    _Alignas(64) volatile uint32_t pim_phase_gate;
+    int pim_gate_active;
+    uint64_t gate_wait_ticks;
 #if ACE_COLORED_LAYERS
     size_t cursor[2], end[2];
 #endif
@@ -326,7 +330,9 @@ static void *dec_worker(void *arg) {
         pthread_mutex_unlock(&c->dec_mu);
         if (q) break;
         uint64_t t0 = ace_hw_cur_tick();
+        c->dec_batch.pim_gate_wait_ticks = 0;
         run_decode_range(c, &c->dec_batch, c->dec_l0, c->dec_l1, c->dec_reps);
+        c->gate_wait_ticks += c->dec_batch.pim_gate_wait_ticks;
         uint64_t t1 = ace_hw_cur_tick();
         c->prof.decode_ticks += tdiff(t0, t1);
         pthread_mutex_lock(&c->dec_mu);
@@ -384,12 +390,18 @@ static void run_prefill_layer(ctx_t *c, unsigned pl) {
         .pos_offset = (int)c->pos_offset, .valid = (int)c->chunk_m,
         .tp = (int)tp, .groups = (int)groups,
         .ffn_kernels = (ffn_local_m == 16u) ? c->tp16 : (ffn_local_m == 32u ? c->tp32 : c->tp64),
-        .ffn_tp = (int)ffn_tp, .ffn_groups = (int)ffn_groups
+        .ffn_tp = (int)ffn_tp, .ffn_groups = (int)ffn_groups,
+        .pim_phase_gate = c->pim_gate_active ? &c->pim_phase_gate : NULL
     };
     c->prof.norm_ticks        += dispatch_timed(c, norm_eff_p, ACE_TP_NORM);
     c->prof.qkv_ticks         += dispatch_timed(c, eff_p, ACE_TP_QKV);
     if (groups > 1u)
         c->prof.attn_o_ticks  += dispatch_timed(c, eff_p, ACE_TP_ATTN_O);
+    /* Once the final Prefill layer finishes Attention, no further Attention
+     * windows remain in this epoch: unconditionally release GO_FREE (2) so
+     * any remaining Decode work runs concurrently with the final FFN. */
+    if (c->pim_gate_active && pl + 1u == c->l)
+        __atomic_store_n(&c->pim_phase_gate, 2u, __ATOMIC_RELEASE);
     c->prof.reduce_o_ticks    += dispatch_timed(c, norm_eff_p, ACE_TP_REDUCE_O);
     c->prof.ffn_ticks         += dispatch_timed(c, ffn_eff_p, ACE_TP_FFN);
     c->prof.reduce_down_ticks += dispatch_timed(c, norm_eff_p, ACE_TP_REDUCE_DOWN);
@@ -433,8 +445,8 @@ static void run_prefill_layer(ctx_t *c, unsigned pl) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 11) {
-        fprintf(stderr, "Usage: qwen7b_tp_driver MODE M B S_KV POS_OFFSET P_THREADS D_THREAD ATTN_ORDER DEC_BATCHES WINDOW_BYTES\n");
+    if (argc != 11 && argc != 12) {
+        fprintf(stderr, "Usage: qwen7b_tp_driver MODE M B S_KV POS_OFFSET P_THREADS D_THREAD ATTN_ORDER DEC_BATCHES WINDOW_BYTES [PHASE_MODE]\n");
         return 1;
     }
     const char *mode = argv[1];
@@ -459,6 +471,7 @@ int main(int argc, char **argv) {
     c.attn_order  = !strcmp(ao, "zigzag") ? 2 : (!strcmp(ao, "contiguous") ? 1 : 0);
     c.dec_batches = value(argv[9], 64);
     size_t window_bytes = (size_t)strtoull(argv[10], NULL, 10);
+    c.phase_mode = (argc == 12) ? (int)value(argv[11], 2) : 0;
     if (!c.chunk_m || !c.s_kv || !c.b_dec || !c.dec_batches ||
         !c.p_threads || (c.p_threads & (c.p_threads-1u)) ||
         c.pos_offset + c.chunk_m > ACE_MAX_POSITIONS ||
@@ -668,9 +681,22 @@ int main(int argc, char **argv) {
 #endif
         if (c.dec_alive) {
             if (skew == 0) {
+                int use_aw = (c.phase_mode == 2) ||
+                             (c.phase_mode == 1 && c.pos_offset >= 128u &&
+                              (c.dec_batches <= 2u || c.pos_offset >= 448u));
+                if (use_aw) {
+                    __atomic_store_n(&c.pim_phase_gate, 0u, __ATOMIC_RELEASE);
+                    c.pim_gate_active = 1;
+                    batch.pim_phase_gate = &c.pim_phase_gate;
+                }
                 ace_ring_prefill_window(1);
                 dec_start(&c, &batch, 0, c.l, c.dec_batches);
                 for (unsigned pl = 0; pl < c.l; ++pl) run_prefill_layer(&c, pl);
+                if (c.pim_gate_active) {
+                    __atomic_store_n(&c.pim_phase_gate, 2u, __ATOMIC_RELEASE);
+                    c.pim_gate_active = 0;
+                    batch.pim_phase_gate = NULL;
+                }
                 ace_ring_prefill_window(0);
                 dec_wait(&c);
             } else {
@@ -740,13 +766,14 @@ int main(int argc, char **argv) {
     }
     printf("ACE_TP_JSON {\"mode\":\"%s\",\"m\":%u,\"b\":%u,\"s_kv\":%u,\"pos_offset\":%u,"
            "\"p_threads\":%u,\"d_thread\":%d,\"attn_order\":\"%s\",\"dec_batches\":%u,"
+           "\"phase_mode\":%d,\"gate_wait_us\":%.3f,"
            "\"independent_decode_requests\":%u,"
            "\"norm_us\":%.3f,\"qkv_us\":%.3f,\"attn_o_us\":%.3f,\"reduce_o_us\":%.3f,"
            "\"ffn_us\":%.3f,\"reduce_down_us\":%.3f,\"barrier_us\":%.3f,"
            "\"prefill_us\":%.3f,\"decode_us\":%.3f,\"prefill_ovlp_ticks\":%" PRIu64
            ",\"commands\":%" PRIu64 ",\"sink\":%.4f}\n",
            mode, c.chunk_m, c.b_dec, c.s_kv, c.pos_offset, c.p_threads, c.d_thread, ao,
-           c.dec_batches, decoded,
+           c.dec_batches, c.phase_mode, c.gate_wait_ticks / 1e6, decoded,
            c.prof.norm_ticks / 1e6, c.prof.qkv_ticks / 1e6, c.prof.attn_o_ticks / 1e6,
            c.prof.reduce_o_ticks / 1e6, c.prof.ffn_ticks / 1e6, c.prof.reduce_down_ticks / 1e6,
            c.prof.barrier_wait_ticks / 1e6, c.prof.total_prefill_ticks / 1e6,

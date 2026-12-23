@@ -228,6 +228,7 @@ void ace_decode_softmax_bf16_avx10(const float *scores_in, float *scores_scratch
 uint32_t ace_lm_head_bf16_avx10(const uint16_t *x_bf16, const uint16_t *lm_head,
                                 float *logits_out, unsigned vocab, unsigned D,
                                 int *nonfinite_out);
+uint32_t ace_argmax_fp32_avx10(const float *logits, unsigned vocab, int *nonfinite_out);
 float ace_dot_fp32_bf16_panel_avx10(const float *q_fp32, const uint16_t *k_panel,
                                     unsigned capacity, unsigned row, unsigned col,
                                     unsigned dh);

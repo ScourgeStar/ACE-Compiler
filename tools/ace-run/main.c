@@ -214,6 +214,9 @@ int main(int argc, char **argv) {
             if (errno || *end || argv[argi + 1][0] == '-' || v > UINT32_MAX) return EXIT_FAILURE;
             ace_slice_coarse = (uint32_t)v;
             argi += 2;
+        } else if (!strcmp(argv[argi], "--pim-phase-aware")) {
+            ace_pim_phase_aware = 1;
+            argi += 1;
         } else {
             break;
         }

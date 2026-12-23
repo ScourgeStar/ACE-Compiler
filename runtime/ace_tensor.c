@@ -152,7 +152,13 @@ static void attention(const ace_tensor_job_t *job, int phase, unsigned tid, int 
         /* Only another row group can own earlier rows of these heads. */
         if (job->groups > 1) return;
     }
+    if (tid == 0 && job->pim_phase_gate &&
+        __atomic_load_n(job->pim_phase_gate, __ATOMIC_RELAXED) == 0u)
+        __atomic_store_n(job->pim_phase_gate, 1u, __ATOMIC_RELEASE);
     ace_slice_attention(&c, &ws, &prefix, pos, valid, scores, tid == 0);
+    if (tid == 0 && job->pim_phase_gate &&
+        __atomic_load_n(job->pim_phase_gate, __ATOMIC_RELAXED) == 1u)
+        __atomic_store_n(job->pim_phase_gate, 0u, __ATOMIC_RELEASE);
     const uint16_t *wo = job->weights->w_o_vnni + ace_panel32_index(c.hidden_size, rank * q, 0);
     job->kernels->o_partial(ws.attn_bf16, ws.attn_bf16, partial, wo);
 }

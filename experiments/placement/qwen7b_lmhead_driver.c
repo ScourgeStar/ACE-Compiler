@@ -148,12 +148,18 @@ int main(int argc, char **argv) {
         t_lm = t3 - t2;
         for (unsigned b = 0; b < batch; ++b) {
             const float *lg = y_slot + (size_t)b * QWEN7B_VOCAB;
+#ifdef ACE_ENABLE_AVX10_OPS
+            int nf = 0;
+            uint32_t tok = ace_argmax_fp32_avx10(lg, QWEN7B_VOCAB, &nf);
+            if (nf) abort();
+#else
             float best = -INFINITY;
             uint32_t tok = 0;
             for (unsigned v = 0; v < QWEN7B_VOCAB; ++v) {
                 if (!isfinite(lg[v])) abort();
                 if (lg[v] > best) { best = lg[v]; tok = v; }
             }
+#endif
             tokens[b] = tok;
         }
         uint64_t t4 = ace_hw_cur_tick();

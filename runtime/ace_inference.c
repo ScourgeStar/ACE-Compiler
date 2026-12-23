@@ -18,6 +18,7 @@ int ace_fast_zero_weights = 0;
 uint64_t ace_tpot_slo_ns = 0;
 uint64_t ace_ttft_slo_ns = 0;
 uint32_t ace_slice_coarse = 0;
+int ace_pim_phase_aware = 0;
 
 #define NONE ACE_QUEUE_NONE
 #define MAX_PREFILL_THREADS 8u
@@ -97,6 +98,9 @@ typedef struct {
     unsigned dec_count, dec_l_begin, dec_l_end;
     ace_decode_batch_t dec_batch;
     uint64_t dec_in_flight;
+    _Alignas(64) volatile uint32_t pim_phase_gate;
+    int pim_gate_active;
+    int pre_is_last_layer;
 } session_t;
 
 typedef struct {
@@ -928,7 +932,8 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
         .pos_offset=pos_offset, .valid=(int)rows, .tp=(int)tp, .groups=(int)groups,
         .ffn_kernels=ffn_local_m == 16 ? program->tensor_m16 :
                      ffn_local_m == 32 ? program->tensor_m32 : program->tensor_m64,
-        .ffn_tp=(int)ffn_tp, .ffn_groups=(int)ffn_groups
+        .ffn_tp=(int)ffn_tp, .ffn_groups=(int)ffn_groups,
+        .pim_phase_gate=s->pim_gate_active ? &s->pim_phase_gate : NULL
     };
     cooperative_decode(coop_batch, ACE_Q, ACE_Q);
     dispatch_phase(s, norm_eff_p, ACE_TP_NORM);
@@ -936,6 +941,8 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
     /* Only split-M grids need a prefix barrier before causal attention.
      * A single M group consumes its own heads in the QKV phase. */
     if (groups > 1) dispatch_phase(s, eff_p, ACE_TP_ATTN_O);
+    if (s->pim_gate_active && s->pre_is_last_layer)
+        __atomic_store_n(&s->pim_phase_gate, 2u, __ATOMIC_RELEASE);
     cooperative_decode(coop_batch, ACE_K, ACE_O);
     dispatch_phase(s, norm_eff_p, ACE_TP_REDUCE_O);
     dispatch_phase(s, ffn_eff_p, ACE_TP_FFN);
@@ -1020,11 +1027,17 @@ static int sample_batch(session_t *s, const uint32_t *ids, unsigned count,
         unsigned i = ids[j], step = s->queue.items[i].produced;
         ace_output_t *out = s->result->outputs+i;
         const float *row = y + (size_t)j*v;
+#ifdef ACE_ENABLE_AVX10_OPS
+        int nonfinite = 0;
+        unsigned best = ace_argmax_fp32_avx10(row, v, &nonfinite);
+        REQUIRE(!nonfinite);
+#else
         unsigned best = 0;
         for (unsigned t = 0; t < v; ++t) {
             REQUIRE(isfinite(row[t]));
             if (row[t] > row[best]) best = t;
         }
+#endif
         if (out->logits) memcpy(out->logits + (size_t)step*v, row, (size_t)v*4);
         ace_graph_slot_t *g = tracker(s,i);
         REQUIRE(!ace_graph_node(g,ACE_G_LM_HEAD) && !ace_graph_sample(g,step));
@@ -1194,20 +1207,39 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
 #endif
     r->dispatch_checksum = sum;
     ++r->dispatch_windows;
+    s->pim_gate_active = 0;
     if (d < de) {
 #if ACE_ASYNC_RING
-        if (p < pe) ace_ring_prefill_window(1);
+        if (p < pe) {
+            ace_ring_prefill_window(1);
+#ifdef ACE_TENSOR_PARALLEL
+            if (ace_pim_phase_aware && s->queue.items[w->a].prefilled >= 128u) {
+                __atomic_store_n(&s->pim_phase_gate, 0u, __ATOMIC_RELEASE);
+                s->pim_gate_active = 1;
+                w->batch->pim_phase_gate = &s->pim_phase_gate;
+            }
+#endif
+        }
 #endif
         dec_worker_start(s, w->decoders, w->batch->count, w->batch, d, de);
     }
     for (unsigned l = p; l < pe; ++l) {
         REQUIRE(!ace_graph_layer(tracker(s, w->a), owner(s, w->a, l)));
+        s->pre_is_last_layer = (l + 1u == pe);
         run_prefill_layer_mt(s, w->cfg, w->kernels, l, s->queue.items[w->a].prefilled,
                              w->rows, prefix_for(s, w->a, l), NULL);
+        if (s->pim_gate_active && l + 1u == pe)
+            __atomic_store_n(&s->pim_phase_gate, 2u, __ATOMIC_RELEASE);
         REQUIRE(!ace_graph_end_layer(tracker(s, w->a), owner(s, w->a, l)));
     }
+    s->pre_is_last_layer = 0;
     if (d < de) {
         uint64_t ticks = 0;
+        if (s->pim_gate_active) {
+            __atomic_store_n(&s->pim_phase_gate, 2u, __ATOMIC_RELEASE);
+            w->batch->pim_phase_gate = NULL;
+            s->pim_gate_active = 0;
+        }
 #if ACE_ASYNC_RING
         if (p < pe) ace_ring_prefill_window(0);
 #endif
