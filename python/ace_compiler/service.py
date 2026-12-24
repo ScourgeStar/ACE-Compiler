@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 
+from .dispatch import phase_args, set_phase_policy
 from .framework import digest, open_bundle, prepare_batch, require, write
 from .prefill import apply_ffn_grid_layout, check_backend, set_attention_order
 from .framework import apply_head_layout
@@ -27,6 +28,7 @@ class Worker:
             cmd.extend(["--prefill-threads", str(layout["prefill_threads"])])
         if layout.get("decode_thread"):
             cmd.append("--decode-thread")
+        cmd.extend(phase_args(layout, "serial" if serial == 1 else "cross"))
         if layout.get("attention_order"):
             cmd.extend(["--attention-order", layout["attention_order"]])
         if layout.get("prefill_slice_layers"):
@@ -83,7 +85,8 @@ class Session:
 
     def __init__(self, bundle, out, *, engine="host", policy="cross", slots=2, capacity=None,
                  decode_batch=1, max_pending=256, memory_gib=None, tokenizer=None,
-                 prefill_slice_layers=0, prefill_threads=1, decode_thread=False, attention_order="fused"):
+                 prefill_slice_layers=0, prefill_threads=1, decode_thread=False, attention_order="fused",
+                 pim_phase_aware=None):
         require(engine in ("sde", "host") and policy in ("serial", "cross", "adaptive"), "bad live policy or engine")
         require(type(slots) is int and 0 < slots <= 65536 and
                 type(max_pending) is int and max_pending > 0, "invalid slot or backlog limit")
@@ -113,6 +116,7 @@ class Session:
             self.layout["decode_micro_batch"] = self.plan["decode_micro_batch"]
         if decode_thread:
             self.layout["decode_thread"] = True
+        set_phase_policy(self.layout, self.plan, policy, pim_phase_aware)
         if self.manifest.get("tail_tiles"):
             self.layout["tail_tiles"] = True
         set_attention_order(self.layout, self.manifest, engine, attention_order)

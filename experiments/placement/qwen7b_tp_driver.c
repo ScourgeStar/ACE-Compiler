@@ -16,6 +16,7 @@
 #include "ace/Runtime/ace_addressed_pim.h"
 #include "ace/Runtime/ace_hetero_runtime.h"
 #include "ace/Runtime/ace_tensor.h"
+#include "ace/Runtime/ace_phase.h"
 #include "model_kernels.h"
 #ifdef ACE_TENSOR_PARALLEL
 #include "tensor_kernels.h"
@@ -682,8 +683,7 @@ int main(int argc, char **argv) {
         if (c.dec_alive) {
             if (skew == 0) {
                 int use_aw = (c.phase_mode == 2) ||
-                             (c.phase_mode == 1 && c.pos_offset >= 128u &&
-                              (c.dec_batches <= 2u || c.pos_offset >= 448u));
+                             (c.phase_mode == 1 && ace_phase_eligible(c.pos_offset, c.dec_batches));
                 if (use_aw) {
                     __atomic_store_n(&c.pim_phase_gate, 0u, __ATOMIC_RELEASE);
                     c.pim_gate_active = 1;

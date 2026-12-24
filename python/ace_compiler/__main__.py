@@ -129,6 +129,11 @@ def main():
         command.add_argument("--tokenizer", type=Path, help="optional local tokenizer.json")
     for command in (execute, timed, live):
         command.add_argument("--decode-thread", action="store_true", help="dedicated Decode dispatcher")
+        phase = command.add_mutually_exclusive_group()
+        phase.add_argument("--pim-phase-aware", action="store_true", default=None,
+                           help="gate PIM at attention in eligible shared fast tensor windows")
+        phase.add_argument("--pim-phase-basic", dest="pim_phase_aware", action="store_false", default=None,
+                           help="immediate PIM control with the same guest argument length")
         command.add_argument("--attention-order", choices=("fused", "contiguous", "zigzag"), default="fused",
                              help="M-split attention ablation with a separate join for contiguous and zigzag")
     for command in (execute, timed):
@@ -198,6 +203,8 @@ def main():
             return
         if a.action in ("run", "replay", "serve"):
             if a.use_deployment:
+                if a.pim_phase_aware is not None:
+                    parser.error("compiled deployments have no phase calibration")
                 from .deployment import apply_compiled_options
                 a.engine = a.engine or "sde"
                 apply_compiled_options(a)
@@ -270,12 +277,12 @@ def main():
                              engine=a.engine, tokenizer=a.tokenizer, decode_batch=a.decode_batch,
                              max_pending=a.max_pending, memory_gib=a.memory_gib, policy=a.policy,
                              prefill_threads=a.prefill_threads, decode_thread=a.decode_thread,
-                             attention_order=a.attention_order,
+                             attention_order=a.attention_order, pim_phase_aware=a.pim_phase_aware,
                              prefill_slice_layers=a.prefill_slice_layers)
         else:
             options = dict(slots=a.slots, policy=a.policy, decode_batch=a.decode_batch,
                            fast_zero_weights=a.fast_zero_weights,
-                           attention_order=a.attention_order,
+                           attention_order=a.attention_order, pim_phase_aware=a.pim_phase_aware,
                            prefill_slice_layers=a.prefill_slice_layers, prefill_threads=a.prefill_threads,
                            private_l2=a.private_l2, decode_thread=a.decode_thread,
                            memory_gib=a.memory_gib, max_ticks=a.max_ticks, pim_detail=a.pim_detail,

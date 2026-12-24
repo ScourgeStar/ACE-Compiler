@@ -2,7 +2,7 @@
 from pathlib import Path
 import struct
 
-from .dispatch import DispatchAudit
+from .dispatch import DispatchAudit, set_phase_policy
 from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, apply_head_layout, check_device, check_slice, digest,
                         graph_events, launch, open_bundle, prepare_batch, read, require,
                         serial_epoch, write)
@@ -194,6 +194,7 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
         if batch:
             cursor = (outputs[batch[-1]]["slot"]+1) % slots
         samples = list(batch)
+        pos = prefilled[p] if p else 0
         if p:
             length = len(inputs[p]["prompt"])
             require(event["chunk"] == min(plan["chunk_m"], length-prefilled[p]),
@@ -211,7 +212,7 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
         if not serial_epoch(plan, int(serial), begin, event["chunk"], batch,
                             sum(prefilled[i] + generated[i] for i in batch),
                             decode_thread=bool(layout.get("decode_thread")), end=stop):
-            dispatch.paired_epoch(index, begin, stop)
+            dispatch.paired_epoch(index, begin, stop, pos=pos, count=len(batch))
             paired += 1
             paired_decodes += len(batch)
         begin = 0 if stop == layers else stop
@@ -261,7 +262,7 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
            pim_dual_row_buffer=False, pim_cacheable_io=False, num_cores=1,
            private_l2=False, prefill_threads=1, decode_thread=False,
            fast_zero_weights=False, prefill_slice_layers=0, attention_order="fused",
-           tpot_slo_ns=0, ttft_slo_ns=0, slice_coarse=0):
+           tpot_slo_ns=0, ttft_slo_ns=0, slice_coarse=0, pim_phase_aware=None):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
     require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial", "adaptive"),
             "invalid execution mode")
@@ -296,6 +297,7 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     set_attention_order(layout, manifest, engine, attention_order)
     if decode_thread:
         layout["decode_thread"] = True
+    set_phase_policy(layout, plan, policy, pim_phase_aware)
     if fast_zero_weights:
         layout["fast_zero_weights"] = True
     if tpot_slo_ns > 0:

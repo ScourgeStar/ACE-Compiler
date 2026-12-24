@@ -12,6 +12,8 @@
 extern "C" {
 #endif
 
+struct ace_result;
+
 /* Static AOT model and placement, independent of incoming requests. */
 typedef struct {
     ace_model_config_t cfg;
@@ -28,6 +30,8 @@ typedef struct {
     /* Per-run cadence, independent of the compiled weight placement and skew.
      * Zero or num_layers keeps one Decode opportunity per complete chunk. */
     uint32_t prefill_slice_layers;
+    /* Optional callback for extending a stream's report after its timed ROI. */
+    void (*on_stream_finish)(const struct ace_result *);
 #ifdef ACE_TENSOR_PARALLEL
     const ace_tensor_kernels_t *tensor_m16, *tensor_m32, *tensor_m64;
 #endif
@@ -50,7 +54,7 @@ typedef struct {
     uint16_t *kv;       /* Optional [layer, K/V, rows, KV_width] */
 } ace_output_t;
 
-typedef struct {
+typedef struct ace_result {
     uint32_t count;
     ace_output_t *outputs;
     ace_queue_plan_t *events; /* Indices into the original request array. */
@@ -64,6 +68,9 @@ typedef struct {
     /* Dedicated cross epochs only, including their unpaired prefix/tail windows.
      * The host reconstructs and checks this ordered summary after the ROI. */
     uint64_t dispatch_windows, dispatch_checksum;
+    /* Gate installation count, and worker wait time (gem5 ticks only).
+     * Neither measures DRAM overlap or end-to-end savings. */
+    uint64_t pim_gate_windows, pim_gate_wait_ticks;
 } ace_result_t;
 
 /* Optional P3 multi-core & large-model timing controls (default: 1 Prefill core, 0 Decode core, real weights). */

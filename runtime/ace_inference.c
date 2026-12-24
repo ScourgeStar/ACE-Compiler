@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200112L
 #include "ace/Runtime/ace_inference.h"
+#include "ace/Runtime/ace_phase.h"
 #include "ace/Runtime/ace_tensor.h"
 
 #include <math.h>
@@ -192,6 +193,11 @@ static int validate_shape(session_t *s) {
     REQUIRE(b->capacity && !(b->capacity % 2) && b->capacity <= INT32_MAX &&
             b->capacity - 1 <= p->max_positions && p->vocab_size);
     REQUIRE(p->pipeline_mode == ACE_PIPE_CROSS_REQUEST && p->staged);
+#if ACE_ASYNC_RING && defined(ACE_TENSOR_PARALLEL) && ACE_PANEL_WEIGHTS && !ACE_COLORED_LAYERS && !ACE_CPU_ONLY
+    REQUIRE(!ace_pim_phase_aware || (ace_decode_thread && b->serial != 1));
+#else
+    REQUIRE(!ace_pim_phase_aware);
+#endif
 #if ACE_PANEL_WEIGHTS
     REQUIRE(p->prefill_mask == 15 && p->pim_mask == 15);
 #else
@@ -1213,28 +1219,36 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
         if (p < pe) {
             ace_ring_prefill_window(1);
 #ifdef ACE_TENSOR_PARALLEL
-            if (ace_pim_phase_aware && s->queue.items[w->a].prefilled >= 128u) {
+            unsigned groups = 1;
+#if ACE_DECODE_MICRO_BATCH
+            groups = 1u + (w->batch->count - 1u) / ACE_DECODE_MICRO_BATCH;
+#endif
+            if (ace_pim_phase_aware && ace_phase_eligible(s->queue.items[w->a].prefilled, groups)) {
                 __atomic_store_n(&s->pim_phase_gate, 0u, __ATOMIC_RELEASE);
                 s->pim_gate_active = 1;
                 w->batch->pim_phase_gate = &s->pim_phase_gate;
+                ++r->pim_gate_windows;
+                /* Bind the gate to the specific launch in the ordered audit. */
+                r->dispatch_checksum = dispatch_mix(r->dispatch_checksum, 0x41575049u);
             }
 #endif
         }
 #endif
         dec_worker_start(s, w->decoders, w->batch->count, w->batch, d, de);
     }
+    int pre_error = 0;
     for (unsigned l = p; l < pe; ++l) {
-        REQUIRE(!ace_graph_layer(tracker(s, w->a), owner(s, w->a, l)));
+        if ((pre_error = ace_graph_layer(tracker(s, w->a), owner(s, w->a, l)))) break;
         s->pre_is_last_layer = (l + 1u == pe);
         run_prefill_layer_mt(s, w->cfg, w->kernels, l, s->queue.items[w->a].prefilled,
                              w->rows, prefix_for(s, w->a, l), NULL);
-        if (s->pim_gate_active && l + 1u == pe)
-            __atomic_store_n(&s->pim_phase_gate, 2u, __ATOMIC_RELEASE);
-        REQUIRE(!ace_graph_end_layer(tracker(s, w->a), owner(s, w->a, l)));
+        if ((pre_error = ace_graph_end_layer(tracker(s, w->a), owner(s, w->a, l)))) break;
     }
     s->pre_is_last_layer = 0;
     if (d < de) {
         uint64_t ticks = 0;
+        /* Also release and join on a graph error. The worker owns a copy
+         * of the batch and may still be blocked at a command boundary. */
         if (s->pim_gate_active) {
             __atomic_store_n(&s->pim_phase_gate, 2u, __ATOMIC_RELEASE);
             w->batch->pim_phase_gate = NULL;
@@ -1244,8 +1258,10 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
         if (p < pe) ace_ring_prefill_window(0);
 #endif
         REQUIRE(dec_worker_wait(s, &ticks) == 0);
+        r->pim_gate_wait_ticks += s->dec_batch.pim_gate_wait_ticks;
         if (p < pe) r->paired_in_flight_ticks += ticks;
     }
+    REQUIRE(!pre_error);
     return 0;
 }
 
@@ -1671,8 +1687,11 @@ struct ace_stream {
 ace_stream_t *ace_stream_open(const ace_program_t *p, const char *weights,
                               const ace_batch_t *options) {
     if (!p || !weights || !options || !options->slots || options->capture) return NULL;
-    ace_stream_t *st = calloc(1,sizeof(*st));
-    if (!st) return NULL;
+    /* The inline phase gate raises the stream's alignment above max_align_t. */
+    void *storage = NULL;
+    if (posix_memalign(&storage, _Alignof(ace_stream_t), sizeof(ace_stream_t))) return NULL;
+    ace_stream_t *st = storage;
+    memset(st, 0, sizeof(*st));
     unsigned n = options->slots;
     st->batch = *options;
     st->batch.count = n;
@@ -1794,6 +1813,7 @@ int ace_stream_finish(ace_stream_t *st, ace_result_t *stats) {
     REQUIRE(st && stats && st->s.queue.done == st->batch.slots && !finish(&st->s));
     *stats = st->result;
     stats->outputs = NULL;
+    if (st->s.program->on_stream_finish) st->s.program->on_stream_finish(stats);
     return 0;
 }
 

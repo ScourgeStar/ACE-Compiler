@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from .dispatch import DispatchAudit, has_pool_partner, uses_pool_windows
+from .dispatch import DispatchAudit, has_pool_partner, phase_args, set_phase_policy, uses_pool_windows
 from .pipeline import compile_decode_ace_kernels, compile_kernels, compile_tail_kernels
 from .placement import plan_placement
 from .prefill import (apply_ffn_grid_layout, check_backend, execution_grid, grid_layout,
@@ -158,6 +158,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     if tensor:
         plan["tensor"] = tensor
     plan["dispatch_version"] = 1
+    if tensor and fast_runtime and placement == "shared" and deployment is None:
+        plan["pim_phase_version"] = 1
     write(out / "plan.json", plan)
     if skip_weights:
         (out / "weights.bin").write_bytes(b"ACEZWT00")
@@ -446,6 +448,7 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
         args.insert(0, "--fast-zero-weights")
     if layout.get("decode_thread"):
         args.insert(0, "--decode-thread")
+    args[0:0] = phase_args(layout, policy)
     if layout.get("prefill_threads", 1) > 1:
         args[0:0] = ["--prefill-threads", str(layout["prefill_threads"])]
     if layout.get("prefill_slice_layers"):
@@ -514,10 +517,18 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
         context = data.partition("--- BEGIN LIBC BACKTRACE ---")[0]
         raise RuntimeError(f"{engine} failed, see {log}: {context[-1500:]}")
     stream = (directory / "gem5/guest.bin") if engine == "gem5" else log
-    rows = [line.removeprefix("ACE_RUN_JSON ") for line in stream.read_text().splitlines()
-            if line.startswith("ACE_RUN_JSON ")]
+    lines = stream.read_text().splitlines()
+    rows = [line.removeprefix("ACE_RUN_JSON ") for line in lines if line.startswith("ACE_RUN_JSON ")]
     require(len(rows) == 1, "missing or duplicate execution record")
-    return json.loads(rows[0])
+    execution = json.loads(rows[0])
+    phases = [line.removeprefix("ACE_PHASE_JSON ") for line in lines if line.startswith("ACE_PHASE_JSON ")]
+    require(len(phases) == int(replay and "pim_phase_aware" in layout), "unexpected phase record count")
+    if phases:
+        counters = json.loads(phases[0])
+        require(isinstance(counters, dict) and set(counters) == {"pim_gate_windows", "pim_gate_wait_ticks"}
+                and counters.keys().isdisjoint(execution), "invalid replay phase record")
+        execution.update(counters)
+    return execution
 
 
 def decode_output(path, requests, cfg, capture, tokenizer):
@@ -651,6 +662,7 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
         if batch:
             cursor = (slots[batch[-1]]+1) % layout["slots"]
         last = epoch
+        pos = pre[p] if p else 0
         if p:
             req = inputs[p]
             slot = slots[p]
@@ -676,7 +688,7 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
         if not serial_epoch(plan, int(serial), begin, valid, batch,
                             sum(pre[i] + count[i] - 1 for i in batch),
                             decode_thread=bool(layout.get("decode_thread")), end=end):
-            dispatch.paired_epoch(ordinal, begin, end)
+            dispatch.paired_epoch(ordinal, begin, end, pos=pos, count=len(batch))
             pairs += 1
             paired_decodes += len(batch)
         begin = 0 if end == layers else end
@@ -902,7 +914,7 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         pim_host_turn_ns=0.0, pim_rank_stagger=False, pim_dual_row_buffer=False,
         pim_cacheable_io=False, num_cores=1, private_l2=False,
         prefill_threads=1, decode_thread=False, fast_zero_weights=False, prefill_slice_layers=0,
-        attention_order="fused", stable_argv=False):
+        attention_order="fused", stable_argv=False, pim_phase_aware=None):
     """Run new requests without rebuilding the kernels or changing the bundle."""
     require(engine in ("sde", "gem5", "host") and policy in ("cross", "serial", "adaptive"), "invalid execution mode")
     require(0 < max_ticks < 2**64, "invalid simulation tick limit")
@@ -932,6 +944,7 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     set_attention_order(layout, manifest, engine, attention_order)
     if decode_thread:
         layout["decode_thread"] = True
+    set_phase_policy(layout, plan, policy, pim_phase_aware)
     if fast_zero_weights:
         layout["fast_zero_weights"] = True
     if engine == "gem5":

@@ -106,6 +106,39 @@ def decode_mask(plan, layer):
     return 0 if placement["policy"] in ("cpu", "cpu_ace") else plan["layer_channels"][layer]
 
 
+def _validate_phase(layout, plan, policy, enabled):
+    if (type(enabled) is not bool or type(plan.get("pim_phase_version")) is not int
+            or plan["pim_phase_version"] != 1 or plan.get("dispatch_version") != 1
+            or plan.get("placement", {}).get("policy") != "shared" or "deployment" in plan
+            or layout.get("decode_thread") is not True or layout.get("placement") != "shared"
+            or layout.get("fast_runtime") is not True or layout.get("tensor_parallel") not in (2, 4)
+            or (enabled and policy == "serial")):
+        raise ValueError("PIM phase control needs a current shared fast tensor bundle, "
+                         "a dedicated Decode worker and a non-serial policy for AW-PIM")
+
+
+def set_phase_policy(layout, plan, policy, enabled):
+    """Opt in explicitly. None retains argv compatibility with older guests."""
+    if enabled is not None:
+        _validate_phase(layout, plan, policy, enabled)
+        layout["pim_phase_aware"] = enabled
+
+
+def phase_args(layout, policy):
+    if "pim_phase_aware" not in layout:
+        return []
+    # run --verify also executes a serial reference on the same bundle.
+    return ["--pim-phase-aware" if layout["pim_phase_aware"] and policy != "serial"
+            else "--pim-phase-basic"]
+
+
+def phase_eligible(plan, pos, count):
+    """Independent reconstruction using the actual ready snapshot, not its cap."""
+    width = plan.get("decode_micro_batch") or count
+    groups = (count + width - 1) // width if count else 0
+    return groups > 0 and pos >= 128 and (groups <= 2 or pos >= 448)
+
+
 class DispatchAudit:
     """Verify the actual launch sequence using a bounded rolling checksum."""
 
@@ -116,11 +149,15 @@ class DispatchAudit:
             raise ValueError("unsupported dispatch audit version")
         self.enabled = self.version and layout.get("decode_thread")
         self.count = self.checksum = 0
+        self.phase = layout.get("pim_phase_aware")
+        self.gates = 0
+        if "pim_phase_aware" in layout:
+            _validate_phase(layout, plan, "cross", self.phase)
 
     def _mix(self, word):
         self.checksum = ((self.checksum ^ word) * 1099511628211) & ((1 << 64) - 1)
 
-    def paired_epoch(self, ordinal, begin, end):
+    def paired_epoch(self, ordinal, begin, end, *, pos=0, count=0):
         if not self.enabled:
             return
         plan = self.plan
@@ -135,11 +172,20 @@ class DispatchAudit:
                 self._mix((weight_mask(plan, layer) << 8) | replicas)
             for layer in range(d, de):
                 self._mix(decode_mask(plan, layer))
+            if self.phase and p < pe and d < de and phase_eligible(plan, pos, count):
+                self.gates += 1
+                self._mix(0x41575049)
             paired |= p < pe and d < de
         if not paired:
             raise ValueError("paired epoch has no concurrent dispatch window")
 
     def check(self, execution):
+        if self.phase is not None or "pim_gate_windows" in execution or "pim_gate_wait_ticks" in execution:
+            windows, ticks = execution.get("pim_gate_windows"), execution.get("pim_gate_wait_ticks")
+            if type(windows) is not int or windows != self.gates:
+                raise ValueError("PIM gate window count mismatch")
+            if type(ticks) is not int or not 0 <= ticks < 2**64 or (not windows and ticks):
+                raise ValueError("invalid PIM gate wait ticks")
         if self.version:
             for key, expected in (("dispatch_windows", self.count), ("dispatch_checksum", self.checksum)):
                 if type(execution.get(key)) is not int or execution[key] != expected:

@@ -180,7 +180,7 @@ def expand_execution(plan, requests, report):
     reuse are edges. The scheduling barriers remain explicit in 'epochs'.
     """
     from itertools import zip_longest
-    from .dispatch import decode_mask, weight_mask, worker_windows
+    from .dispatch import decode_mask, phase_eligible, weight_mask, worker_windows
     from .framework import audit_execution, require, serial_epoch
     from .prefill import execution_grid
     from .replay import _audit
@@ -249,6 +249,10 @@ def expand_execution(plan, requests, report):
                         prefill=[p, pe], decode=[d, de],
                         prefill_masks=[weight_mask(plan, i) for i in range(p, pe)],
                         pim_masks=[decode_mask(plan, i) for i in range(d, de)]))
+                    if "pim_phase_aware" in layout:
+                        record["dispatch_windows"][-1]["pim_gate"] = (
+                            layout["pim_phase_aware"] and p < pe and d < de
+                            and phase_eligible(plan, pre_rows[rid], len(batch)))
                     order.extend(zip_longest(range(p, pe), range(d, de)))
             else:
                 offset = begin + plan["layer_skew"] if plan["layer_skew"] else 0

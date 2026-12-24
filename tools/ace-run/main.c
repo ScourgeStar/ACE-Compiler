@@ -148,17 +148,25 @@ static int report(const ace_batch_t *batch, const ace_result_t *r) {
     printf("],\"prefill_layers\":%zu,\"layer_ranges\":[", r->prefill_layers);
     for (size_t i = 0; i < r->epochs; ++i)
         printf("%s[%u,%u]", i ? "," : "", r->events[i].layer_begin, r->events[i].layer_end);
-    printf("],\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64 "}\n",
-           r->dispatch_windows, r->dispatch_checksum);
+    printf("],\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64
+           ",\"pim_gate_windows\":%" PRIu64 ",\"pim_gate_wait_ticks\":%" PRIu64 "}\n",
+           r->dispatch_windows, r->dispatch_checksum, r->pim_gate_windows, r->pim_gate_wait_ticks);
     return fflush(stdout) || ferror(stdout) ? -1 : 0;
 }
 
 int ace_replay(const ace_program_t *, const char *, const char *, const char *);
 int ace_live(const ace_program_t *, const char *);
 
+/* Keep the P6 replay controller and its frozen output schema unchanged. */
+static void replay_phase_report(const ace_result_t *s) {
+    printf("ACE_PHASE_JSON {\"pim_gate_windows\":%" PRIu64 ",\"pim_gate_wait_ticks\":%" PRIu64 "}\n",
+           s->pim_gate_windows, s->pim_gate_wait_ticks);
+}
+
 int main(int argc, char **argv) {
     const uint32_t one = 1;
     int argi = 1;
+    int phase_requested = 0;
     uint32_t slice_layers = 0;
     while (argi < argc) {
         if (!strcmp(argv[argi], "--prefill-threads") && argi + 1 < argc) {
@@ -214,8 +222,11 @@ int main(int argc, char **argv) {
             if (errno || *end || argv[argi + 1][0] == '-' || v > UINT32_MAX) return EXIT_FAILURE;
             ace_slice_coarse = (uint32_t)v;
             argi += 2;
-        } else if (!strcmp(argv[argi], "--pim-phase-aware")) {
-            ace_pim_phase_aware = 1;
+        } else if (!strcmp(argv[argi], "--pim-phase-aware") || !strcmp(argv[argi], "--pim-phase-basic")) {
+            /* Equal-length control for gem5 SE argv layout. */
+            if (phase_requested) return EXIT_FAILURE;
+            phase_requested = 1;
+            ace_pim_phase_aware = !strcmp(argv[argi], "--pim-phase-aware");
             argi += 1;
         } else {
             break;
@@ -226,7 +237,7 @@ int main(int argc, char **argv) {
     int replay = rem == 4 && !strcmp(rargv[0], "--replay");
     int live = rem == 2 && !strcmp(rargv[0], "--live");
     if (!live && !replay && (rem != 3 || !strcmp(rargv[0], rargv[2]) || !strcmp(rargv[1], rargv[2]))) {
-        fprintf(stderr, "Usage: ace-run [--prefill-slice-layers K] [--prefill-threads 1|2|4|8] [--attention-order fused|contiguous|zigzag] [--decode-thread] WEIGHTS REQUESTS OUTPUT\n");
+        fprintf(stderr, "Usage: ace-run [--prefill-slice-layers K] [--prefill-threads 1|2|4|8] [--attention-order fused|contiguous|zigzag] [--decode-thread] [--pim-phase-aware|--pim-phase-basic] WEIGHTS REQUESTS OUTPUT\n");
         return EXIT_FAILURE;
     }
     if (*(const unsigned char *)&one != 1) {
@@ -234,6 +245,7 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
     const ace_program_t program = {
+        .on_stream_finish=replay && phase_requested ? replay_phase_report : NULL,
         .cfg=model_get_model_config(), .kernels=model_get_kernel_table(),
 #ifdef ACE_TENSOR_PARALLEL
         .tensor_m16=&ace_tensor_m16, .tensor_m32=&ace_tensor_m32, .tensor_m64=&ace_tensor_m64,
