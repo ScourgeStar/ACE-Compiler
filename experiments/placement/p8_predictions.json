@@ -1,0 +1,523 @@
+{
+  "version": 1,
+  "model": "P7.1 same_mb, one joint body, integer ns, no head or queue costs",
+  "scope": "A depth checks. B diagnostics. C reserved for one frozen-model evaluation.",
+  "scoring": [
+    "Delta = basic minus aware. Positive favors aware. A predicted tie selects basic.",
+    "Exact shape refers to padded M, position, B and uniform input KV only.",
+    "Unsupported zero savings are a fallback. Exclude these cases from forecast accuracy.",
+    "Report 2P2D guest checks and 2P14D ratio checks separately from the 4P28D targets."
+  ],
+  "sha256_lf": {
+    "experiments/placement/p7_7b_aw_pim.json": "ab2336f8e894be24c69ba869244f9cb5de65612721091e96b42a2c811907cd84",
+    "experiments/placement/p7_7b_joint_cal.json": "50be7a31b27749d3a4550e7a64ae2559232ed2fa8f60aefb68ebfe5290b9e7ca",
+    "experiments/placement/p6_7b_p0_contention_v2.json": "3be479912768b633972249a6c2982cb39e819f081ad58f1f8bca4ea4bdfd5270",
+    "experiments/placement/p6_7b_p2_7b_anchors.json": "72e6e6f959d152c87b3f9602c92b3e549bc43edb894ba7aaf1a8f18d82a7e1ef",
+    "experiments/placement/p7_lmhead_avx512.json": "98ca721d565dbf02d80e9d812c79e787507c175a9bda4ec364f361a431e50058",
+    "experiments/placement/p71_pairs.json": "8d38fe42edef38671cce3e59a78a28ce2a28cd136554597f506269f64d082962",
+    "experiments/placement/p71_service.py": "78048aab0a258554c520237528b2367151cb3803601293f4b66278519009e033",
+    "experiments/placement/p6_qwen7b_service_eval.py": "d30d841e44f6fcbc07a63d408756a218a973cdf4d4b177820b88f795b9cc16c4",
+    "experiments/placement/p7_qwen7b_service_eval.py": "8c8d52390f61643e35ca309b952937a6c093b0302e6fb21c891adb1afd1855ed",
+    "experiments/placement/p3_qwen7b_azure_sim.py": "c5346818306e4d2a565065c0d78ec16ee879be1d94812fd2d4909464a3455acf",
+    "experiments/placement/p4_qwen7b_azure_eval.py": "37ef134712e74f872407c57ad92d8d3f319cdd343bca5dbbe3231c8224289246",
+    "include/ace/Runtime/ace_phase.h": "e8828be0ead81d54ef5dc8b3ce03e0aa3ecc11638c06927a9beb04568dff9e4d"
+  },
+  "cases": [
+    {
+      "stage": "A",
+      "case": "moderate",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 448,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1280,
+        1280
+      ],
+      "gate": true,
+      "shape_match_only": "exact",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.31314474491475813,
+        "aware": 0.9021209675049456
+      },
+      "predicted_ns": {
+        "prefill": 78712508,
+        "decode": 46687844,
+        "serial": 125400352,
+        "basic": 110780299,
+        "aware": 83282269
+      },
+      "delta_ns": 27498030
+    },
+    {
+      "stage": "A",
+      "case": "long",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 960,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        4032,
+        4032
+      ],
+      "gate": true,
+      "shape_match_only": "exact",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.6672435018365634,
+        "aware": 0.7272888041618764
+      },
+      "predicted_ns": {
+        "prefill": 104228127,
+        "decode": 70456869,
+        "serial": 174684996,
+        "basic": 127673108,
+        "aware": 123442504
+      },
+      "delta_ns": 4230604
+    },
+    {
+      "stage": "B",
+      "case": "no_gate",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 64,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1280,
+        1280
+      ],
+      "gate": false,
+      "shape_match_only": "context",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.05807211777913214,
+        "aware": 0.05807211777913214
+      },
+      "predicted_ns": {
+        "prefill": 70112607,
+        "decode": 46687844,
+        "serial": 116800451,
+        "basic": 114089189,
+        "aware": 114089189
+      },
+      "delta_ns": 0
+    },
+    {
+      "stage": "B",
+      "case": "threshold",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 128,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1280,
+        1280
+      ],
+      "gate": true,
+      "shape_match_only": "context",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.31314474491475813,
+        "aware": 0.9021209675049456
+      },
+      "predicted_ns": {
+        "prefill": 71685289,
+        "decode": 46687844,
+        "serial": 118373133,
+        "basic": 103753080,
+        "aware": 76255050
+      },
+      "delta_ns": 27498030
+    },
+    {
+      "stage": "B",
+      "case": "uniform",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 704,
+      "p_start": 24,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1225,
+        1225
+      ],
+      "gate": true,
+      "shape_match_only": "context",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.31314474491475813,
+        "aware": 0.9021209675049456
+      },
+      "predicted_ns": {
+        "prefill": 91470318,
+        "decode": 46387297,
+        "serial": 137857615,
+        "basic": 123331677,
+        "aware": 96010662
+      },
+      "delta_ns": 27321015
+    },
+    {
+      "stage": "B",
+      "case": "mixed",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 704,
+      "p_start": 24,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1142,
+        1308
+      ],
+      "gate": true,
+      "shape_match_only": "context",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.31314474491475813,
+        "aware": 0.9021209675049456
+      },
+      "predicted_ns": {
+        "prefill": 91470318,
+        "decode": 46387297,
+        "serial": 137857615,
+        "basic": 123331677,
+        "aware": 96010662
+      },
+      "delta_ns": 27321015
+    },
+    {
+      "stage": "B",
+      "case": "one",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 704,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 1,
+      "input_kv": [
+        1246
+      ],
+      "gate": true,
+      "shape_match_only": "context",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.2948833477140018,
+        "aware": 0.93557730524456
+      },
+      "predicted_ns": {
+        "prefill": 91470318,
+        "decode": 37219777,
+        "serial": 128690095,
+        "basic": 117714603,
+        "aware": 93868116
+      },
+      "delta_ns": 23846487
+    },
+    {
+      "stage": "C",
+      "case": "cross1",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 448,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        4032,
+        4032
+      ],
+      "gate": true,
+      "shape_match_only": "context",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.6672435018365634,
+        "aware": 0.7272888041618764
+      },
+      "predicted_ns": {
+        "prefill": 78712508,
+        "decode": 70456869,
+        "serial": 149169377,
+        "basic": 102157489,
+        "aware": 97926885
+      },
+      "delta_ns": 4230604
+    },
+    {
+      "stage": "C",
+      "case": "cross2",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 960,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1280,
+        1280
+      ],
+      "gate": true,
+      "shape_match_only": "context",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.31314474491475813,
+        "aware": 0.9021209675049456
+      },
+      "predicted_ns": {
+        "prefill": 104228127,
+        "decode": 46687844,
+        "serial": 150915971,
+        "basic": 136295918,
+        "aware": 108797888
+      },
+      "delta_ns": 27498030
+    },
+    {
+      "stage": "C",
+      "case": "tail17",
+      "valid": 17,
+      "padded_m": 32,
+      "pos": 448,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1280,
+        1280
+      ],
+      "gate": true,
+      "shape_match_only": "exact",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.39991741747594967,
+        "aware": 0.706395737614271
+      },
+      "predicted_ns": {
+        "prefill": 54338359,
+        "decode": 46687844,
+        "serial": 101026203,
+        "basic": 82354921,
+        "aware": 68046109
+      },
+      "delta_ns": 14308812
+    },
+    {
+      "stage": "C",
+      "case": "tail32",
+      "valid": 32,
+      "padded_m": 32,
+      "pos": 448,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1280,
+        1280
+      ],
+      "gate": true,
+      "shape_match_only": "exact",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.39991741747594967,
+        "aware": 0.706395737614271
+      },
+      "predicted_ns": {
+        "prefill": 54338359,
+        "decode": 46687844,
+        "serial": 101026203,
+        "basic": 82354921,
+        "aware": 68046109
+      },
+      "delta_ns": 14308812
+    },
+    {
+      "stage": "C",
+      "case": "uncovered_b3",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 256,
+      "p_start": 24,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 3,
+      "input_kv": [
+        432,
+        1238,
+        1118
+      ],
+      "gate": true,
+      "shape_match_only": "unsupported",
+      "supported": false,
+      "efficiency": {
+        "basic": 0.0,
+        "aware": 0.0
+      },
+      "predicted_ns": {
+        "prefill": 74830652,
+        "decode": 69094269,
+        "serial": 143924921,
+        "basic": 143924921,
+        "aware": 143924921
+      },
+      "delta_ns": 0
+    },
+    {
+      "stage": "A",
+      "case": "moderate_2p2d",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 448,
+      "p_start": 0,
+      "p_layers": 2,
+      "d_layers": 2,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1280,
+        1280
+      ],
+      "gate": true,
+      "shape_match_only": "exact",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.31314474491475813,
+        "aware": 0.9021209675049456
+      },
+      "predicted_ns": {
+        "prefill": 39356254,
+        "decode": 3334846,
+        "serial": 42691100,
+        "basic": 41646810,
+        "aware": 39682666
+      },
+      "delta_ns": 1964144
+    },
+    {
+      "stage": "A",
+      "case": "long_2p2d",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 960,
+      "p_start": 0,
+      "p_layers": 2,
+      "d_layers": 2,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        4032,
+        4032
+      ],
+      "gate": true,
+      "shape_match_only": "exact",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.6672435018365634,
+        "aware": 0.7272888041618764
+      },
+      "predicted_ns": {
+        "prefill": 52114064,
+        "decode": 5032633,
+        "serial": 57146697,
+        "basic": 53788705,
+        "aware": 53486519
+      },
+      "delta_ns": 302186
+    },
+    {
+      "stage": "A",
+      "case": "moderate_2p14d",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 448,
+      "p_start": 0,
+      "p_layers": 2,
+      "d_layers": 14,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        1280,
+        1280
+      ],
+      "gate": true,
+      "shape_match_only": "exact",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.31314474491475813,
+        "aware": 0.9021209675049456
+      },
+      "predicted_ns": {
+        "prefill": 39356254,
+        "decode": 23343922,
+        "serial": 62700176,
+        "basic": 55390149,
+        "aware": 41641135
+      },
+      "delta_ns": 13749014
+    },
+    {
+      "stage": "A",
+      "case": "long_2p14d",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 960,
+      "p_start": 0,
+      "p_layers": 2,
+      "d_layers": 14,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        4032,
+        4032
+      ],
+      "gate": true,
+      "shape_match_only": "exact",
+      "supported": true,
+      "efficiency": {
+        "basic": 0.6672435018365634,
+        "aware": 0.7272888041618764
+      },
+      "predicted_ns": {
+        "prefill": 52114064,
+        "decode": 35228434,
+        "serial": 87342498,
+        "basic": 63836554,
+        "aware": 61721252
+      },
+      "delta_ns": 2115302
+    }
+  ]
+}

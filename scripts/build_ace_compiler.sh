@@ -8,7 +8,7 @@ source "${REPO_ROOT}/scripts/env_13950hx.sh"
 BUILD_DIR="${ACE_COMPILER_BUILD_DIR:-${REPO_ROOT}/build/ace-compiler}"
 mkdir -p "$BUILD_DIR"
 
-TASKSET_PREFIX="${ACE_TASKSET:-taskset -c 16-31}"
+TASKSET_PREFIX="${ACE_TASKSET:-}"
 
 "$ACE_CMAKE" -G Ninja -S "$REPO_ROOT" -B "$BUILD_DIR" \
   -DCMAKE_MAKE_PROGRAM="$ACE_NINJA" \

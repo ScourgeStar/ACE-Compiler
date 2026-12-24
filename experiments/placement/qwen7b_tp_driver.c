@@ -1,4 +1,4 @@
-/* Qwen2.5-7B 2-layer shape-only TP & multi-batch Decode timing fixture.
+/* Qwen2.5-7B shape-only TP & multi-batch Decode timing fixture.
  *
  * Executes production ace_tensor_phase() / ace_prefill_slice_phase_a/b() /
  * ace_msplit_attention() / ace_msplit_finish() kernels on zero BF16
@@ -11,6 +11,10 @@
  *   ATTN_ORDER: fused | contiguous | zigzag  (4x1 only; TP grids always fused)
  *   DEC_BATCHES: disjoint B-request batches, each advancing a single token
  *   through all layers at S_KV. Sampling and embedding are outside this fixture.
+ *   P8 appends PHASE_MODE P_BEGIN P_COUNT D_COUNT KV_CSV. M is the valid
+ *   row count. All controls carry the same interval and lane lengths, even
+ *   when Prefill or Decode is idle. S_KV must equal max(KV_CSV).
+ *   Equal-width names: preonly | deconly | serial0 | cross00.
  */
 #define _POSIX_C_SOURCE 200112L
 #include "ace/Runtime/ace_addressed_pim.h"
@@ -93,6 +97,7 @@ typedef struct {
     float **ring_y_attn;
     unsigned ring_y_cap;
     uint32_t d, kv, f, l, stride, b_dec, s_kv, pos_offset, chunk_m, dec_batches;
+    unsigned p_begin, p_end, d_end, input_kv[64];
     int attn_order; /* 0=fused, 1=contiguous, 2=zigzag */
     int phase_mode; /* 0=off (immediate), 1=aw_pim (Attention-window aligned), 2=aw_pim_strict */
     _Alignas(64) volatile uint32_t pim_phase_gate;
@@ -139,6 +144,36 @@ typedef struct {
 
     phase_prof_t prof;
 } ctx_t;
+
+static unsigned padded_m(unsigned rows) {
+    return rows <= 16 ? 16 : rows <= 32 ? 32 : 64;
+}
+
+static int parse_kv(ctx_t *c, const char *csv) {
+    unsigned high = 0;
+    for (unsigned j = 0; j < c->b_dec; ++j) {
+        if (*csv < '0' || *csv > '9') return 0;
+        char *end;
+        errno = 0;
+        unsigned long n = strtoul(csv, &end, 10);
+        if (errno || !n || n > c->s_kv || *end != (j+1 == c->b_dec ? '\0' : ','))
+            return 0;
+        c->input_kv[j] = (unsigned)n;
+        if (n > high) high = (unsigned)n;
+        csv = end + 1;
+    }
+    return high == c->s_kv;
+}
+
+/* Match the allocator's 64-byte alignment before mapping any MMIO window. */
+static int reserve_bytes(size_t *left, size_t count, size_t size) {
+    if (!size || count > *left / size) return 0;
+    size_t bytes = count * size;
+    size_t aligned = (bytes + 63u) & ~(size_t)63u;
+    if (aligned > *left || aligned < bytes) return 0;
+    *left -= aligned;
+    return 1;
+}
 
 typedef struct { ctx_t *c; unsigned tid; } warg_t;
 static warg_t g_wargs[7];
@@ -197,7 +232,7 @@ static void run_decode_range(ctx_t *c, ace_decode_batch_t *batch,
                     .cfg = &c->cfg, .weights = c->layers + l, .ws = c->dec_ws + j,
                     .dev = &c->dev, .kv = c->cache + (size_t)slot * c->l + l,
                     .owner = ((uint64_t)(slot + 1u) << 32) | l,
-                    .pos = c->s_kv,
+                    .pos = c->input_kv[j],
                     .input = c->dec[l % 2] + off, .output = c->dec[1 - l % 2] + off,
                     .scores = c->scores, .prob = c->prob,
                     .program = ace_program_commands,
@@ -365,7 +400,7 @@ static void dec_wait(ctx_t *c) {
 
 static void run_prefill_layer(ctx_t *c, unsigned pl) {
     ace_model_config_t pcfg = c->cfg;
-    pcfg.chunk_m = (c->chunk_m <= 16u) ? 16 : (c->chunk_m <= 32u ? 32 : 64);
+    pcfg.chunk_m = (int)padded_m(c->chunk_m);
     ace_prefill_prefix_t *pfx = c->prefix + pl;
     pfx->rows = (int)c->pos_offset;
     uint64_t tall0 = ace_hw_cur_tick();
@@ -401,7 +436,7 @@ static void run_prefill_layer(ctx_t *c, unsigned pl) {
     /* Once the final Prefill layer finishes Attention, no further Attention
      * windows remain in this epoch: unconditionally release GO_FREE (2) so
      * any remaining Decode work runs concurrently with the final FFN. */
-    if (c->pim_gate_active && pl + 1u == c->l)
+    if (c->pim_gate_active && pl + 1u == c->p_end)
         __atomic_store_n(&c->pim_phase_gate, 2u, __ATOMIC_RELEASE);
     c->prof.reduce_o_ticks    += dispatch_timed(c, norm_eff_p, ACE_TP_REDUCE_O);
     c->prof.ffn_ticks         += dispatch_timed(c, ffn_eff_p, ACE_TP_FFN);
@@ -446,11 +481,20 @@ static void run_prefill_layer(ctx_t *c, unsigned pl) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 11 && argc != 12) {
-        fprintf(stderr, "Usage: qwen7b_tp_driver MODE M B S_KV POS_OFFSET P_THREADS D_THREAD ATTN_ORDER DEC_BATCHES WINDOW_BYTES [PHASE_MODE]\n");
+    const int p8 = argc == 16;
+    if (argc != 11 && argc != 12 && !p8) {
+        fprintf(stderr, "Usage: qwen7b_tp_driver MODE M B S_KV POS_OFFSET P_THREADS D_THREAD ATTN_ORDER DEC_BATCHES WINDOW_BYTES [PHASE_MODE [P_BEGIN P_COUNT D_COUNT KV_CSV]]\n");
         return 1;
     }
     const char *mode = argv[1];
+    if (p8) {
+        if (!strcmp(mode, "preonly")) mode = "prefill";
+        else if (!strcmp(mode, "deconly")) mode = "decode";
+        else if (!strcmp(mode, "serial0")) mode = "serial";
+        else if (!strcmp(mode, "cross00")) mode = "cross";
+        for (int i = 2; i <= 14; ++i)
+            if (i != 8 && (!argv[i][0] || argv[i][strspn(argv[i], "0123456789")])) return 2;
+    }
     ctx_t c = {0};
     c.cfg = model_get_model_config();
     c.kt64 = model_get_kernel_table();
@@ -471,11 +515,14 @@ int main(int argc, char **argv) {
     const char *ao = argv[8];
     c.attn_order  = !strcmp(ao, "zigzag") ? 2 : (!strcmp(ao, "contiguous") ? 1 : 0);
     c.dec_batches = value(argv[9], 64);
+    errno = 0;
     size_t window_bytes = (size_t)strtoull(argv[10], NULL, 10);
-    c.phase_mode = (argc == 12) ? (int)value(argv[11], 2) : 0;
+    if (p8 && (errno || !window_bytes || window_bytes > ACE_MAX_OPERAND_BYTES || window_bytes % 4096))
+        return 2;
+    c.phase_mode = (argc >= 12) ? (int)value(argv[11], p8 ? 1 : 2) : 0;
     if (!c.chunk_m || !c.s_kv || !c.b_dec || !c.dec_batches ||
         !c.p_threads || (c.p_threads & (c.p_threads-1u)) ||
-        c.pos_offset + c.chunk_m > ACE_MAX_POSITIONS ||
+        (uint64_t)c.pos_offset + c.chunk_m > ACE_MAX_POSITIONS ||
         (!strcmp(mode, "cross") && !c.d_thread) ||
         (strcmp(mode, "prefill") && strcmp(mode, "decode") &&
          strcmp(mode, "serial") && strcmp(mode, "cross"))) return 2;
@@ -488,6 +535,26 @@ int main(int argc, char **argv) {
     c.kv = (uint32_t)(c.cfg.num_kv_heads * c.cfg.head_dim);
     c.f  = (uint32_t)c.cfg.intermediate_size;
     c.l  = (uint32_t)c.cfg.num_layers;
+    c.p_end = c.d_end = c.l;
+    for (unsigned j = 0; j < c.b_dec; ++j) c.input_kv[j] = c.s_kv;
+    if (p8) {
+#if ACE_TENSOR_PARALLEL != 4 || ACE_FFN_TENSOR_PARALLEL != 8 || !ACE_PANEL_WEIGHTS || \
+    ACE_COLORED_LAYERS || ACE_LAYER_SKEW || ACE_CPU_ONLY || ACE_REPLICA_BYTES || !ACE_ASYNC_RING
+        fprintf(stderr, "P8 requires the shared TP4/FFN8 async PIM bundle\n");
+        return 2;
+#else
+        if (c.p_threads != 8 || c.d_thread != 1 || c.dec_batches != 1 || strcmp(ao, "fused") ||
+            c.l != ACE_PLACEMENT_LAYERS || ACE_PLAN_PIM_CHANNEL_MASK != 15 ||
+            c.s_kv >= ACE_MAX_POSITIONS || !parse_kv(&c, argv[15])) return 2;
+        c.p_begin = value(argv[12], c.l);
+        unsigned count = value(argv[13], c.l - c.p_begin);
+        c.d_end = value(argv[14], c.l);
+        if (!count || !c.d_end) return 2;
+        c.p_end = c.p_begin + count;
+        for (unsigned l = 0; l < c.l; ++l)
+            if (ace_replica_masks[l] || ace_layer_channels[l] != 15) return 2;
+#endif
+    }
     uint32_t max_rows = (c.pos_offset + c.chunk_m > c.s_kv + 17u)
                         ? (c.pos_offset + c.chunk_m) : (c.s_kv + 17u);
     c.stride = (max_rows + 64u) & ~1u;
@@ -507,12 +574,21 @@ int main(int argc, char **argv) {
     if (qk_e > ry_elems) ry_elems = qk_e;
     if (pv_e > ry_elems) ry_elems = pv_e;
 
+    size_t mat_bytes = 2ULL * c.d * (2ULL * c.d + 2ULL * c.kv + 3ULL * c.f);
+    size_t hist_bytes = 4ULL * c.stride * c.kv;
+    if (p8) {
+        size_t left = window_bytes;
+        if (!reserve_bytes(&left, vcap, 2) || !reserve_bytes(&left, vcap, 4) ||
+            !reserve_bytes(&left, rx_elems, 2) || !reserve_bytes(&left, ry_elems, 4) ||
+            !reserve_bytes(&left, c.l, mat_bytes) ||
+            !reserve_bytes(&left, (size_t)c.l * slots, hist_bytes)) {
+            fprintf(stderr, "P8 window too small for all layer weights and private KV\n");
+            return 2;
+        }
+    }
     ace_addressed_init_window(&c.dev, ACE_PLAN_PIM_CHANNEL_MASK, vcap, window_bytes);
     window_bytes = c.dev.window_bytes;
     ace_ring_init_buffers(&c.dev, rx_elems, ry_elems);
-
-    size_t mat_bytes = 2ULL * c.d * (2ULL * c.d + 2ULL * c.kv + 3ULL * c.f);
-    size_t hist_bytes = 4ULL * c.stride * c.kv;
     size_t per_layer = mat_bytes + (size_t)slots * hist_bytes;
 #if ACE_COLORED_LAYERS
     size_t base_vec = c.dev.used;
@@ -591,9 +667,10 @@ int main(int argc, char **argv) {
         c.pre[i] = (float *)alloc_lazy64((size_t)64 * c.d * 4u);
         c.dec[i] = (float *)alloc_lazy64((size_t)slots * c.d * 4u);
     }
-    memset(c.pre[0], 0, (size_t)64 * c.d * sizeof(float));
+    float *pre_input = c.pre[c.p_begin % 2];
+    memset(pre_input, 0, (size_t)64 * c.d * sizeof(float));
     memset(c.dec[0], 0, (size_t)slots * c.d * sizeof(float));
-    for (unsigned j = 0; j < c.chunk_m; ++j) c.pre[0][(size_t)j * c.d] = 0.25f;
+    for (unsigned j = 0; j < c.chunk_m; ++j) pre_input[(size_t)j * c.d] = 0.25f;
     for (unsigned j = 0; j < slots; ++j) c.dec[0][(size_t)j * c.d] = 0.25f * (j + 1u);
 
     c.scores = (float *)ace_aligned64_alloc((size_t)c.stride * 4u, 0);
@@ -629,7 +706,7 @@ int main(int argc, char **argv) {
 #if ACE_COLORED_LAYERS
             c.dev.mask = ace_layer_channels[l];
 #endif
-            ace_addressed_publish(&c.dev, p, ((uint64_t)(j + 1u) << 32) | l, c.s_kv);
+            ace_addressed_publish(&c.dev, p, ((uint64_t)(j + 1u) << 32) | l, c.input_kv[j % c.b_dec]);
         }
     }
 
@@ -664,17 +741,18 @@ int main(int argc, char **argv) {
     };
     c.dev.completed = 0;
     ace_scheduler_reset();
+    int gate_enabled = 0;
 
     ace_m5_work_begin();
     if (!strcmp(mode, "prefill")) {
-        for (unsigned pl = 0; pl < c.l; ++pl) run_prefill_layer(&c, pl);
+        for (unsigned pl = c.p_begin; pl < c.p_end; ++pl) run_prefill_layer(&c, pl);
     } else if (!strcmp(mode, "decode")) {
-        if (c.dec_alive) { dec_start(&c, &batch, 0, c.l, c.dec_batches); dec_wait(&c); }
-        else run_decode_range(&c, &batch, 0, c.l, c.dec_batches);
+        if (c.dec_alive) { dec_start(&c, &batch, 0, c.d_end, c.dec_batches); dec_wait(&c); }
+        else run_decode_range(&c, &batch, 0, c.d_end, c.dec_batches);
     } else if (!strcmp(mode, "serial")) {
-        if (c.dec_alive) { dec_start(&c, &batch, 0, c.l, c.dec_batches); dec_wait(&c); }
-        else run_decode_range(&c, &batch, 0, c.l, c.dec_batches);
-        for (unsigned pl = 0; pl < c.l; ++pl) run_prefill_layer(&c, pl);
+        if (c.dec_alive) { dec_start(&c, &batch, 0, c.d_end, c.dec_batches); dec_wait(&c); }
+        else run_decode_range(&c, &batch, 0, c.d_end, c.dec_batches);
+        for (unsigned pl = c.p_begin; pl < c.p_end; ++pl) run_prefill_layer(&c, pl);
     } else if (!strcmp(mode, "cross")) {
         unsigned skew = 0;
 #if ACE_LAYER_SKEW
@@ -685,13 +763,14 @@ int main(int argc, char **argv) {
                 int use_aw = (c.phase_mode == 2) ||
                              (c.phase_mode == 1 && ace_phase_eligible(c.pos_offset, c.dec_batches));
                 if (use_aw) {
+                    gate_enabled = 1;
                     __atomic_store_n(&c.pim_phase_gate, 0u, __ATOMIC_RELEASE);
                     c.pim_gate_active = 1;
                     batch.pim_phase_gate = &c.pim_phase_gate;
                 }
                 ace_ring_prefill_window(1);
-                dec_start(&c, &batch, 0, c.l, c.dec_batches);
-                for (unsigned pl = 0; pl < c.l; ++pl) run_prefill_layer(&c, pl);
+                dec_start(&c, &batch, 0, c.d_end, c.dec_batches);
+                for (unsigned pl = c.p_begin; pl < c.p_end; ++pl) run_prefill_layer(&c, pl);
                 if (c.pim_gate_active) {
                     __atomic_store_n(&c.pim_phase_gate, 2u, __ATOMIC_RELEASE);
                     c.pim_gate_active = 0;
@@ -756,12 +835,27 @@ int main(int argc, char **argv) {
     /* Zero projections leave each distinct residual intact. Check it after
      * the ROI along with one KV append per request per layer. */
     const unsigned decoded = strcmp(mode, "prefill") ? slots : 0;
-    for (unsigned j = 0; j < decoded; ++j) {
-        if (c.dec[c.l % 2][(size_t)j * c.d] != 0.25f * (j + 1u)) abort();
+    const int prefilled = strcmp(mode, "decode") != 0;
+    for (unsigned j = 0; j < slots; ++j) {
+        if (decoded && c.dec[c.d_end % 2][(size_t)j * c.d] != 0.25f * (j + 1u)) abort();
         for (unsigned l = 0; l < c.l; ++l) {
             ace_pim_cache_t *p = c.cache + (size_t)j * c.l + l;
-            if (p->owner != (((uint64_t)(j + 1u) << 32) | l) || p->rows != c.s_kv + 1u)
+            unsigned expected = c.input_kv[j % c.b_dec] + (decoded && l < c.d_end);
+            if (p->owner != (((uint64_t)(j + 1u) << 32) | l) || p->rows != expected)
                 abort();
+        }
+    }
+    if (p8) {
+        uint64_t commands = decoded ? (uint64_t)c.d_end * (7u + 2u * hkv * decoded) : 0;
+        if (c.dev.pending || c.dev.submitted != commands || c.dev.completed != commands ||
+            c.dev.ring_submitted != commands || c.dev.ring_completed != commands) abort();
+        for (unsigned l = 0; l < c.l; ++l) {
+            unsigned n = (prefilled && l >= c.p_begin && l < c.p_end) ? c.chunk_m : 0;
+            if (c.prefix[l].rows != (int)(c.pos_offset + n)) abort();
+        }
+        if (prefilled) {
+            for (unsigned j = 0; j < c.chunk_m; ++j)
+                if (c.pre[c.p_end % 2][(size_t)j * c.d] != 0.25f) abort();
         }
     }
     printf("ACE_TP_JSON {\"mode\":\"%s\",\"m\":%u,\"b\":%u,\"s_kv\":%u,\"pos_offset\":%u,"
@@ -771,14 +865,23 @@ int main(int argc, char **argv) {
            "\"norm_us\":%.3f,\"qkv_us\":%.3f,\"attn_o_us\":%.3f,\"reduce_o_us\":%.3f,"
            "\"ffn_us\":%.3f,\"reduce_down_us\":%.3f,\"barrier_us\":%.3f,"
            "\"prefill_us\":%.3f,\"decode_us\":%.3f,\"prefill_ovlp_ticks\":%" PRIu64
-           ",\"commands\":%" PRIu64 ",\"sink\":%.4f}\n",
+           ",\"commands\":%" PRIu64 ",\"sink\":%.4f",
            mode, c.chunk_m, c.b_dec, c.s_kv, c.pos_offset, c.p_threads, c.d_thread, ao,
            c.dec_batches, c.phase_mode, c.gate_wait_ticks / 1e6, decoded,
            c.prof.norm_ticks / 1e6, c.prof.qkv_ticks / 1e6, c.prof.attn_o_ticks / 1e6,
            c.prof.reduce_o_ticks / 1e6, c.prof.ffn_ticks / 1e6, c.prof.reduce_down_ticks / 1e6,
            c.prof.barrier_wait_ticks / 1e6, c.prof.total_prefill_ticks / 1e6,
            c.prof.decode_ticks / 1e6, ovlp, c.dev.completed,
-           (double)(c.pre[0][0] + c.dec[0][0]));
+           (double)(c.pre[(prefilled ? c.p_end : c.p_begin) % 2][0] + c.dec[decoded ? c.d_end % 2 : 0][0]));
+    if (p8) {
+        printf(",\"p_begin\":%u,\"p_count\":%u,\"d_count\":%u,"
+               "\"gate_enabled\":%d,\"valid\":%u,\"padded_m\":%u,\"input_kv\":[",
+               c.p_begin, c.p_end - c.p_begin, c.d_end, gate_enabled, c.chunk_m, padded_m(c.chunk_m));
+        for (unsigned j = 0; j < c.b_dec; ++j)
+            printf("%s%u", j ? "," : "", c.input_kv[j]);
+        putchar(']');
+    }
+    puts("}");
     fflush(stdout);
     return 0;
 }
