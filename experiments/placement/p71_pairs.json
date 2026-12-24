@@ -1,0 +1,1601 @@
+{
+  "scope": "Two-layer zero-weight gem5 O3 timing, checked against raw receipts. No real-weight accuracy or end-to-end serving measurement.",
+  "rows": 55,
+  "provenance": {
+    "p7_aw_pim": "6d8c3638ba50e40f7d0bbfcaf65596df8a41934ced639a34a861b46454ee58e9",
+    "p7_joint_cal": "afb5b2eb0b083f6b3adf741108c1953fd2616c231cf2f6359ee61b08396c0ec1",
+    "p7_replica_disjoint": "afb5b2eb0b083f6b3adf741108c1953fd2616c231cf2f6359ee61b08396c0ec1"
+  },
+  "elf": {
+    "shared_t4_f8": "60270e4e402a4405a9ddafb984bf125e48fe262e404a650396ce1a83aca9b503",
+    "full_t4_f8": "513a5ecd64fb8b8d89168b627f2f3b9325e8785aa749c224ce1822d9631dc0f1",
+    "ghalf_t4_f8": "33b6f87f741e6633b01a75cec2949c3af85c458d4c2d2f427bf04cf6820d993b",
+    "sel_l1_t4_f8": "f9f54649e5433b12ae777d172e1d9ec0d060b279ff102d7fb4b56a73b8fdb0c1"
+  },
+  "pairs": {
+    "M16_pos448_B1_S1280_db1": {
+      "roi_us": {
+        "cross_awpim": 22759.939,
+        "cross_drb": 22178.0645,
+        "cross_legacy": 24151.179,
+        "prefill": 22103.9255,
+        "serial": 24804.491
+      },
+      "aw_vs_legacy_us": 1391.2400000000016,
+      "aw_vs_legacy_pct": 5.760546928164467,
+      "aw_vs_serial_us": 2044.5520000000033,
+      "aw_vs_serial_pct": 8.242668636094985,
+      "standalone_decode_hidden_pct": null,
+      "aw_vs_legacy_blocked_pct": 94.30582581564748,
+      "aw_gate_wait_us": 10871.29,
+      "aw_host_blk": 56448,
+      "aw_qkv_dispatch_vs_serial_pct": 10.104243119985457,
+      "qkv_includes_attention_and_o": true,
+      "legacy_overlap_pct": 100.0,
+      "aw_overlap_pct": 100.0,
+      "aw_vs_legacy_host_mib_delta": 0.6431884765625
+    },
+    "M32_pos448_B2_S1280_db1": {
+      "roi_us": {
+        "cross_awpim": 28040.872,
+        "cross_drb": 27094.865,
+        "cross_legacy": 29062.93,
+        "prefill": 27169.1795,
+        "serial": 30396.593
+      },
+      "aw_vs_legacy_us": 1022.0580000000009,
+      "aw_vs_legacy_pct": 3.516706677544215,
+      "aw_vs_serial_us": 2355.7210000000014,
+      "aw_vs_serial_pct": 7.749950792182537,
+      "standalone_decode_hidden_pct": null,
+      "aw_vs_legacy_blocked_pct": 83.57298835834081,
+      "aw_gate_wait_us": 13632.538,
+      "aw_host_blk": 368906,
+      "aw_qkv_dispatch_vs_serial_pct": 0.1211040170248534,
+      "qkv_includes_attention_and_o": false,
+      "legacy_overlap_pct": 100.0,
+      "aw_overlap_pct": 99.99999999999999,
+      "aw_vs_legacy_host_mib_delta": 0.646484375
+    },
+    "M64_pos320_B1_S1280_db1": {
+      "roi_us": {
+        "cross_aw_d2": 38635.592,
+        "cross_awpim": 38366.9355,
+        "cross_drb": 38160.637,
+        "cross_legacy": 40074.037,
+        "decode": 2664.457,
+        "prefill": 38201.6665,
+        "serial": 40859.741
+      },
+      "aw_vs_legacy_us": 1707.101499999997,
+      "aw_vs_legacy_pct": 4.2598690518751505,
+      "aw_vs_serial_us": 2492.805500000002,
+      "aw_vs_serial_pct": 6.1008842420219995,
+      "standalone_decode_hidden_pct": 93.55773052445592,
+      "aw_vs_legacy_blocked_pct": 82.55315258789817,
+      "aw_gate_wait_us": 1885.527,
+      "aw_host_blk": 530552,
+      "aw_qkv_dispatch_vs_serial_pct": 1.372476974189074,
+      "qkv_includes_attention_and_o": false,
+      "legacy_overlap_pct": 100.0,
+      "aw_overlap_pct": 100.0,
+      "aw_vs_legacy_host_mib_delta": -5.427001953125
+    },
+    "M64_pos448_B2_S1280_db1": {
+      "roi_us": {
+        "cross_aw_d2": 40103.127,
+        "cross_awpim": 39884.963,
+        "cross_drb": 39543.0345,
+        "cross_legacy": 41849.108,
+        "decode": 3334.846,
+        "prefill": 39356.254,
+        "serial": 42893.3975
+      },
+      "aw_vs_legacy_us": 1964.1449999999968,
+      "aw_vs_legacy_pct": 4.69339752713486,
+      "aw_vs_serial_us": 3008.4344999999958,
+      "aw_vs_serial_pct": 7.013747278937268,
+      "standalone_decode_hidden_pct": 90.21209675049451,
+      "aw_vs_legacy_blocked_pct": 87.85509632576397,
+      "aw_gate_wait_us": 1852.475,
+      "aw_host_blk": 356275,
+      "aw_qkv_dispatch_vs_serial_pct": -0.0405374135310832,
+      "qkv_includes_attention_and_o": false,
+      "legacy_overlap_pct": 99.99999999999999,
+      "aw_overlap_pct": 99.99999999999999,
+      "aw_vs_legacy_host_mib_delta": -4.945556640625
+    },
+    "M64_pos448_B2_S1280_db4": {
+      "roi_us": {
+        "full": 59668.392,
+        "staggered": 63170.324,
+        "selective": 70161.3745,
+        "cross_awpim": 45697.072,
+        "cross_drb": 40416.7175,
+        "cross_legacy": 47504.994,
+        "serial": 52666.322
+      },
+      "aw_vs_legacy_us": 1807.9219999999987,
+      "aw_vs_legacy_pct": 3.8057514542576274,
+      "aw_vs_serial_us": 6969.25,
+      "aw_vs_serial_pct": 13.232839764280483,
+      "standalone_decode_hidden_pct": null,
+      "aw_vs_legacy_blocked_pct": 15.397432707814517,
+      "aw_gate_wait_us": 19804.557,
+      "aw_host_blk": 6304629,
+      "aw_qkv_dispatch_vs_serial_pct": -0.7124539399403051,
+      "qkv_includes_attention_and_o": false,
+      "legacy_overlap_pct": 100.0,
+      "aw_overlap_pct": 100.0,
+      "aw_vs_legacy_host_mib_delta": -3.2386474609375
+    },
+    "M64_pos448_B4_S1280_db1": {
+      "roi_us": {
+        "cross_awpim": 41911.5565,
+        "cross_drb": 39908.1425,
+        "cross_legacy": 42858.5325,
+        "decode": 7033.969,
+        "serial": 46855.153
+      },
+      "aw_vs_legacy_us": 946.9760000000024,
+      "aw_vs_legacy_pct": 2.209539022363872,
+      "aw_vs_serial_us": 4943.5965,
+      "aw_vs_serial_pct": 10.550806439582002,
+      "standalone_decode_hidden_pct": 70.28174989113542,
+      "aw_vs_legacy_blocked_pct": 71.69086481371076,
+      "aw_gate_wait_us": 18894.018,
+      "aw_host_blk": 981478,
+      "aw_qkv_dispatch_vs_serial_pct": -0.5314725562572398,
+      "qkv_includes_attention_and_o": false,
+      "legacy_overlap_pct": 100.0,
+      "aw_overlap_pct": 100.00000000000001,
+      "aw_vs_legacy_host_mib_delta": 11.587646484375
+    },
+    "M64_pos960_B1_S4032_db1": {
+      "roi_us": {
+        "cross_aw_d2": 53286.82,
+        "cross_awpim": 53414.2405,
+        "cross_drb": 52181.7245,
+        "cross_legacy": 54301.437,
+        "decode": 3522.0605,
+        "prefill": 52114.0635,
+        "serial": 55092.3985
+      },
+      "aw_vs_legacy_us": 887.1964999999982,
+      "aw_vs_legacy_pct": 1.6338361358650568,
+      "aw_vs_serial_us": 1678.158000000003,
+      "aw_vs_serial_pct": 3.0460790339342423,
+      "standalone_decode_hidden_pct": 47.64705205944086,
+      "aw_vs_legacy_blocked_pct": 69.63584037518528,
+      "aw_gate_wait_us": 1884.596,
+      "aw_host_blk": 582186,
+      "aw_qkv_dispatch_vs_serial_pct": 1.6550274475124027,
+      "qkv_includes_attention_and_o": false,
+      "legacy_overlap_pct": 100.00000000000001,
+      "aw_overlap_pct": 100.00000000000001,
+      "aw_vs_legacy_host_mib_delta": -16.5596923828125
+    },
+    "M64_pos960_B1_S4032_db4": {
+      "roi_us": {
+        "cross_awpim": 57265.2985,
+        "cross_drb": 52204.78,
+        "cross_legacy": 57850.638,
+        "serial": 65684.031,
+        "full": 72078.6765,
+        "staggered": 76104.735,
+        "selective": 83054.788
+      },
+      "aw_vs_legacy_us": 585.3395000000019,
+      "aw_vs_legacy_pct": 1.01181165884463,
+      "aw_vs_serial_us": 8418.732500000006,
+      "aw_vs_serial_pct": 12.81701560003223,
+      "standalone_decode_hidden_pct": null,
+      "aw_vs_legacy_blocked_pct": 45.03425282139301,
+      "aw_gate_wait_us": 19134.124,
+      "aw_host_blk": 2245226,
+      "aw_qkv_dispatch_vs_serial_pct": 0.10861718120629416,
+      "qkv_includes_attention_and_o": false,
+      "legacy_overlap_pct": 100.0,
+      "aw_overlap_pct": 100.0,
+      "aw_vs_legacy_host_mib_delta": -13.1729736328125
+    },
+    "M64_pos960_B2_S4032_db1": {
+      "roi_us": {
+        "cross_awpim": 53182.2835,
+        "cross_drb": 51879.2675,
+        "cross_legacy": 53484.4695,
+        "decode": 5032.6335,
+        "serial": 56842.4615
+      },
+      "aw_vs_legacy_us": 302.1860000000015,
+      "aw_vs_legacy_pct": 0.5649976578715089,
+      "aw_vs_serial_us": 3660.178,
+      "aw_vs_serial_pct": 6.43916168197607,
+      "standalone_decode_hidden_pct": 72.72888041618766,
+      "aw_vs_legacy_blocked_pct": 25.542180665721865,
+      "aw_gate_wait_us": 1854.611,
+      "aw_host_blk": 718203,
+      "aw_qkv_dispatch_vs_serial_pct": 0.08249395356818567,
+      "qkv_includes_attention_and_o": false,
+      "legacy_overlap_pct": 100.0,
+      "aw_overlap_pct": 99.99999999999999,
+      "aw_vs_legacy_host_mib_delta": -0.859619140625
+    }
+  },
+  "raw": {
+    "sources": {
+      "p7_aw_pim": {
+        "revision": "1ed41e5b9a1c161b4cebaedf234581c646dcc616",
+        "dirty": true,
+        "tools": {
+          "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+          "gem5.fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+          "se": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+          "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+          "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+          "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+        }
+      },
+      "p7_joint_cal": {
+        "revision": "1ed41e5b9a1c161b4cebaedf234581c646dcc616",
+        "dirty": true,
+        "tools": {
+          "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+          "gem5.fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+          "se": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+          "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+          "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+          "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+        }
+      },
+      "p7_replica_disjoint": {
+        "revision": "1ed41e5b9a1c161b4cebaedf234581c646dcc616",
+        "dirty": true,
+        "tools": {
+          "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+          "gem5.fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+          "se": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+          "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+          "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+          "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+        }
+      }
+    },
+    "bundles": 6,
+    "ddr": {
+      "ranks_per_channel": 2,
+      "banks_per_rank": 32,
+      "bank_groups_per_rank": 8,
+      "tREFI": 3900000,
+      "tRFC": 295000,
+      "tCK": 454,
+      "device_bus_width": 8,
+      "devices_per_rank": 4,
+      "pim_cmd_launch_lat": 150000,
+      "pim_internal_bw_mult": 4,
+      "pim_gflops_per_rank": 128
+    },
+    "runs": {
+      "p7_pos320_b1_s1280_cross_aw_d2": {
+        "receipt_sha256": "0693249bf4d067c106e2e254b49af7d7a5600d5843917d9637d9580935d77b04",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          19814,
+          19814,
+          19814,
+          19814
+        ]
+      },
+      "p7_pos320_b1_s1280_cross_awpim": {
+        "receipt_sha256": "6883f91aa8388e32d6a339d9a41b1b8aa177f5724d46196bc3822163605b63df",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          19676,
+          19676,
+          19676,
+          19676
+        ]
+      },
+      "p7_pos320_b1_s1280_cross_drb": {
+        "receipt_sha256": "1734bdba896daecdedc648d8baaff32276660694ed8426bdf9b6fadc1ab0bddf",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          19570,
+          19570,
+          19570,
+          19570
+        ]
+      },
+      "p7_pos320_b1_s1280_cross_legacy": {
+        "receipt_sha256": "5f987ab2becc7f5a77df1f1ef62591cbb06a7dfe9f1eb54e03a589f7382b6720",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          20552,
+          20552,
+          20552,
+          20552
+        ]
+      },
+      "p7_pos320_b1_s1280_decode": {
+        "receipt_sha256": "5472b301ef6e66937bf9576e5e145cad471ba427fe8663e7b6090230ad57e302",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          1368,
+          1368,
+          1368,
+          1368
+        ]
+      },
+      "p7_pos320_b1_s1280_prefill": {
+        "receipt_sha256": "20f9c5431d4f595ac93ce1aa776305288288bf5d1abc7bfda551a1a7ce53e195",
+        "commands": 0,
+        "kv_publications": 0,
+        "kv_visible_bytes": 0,
+        "macs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rank_jobs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "refresh": [
+          19592,
+          19592,
+          19592,
+          19592
+        ]
+      },
+      "p7_pos320_b1_s1280_serial": {
+        "receipt_sha256": "bc4a762f1f5ffa8d1500d7fd579178ae99ee985d3c2505f8371af2a519b53b85",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          20954,
+          20954,
+          20954,
+          20954
+        ]
+      },
+      "p7_pos448_b2_s1280_cross_aw_d2": {
+        "receipt_sha256": "09b3ba9883c12a5d5154cbf83a4e777d4f3367edfe52e02fabea9db3cb62c93a",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          20566,
+          20566,
+          20566,
+          20566
+        ]
+      },
+      "p7_pos448_b2_s1280_cross_awpim": {
+        "receipt_sha256": "520a9e436d2cb31a2a6f54b0625868a9c448768f71fab2405aa37520da90989a",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          20454,
+          20454,
+          20454,
+          20454
+        ]
+      },
+      "p7_pos448_b2_s1280_cross_drb": {
+        "receipt_sha256": "72a5127fd0af9d4f2bd15a2ce714b8478ad388bec2229037c9e80e099a98d35f",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          20280,
+          20280,
+          20280,
+          20280
+        ]
+      },
+      "p7_pos448_b2_s1280_cross_legacy": {
+        "receipt_sha256": "ff265572de0fae5d358817776007aff381c95f320a3ac5b5fd7b1e551228b6ad",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          21462,
+          21462,
+          21462,
+          21462
+        ]
+      },
+      "p7_pos448_b2_s1280_decode": {
+        "receipt_sha256": "b17da620812512e18ed85f19b443641458142fde960c100b6658075d7ba084c8",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          1712,
+          1712,
+          1712,
+          1712
+        ]
+      },
+      "p7_pos448_b2_s1280_prefill": {
+        "receipt_sha256": "6b4ea1b37d4b1a7d7f2c261ebd2a5c864e925923c15a34527c70aa64cbe42450",
+        "commands": 0,
+        "kv_publications": 0,
+        "kv_visible_bytes": 0,
+        "macs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rank_jobs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "refresh": [
+          20184,
+          20184,
+          20184,
+          20184
+        ]
+      },
+      "p7_pos448_b2_s1280_serial": {
+        "receipt_sha256": "ae0c836beb2ce25dc10b8f484a5986b6893436103e30cdc052bcbc8e75bd541a",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          21998,
+          21998,
+          21998,
+          21998
+        ]
+      },
+      "p7_pos960_b1_s4032_cross_aw_d2": {
+        "receipt_sha256": "61d7af8d37a4ff7af3c0cdba5023a83ca5685915375319690517fb137acfd107",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          130980864,
+          130980864,
+          130973696,
+          130973696
+        ],
+        "rank_jobs": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "refresh": [
+          27326,
+          27326,
+          27326,
+          27326
+        ]
+      },
+      "p7_pos960_b1_s4032_cross_awpim": {
+        "receipt_sha256": "4c85eb3979ddcd78f45fe53adfc7868ed3ff9a4d3e0b8882bb422692b7b14dda",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          130980864,
+          130980864,
+          130973696,
+          130973696
+        ],
+        "rank_jobs": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "refresh": [
+          27392,
+          27392,
+          27392,
+          27392
+        ]
+      },
+      "p7_pos960_b1_s4032_cross_drb": {
+        "receipt_sha256": "a8212fb58c317ac033cf8908a57f20fce4091cf3710a0996f72a7c4c2230de12",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          130980864,
+          130980864,
+          130973696,
+          130973696
+        ],
+        "rank_jobs": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "refresh": [
+          26760,
+          26760,
+          26760,
+          26760
+        ]
+      },
+      "p7_pos960_b1_s4032_cross_legacy": {
+        "receipt_sha256": "4a5bdbb85a20091ee8ee8cb910ce05f2196f74a745885169a590740dae7132f0",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          130980864,
+          130980864,
+          130973696,
+          130973696
+        ],
+        "rank_jobs": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "refresh": [
+          27848,
+          27848,
+          27848,
+          27848
+        ]
+      },
+      "p7_pos960_b1_s4032_decode": {
+        "receipt_sha256": "0f333f345994f152612f353ef11f1d7bddfb4a2879b05d0dd8a3f2684ba10a9c",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          130980864,
+          130980864,
+          130973696,
+          130973696
+        ],
+        "rank_jobs": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "refresh": [
+          1806,
+          1806,
+          1806,
+          1806
+        ]
+      },
+      "p7_pos960_b1_s4032_prefill": {
+        "receipt_sha256": "f39c2b17396585aae3309a53c14397975f321f7e4dc11293741406ff1f7ad2e0",
+        "commands": 0,
+        "kv_publications": 0,
+        "kv_visible_bytes": 0,
+        "macs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rank_jobs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "refresh": [
+          26726,
+          26726,
+          26726,
+          26726
+        ]
+      },
+      "p7_pos960_b1_s4032_serial": {
+        "receipt_sha256": "b5560a0968ce5d4f4c25d59c1eaa61386db696ec8b3b558ba09820508dad4447",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          130980864,
+          130980864,
+          130973696,
+          130973696
+        ],
+        "rank_jobs": [
+          60,
+          60,
+          60,
+          60
+        ],
+        "refresh": [
+          28254,
+          28254,
+          28254,
+          28254
+        ]
+      },
+      "cal_m16_pos448_b1_s1280_cross_awpim": {
+        "receipt_sha256": "b6f228981b9cece6b2b3463848332274fe4dfe206a4461851cd6d1f81c707640",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          11672,
+          11672,
+          11672,
+          11672
+        ]
+      },
+      "cal_m16_pos448_b1_s1280_cross_drb": {
+        "receipt_sha256": "c66b4bd3aba5782656c392301de09d3f5d6f9d9c99bb7ef1f55c754275716daa",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          11374,
+          11374,
+          11374,
+          11374
+        ]
+      },
+      "cal_m16_pos448_b1_s1280_cross_legacy": {
+        "receipt_sha256": "0543ffe095bfee83e29df1a308e99010225c18b819a3d9a288536aa9674adf86",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          12386,
+          12386,
+          12386,
+          12386
+        ]
+      },
+      "cal_m16_pos448_b1_s1280_prefill": {
+        "receipt_sha256": "a25711dabffea0c2974d611b99fa2118c9a68c87ba6b9747885f4651226e3d3c",
+        "commands": 0,
+        "kv_publications": 0,
+        "kv_visible_bytes": 0,
+        "macs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rank_jobs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "refresh": [
+          11336,
+          11336,
+          11336,
+          11336
+        ]
+      },
+      "cal_m16_pos448_b1_s1280_serial": {
+        "receipt_sha256": "f568c606098c9d4487e8d59bfe4154be365372877856b37407b0e0da844699c3",
+        "commands": 30,
+        "kv_publications": 2,
+        "kv_visible_bytes": 4096,
+        "macs": [
+          121117696,
+          121117696,
+          121110528,
+          121110528
+        ],
+        "rank_jobs": [
+          53,
+          53,
+          53,
+          53
+        ],
+        "refresh": [
+          12720,
+          12720,
+          12720,
+          12720
+        ]
+      },
+      "cal_m32_pos448_b2_s1280_cross_awpim": {
+        "receipt_sha256": "48bf749f1a0e5849c960a819a2537fb05ef8fc701d1efe98d11267242ba4594c",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          14380,
+          14380,
+          14380,
+          14380
+        ]
+      },
+      "cal_m32_pos448_b2_s1280_cross_drb": {
+        "receipt_sha256": "f30cfdf8b8321d5389e04acdeecabf6eb5699cde45ca642e5a0d69321dd87308",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          13896,
+          13896,
+          13896,
+          13896
+        ]
+      },
+      "cal_m32_pos448_b2_s1280_cross_legacy": {
+        "receipt_sha256": "8662a3e96785e9c5b286008f4582d1b7096a4004375789d58ebec7dbcb44ae9a",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          14904,
+          14904,
+          14904,
+          14904
+        ]
+      },
+      "cal_m32_pos448_b2_s1280_prefill": {
+        "receipt_sha256": "8e09a195ae85a8ebeb85c18e7eb71338e88a1f125c55245ae74709268284e58e",
+        "commands": 0,
+        "kv_publications": 0,
+        "kv_visible_bytes": 0,
+        "macs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "rank_jobs": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "refresh": [
+          13934,
+          13934,
+          13934,
+          13934
+        ]
+      },
+      "cal_m32_pos448_b2_s1280_serial": {
+        "receipt_sha256": "625adc41d2a156f536f8d063d299d70311c369b604f43c0b8749174443cd254a",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          242235392,
+          242235392,
+          242221056,
+          242221056
+        ],
+        "rank_jobs": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "refresh": [
+          15588,
+          15588,
+          15588,
+          15588
+        ]
+      },
+      "cal_pos448_b4_s1280_cross_awpim": {
+        "receipt_sha256": "9b4cb900fe6f78069649ec0058221967d837a38e1ccb6fb7bec804b7e3d6a5e9",
+        "commands": 78,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          484470784,
+          484470784,
+          484442112,
+          484442112
+        ],
+        "rank_jobs": [
+          135,
+          135,
+          135,
+          135
+        ],
+        "refresh": [
+          21492,
+          21492,
+          21492,
+          21492
+        ]
+      },
+      "cal_pos448_b4_s1280_cross_drb": {
+        "receipt_sha256": "d9773c30abe2a5a33bef76a39cc4b5d155ce473f7768e0620819848cbeef8fa6",
+        "commands": 78,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          484470784,
+          484470784,
+          484442112,
+          484442112
+        ],
+        "rank_jobs": [
+          135,
+          135,
+          135,
+          135
+        ],
+        "refresh": [
+          20466,
+          20466,
+          20466,
+          20466
+        ]
+      },
+      "cal_pos448_b4_s1280_cross_legacy": {
+        "receipt_sha256": "8db56edbcb208c80a5566c00203d342251e82e2606554a58b3e719638eefdc45",
+        "commands": 78,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          484470784,
+          484470784,
+          484442112,
+          484442112
+        ],
+        "rank_jobs": [
+          135,
+          135,
+          135,
+          135
+        ],
+        "refresh": [
+          21978,
+          21978,
+          21978,
+          21978
+        ]
+      },
+      "cal_pos448_b4_s1280_decode": {
+        "receipt_sha256": "8c7ee649ad4509ca8b4f564e6df0c836985110c48cf2ac809a01b22f2d1763fa",
+        "commands": 78,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          484470784,
+          484470784,
+          484442112,
+          484442112
+        ],
+        "rank_jobs": [
+          135,
+          135,
+          135,
+          135
+        ],
+        "refresh": [
+          3606,
+          3606,
+          3606,
+          3606
+        ]
+      },
+      "cal_pos448_b4_s1280_serial": {
+        "receipt_sha256": "fc05f4557812707351774ac3dddeb043405e3e2ab9447a24113757565491aae6",
+        "commands": 78,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          484470784,
+          484470784,
+          484442112,
+          484442112
+        ],
+        "rank_jobs": [
+          135,
+          135,
+          135,
+          135
+        ],
+        "refresh": [
+          24028,
+          24028,
+          24028,
+          24028
+        ]
+      },
+      "cal_pos960_b1_s4032_db4_cross_awpim": {
+        "receipt_sha256": "de153e0476802139a06acfd23e10e46a704ee5a3328a9e5254cbebf8f548f910",
+        "commands": 120,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          523923456,
+          523923456,
+          523894784,
+          523894784
+        ],
+        "rank_jobs": [
+          240,
+          240,
+          240,
+          240
+        ],
+        "refresh": [
+          29366,
+          29366,
+          29366,
+          29366
+        ]
+      },
+      "cal_pos960_b1_s4032_db4_cross_drb": {
+        "receipt_sha256": "e0d714520160e0bf0a52ba15ee665716d8f08f0c813fac60493e5b6f068c8373",
+        "commands": 120,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          523923456,
+          523923456,
+          523894784,
+          523894784
+        ],
+        "rank_jobs": [
+          240,
+          240,
+          240,
+          240
+        ],
+        "refresh": [
+          26772,
+          26772,
+          26772,
+          26772
+        ]
+      },
+      "cal_pos960_b1_s4032_db4_cross_legacy": {
+        "receipt_sha256": "b13acd70788eda1ed5acea7e05244485a0f1ac8a9429f5b6b0c0e751978db53f",
+        "commands": 120,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          523923456,
+          523923456,
+          523894784,
+          523894784
+        ],
+        "rank_jobs": [
+          240,
+          240,
+          240,
+          240
+        ],
+        "refresh": [
+          29668,
+          29668,
+          29668,
+          29668
+        ]
+      },
+      "cal_pos960_b1_s4032_db4_serial": {
+        "receipt_sha256": "e64dc1da8772587e2d0546ff6ecf023297e109fd341d6792335b8a37fac71a05",
+        "commands": 120,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          523923456,
+          523923456,
+          523894784,
+          523894784
+        ],
+        "rank_jobs": [
+          240,
+          240,
+          240,
+          240
+        ],
+        "refresh": [
+          33684,
+          33684,
+          33684,
+          33684
+        ]
+      },
+      "cal_pos960_b2_s4032_cross_awpim": {
+        "receipt_sha256": "dfa7ecc0572aa994bd4afdedc461abbc35e3c369e93dcf6fd600efd13de1d9c1",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          261961728,
+          261961728,
+          261947392,
+          261947392
+        ],
+        "rank_jobs": [
+          92,
+          92,
+          92,
+          92
+        ],
+        "refresh": [
+          27272,
+          27272,
+          27272,
+          27272
+        ]
+      },
+      "cal_pos960_b2_s4032_cross_drb": {
+        "receipt_sha256": "c66a71308b9c9ed2310906fc22f7b065ba36629f8f406eba22882679a6efa018",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          261961728,
+          261961728,
+          261947392,
+          261947392
+        ],
+        "rank_jobs": [
+          92,
+          92,
+          92,
+          92
+        ],
+        "refresh": [
+          26604,
+          26604,
+          26604,
+          26604
+        ]
+      },
+      "cal_pos960_b2_s4032_cross_legacy": {
+        "receipt_sha256": "e49884b2c8bf7f37b3b088425e338a09c02d190b03cd57decf28d20067df7a92",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          261961728,
+          261961728,
+          261947392,
+          261947392
+        ],
+        "rank_jobs": [
+          92,
+          92,
+          92,
+          92
+        ],
+        "refresh": [
+          27428,
+          27428,
+          27428,
+          27428
+        ]
+      },
+      "cal_pos960_b2_s4032_decode": {
+        "receipt_sha256": "3a841ba1eed64f87d19b36b534aa5f5cd82175b406fa1db5e4836dcbdbdd35d2",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          261961728,
+          261961728,
+          261947392,
+          261947392
+        ],
+        "rank_jobs": [
+          92,
+          92,
+          92,
+          92
+        ],
+        "refresh": [
+          2580,
+          2580,
+          2580,
+          2580
+        ]
+      },
+      "cal_pos960_b2_s4032_serial": {
+        "receipt_sha256": "3a0188688e49e0417afde99385d3f6e945f904356210b2adfe1e5d0883f60dcd",
+        "commands": 46,
+        "kv_publications": 4,
+        "kv_visible_bytes": 8192,
+        "macs": [
+          261961728,
+          261961728,
+          261947392,
+          261947392
+        ],
+        "rank_jobs": [
+          92,
+          92,
+          92,
+          92
+        ],
+        "refresh": [
+          29150,
+          29150,
+          29150,
+          29150
+        ]
+      },
+      "rep_full_t4_f8_pos448_b2_s1280_db4_cross": {
+        "receipt_sha256": "dc59771859beede9fdffd0d87257c9d5ab4ceba3cdd2ee03f5a6977d132fbf0a",
+        "commands": 184,
+        "kv_publications": 16,
+        "kv_visible_bytes": 32768,
+        "macs": [
+          0,
+          0,
+          1937825792,
+          1937825792
+        ],
+        "rank_jobs": [
+          0,
+          0,
+          368,
+          368
+        ],
+        "refresh": [
+          30600,
+          30600,
+          30600,
+          30600
+        ]
+      },
+      "rep_full_t4_f8_pos960_b1_s4032_db4_cross": {
+        "receipt_sha256": "29f156196bf3822a6289f9aa08a7f97bb51ca103146e6c96a2b3f8054de54c68",
+        "commands": 120,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          0,
+          0,
+          1047818240,
+          1047818240
+        ],
+        "rank_jobs": [
+          0,
+          0,
+          240,
+          240
+        ],
+        "refresh": [
+          36964,
+          36964,
+          36964,
+          36964
+        ]
+      },
+      "rep_ghalf_t4_f8_pos448_b2_s1280_db4_cross": {
+        "receipt_sha256": "929fe915a7d69c84da52e1e0219f748560f57c701ec3b94314cab5ea7247dda4",
+        "commands": 184,
+        "kv_publications": 16,
+        "kv_visible_bytes": 32768,
+        "macs": [
+          968912896,
+          968912896,
+          968912896,
+          968912896
+        ],
+        "rank_jobs": [
+          184,
+          184,
+          184,
+          184
+        ],
+        "refresh": [
+          32396,
+          32396,
+          32396,
+          32396
+        ]
+      },
+      "rep_ghalf_t4_f8_pos960_b1_s4032_db4_cross": {
+        "receipt_sha256": "0136e89fff8d392ef18f613699027062c88e0392d63a120bfd0ff6266a4a61a0",
+        "commands": 120,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          523909120,
+          523909120,
+          523909120,
+          523909120
+        ],
+        "rank_jobs": [
+          120,
+          120,
+          120,
+          120
+        ],
+        "refresh": [
+          39028,
+          39028,
+          39028,
+          39028
+        ]
+      },
+      "rep_sel_l1_t4_f8_pos448_b2_s1280_db4_cross": {
+        "receipt_sha256": "98537b2654a52b1198ef34129e3b6830350df80696dffc9b75577644b9580483",
+        "commands": 184,
+        "kv_publications": 16,
+        "kv_visible_bytes": 32768,
+        "macs": [
+          968912896,
+          968912896,
+          968912896,
+          968912896
+        ],
+        "rank_jobs": [
+          184,
+          184,
+          184,
+          184
+        ],
+        "refresh": [
+          35980,
+          35980,
+          35980,
+          35980
+        ]
+      },
+      "rep_sel_l1_t4_f8_pos960_b1_s4032_db4_cross": {
+        "receipt_sha256": "375d5f8b47c93e798ce4c812bcee59d7f1c766b79dcbde5a5141769da1a63068",
+        "commands": 120,
+        "kv_publications": 8,
+        "kv_visible_bytes": 16384,
+        "macs": [
+          523909120,
+          523909120,
+          523909120,
+          523909120
+        ],
+        "rank_jobs": [
+          120,
+          120,
+          120,
+          120
+        ],
+        "refresh": [
+          42592,
+          42592,
+          42592,
+          42592
+        ]
+      },
+      "rep_shared_pos448_b2_s1280_db4_cross_awpim": {
+        "receipt_sha256": "185b5e9c218b1ad0e2fa2971ed015cbabfa51cc9548a4b3f7fca1fa28cbc87d4",
+        "commands": 184,
+        "kv_publications": 16,
+        "kv_visible_bytes": 32768,
+        "macs": [
+          968941568,
+          968941568,
+          968884224,
+          968884224
+        ],
+        "rank_jobs": [
+          324,
+          324,
+          324,
+          324
+        ],
+        "refresh": [
+          23434,
+          23434,
+          23434,
+          23434
+        ]
+      },
+      "rep_shared_pos448_b2_s1280_db4_cross_drb": {
+        "receipt_sha256": "a4d6bca88cd86ea39a8d3cdd876695fc8747a3a82ba796ac72f6f2d63f2590e3",
+        "commands": 184,
+        "kv_publications": 16,
+        "kv_visible_bytes": 32768,
+        "macs": [
+          968941568,
+          968941568,
+          968884224,
+          968884224
+        ],
+        "rank_jobs": [
+          324,
+          324,
+          324,
+          324
+        ],
+        "refresh": [
+          20726,
+          20726,
+          20726,
+          20726
+        ]
+      },
+      "rep_shared_pos448_b2_s1280_db4_cross_legacy": {
+        "receipt_sha256": "a7238d585568669fe3dac1e97c81c8ae78b3eab4be874dfaded27f0abd1df139",
+        "commands": 184,
+        "kv_publications": 16,
+        "kv_visible_bytes": 32768,
+        "macs": [
+          968941568,
+          968941568,
+          968884224,
+          968884224
+        ],
+        "rank_jobs": [
+          324,
+          324,
+          324,
+          324
+        ],
+        "refresh": [
+          24362,
+          24362,
+          24362,
+          24362
+        ]
+      },
+      "rep_shared_pos448_b2_s1280_db4_serial": {
+        "receipt_sha256": "59a955c19f39856cdbc17915fcb5befe73bd0ba66dc142410a08cd6edf7100f1",
+        "commands": 184,
+        "kv_publications": 16,
+        "kv_visible_bytes": 32768,
+        "macs": [
+          968941568,
+          968941568,
+          968884224,
+          968884224
+        ],
+        "rank_jobs": [
+          324,
+          324,
+          324,
+          324
+        ],
+        "refresh": [
+          27008,
+          27008,
+          27008,
+          27008
+        ]
+      }
+    }
+  }
+}

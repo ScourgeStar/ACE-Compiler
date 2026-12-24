@@ -1,0 +1,295 @@
+{
+  "scope": "Proposed measurements only. Serial K4 analytical queue, train rows [1200,1400).",
+  "slots": 79,
+  "sources": {
+    "code": {
+      "rows": [
+        1200,
+        1400
+      ],
+      "sha256": "2b7cef761953b6cb75ef1879a9388257f87eebac71eda335b62d6eef800db745",
+      "rps": [
+        0.016,
+        0.024,
+        0.032
+      ]
+    },
+    "conv": {
+      "rows": [
+        1200,
+        1400
+      ],
+      "sha256": "5717de308f759786cfcafcbd5a43fa5726000a12bc7281f4487c4553a846dd2e",
+      "rps": [
+        0.024,
+        0.036,
+        0.048
+      ]
+    }
+  },
+  "windows": 55478,
+  "bins": 68,
+  "nonuniform_kv_windows": 20667,
+  "top12_windows": 42015,
+  "priority": [
+    {
+      "m": 64,
+      "batch": 1,
+      "pos_band": [
+        448,
+        1024
+      ],
+      "max_kv_band": [
+        1024,
+        2048
+      ],
+      "occurrences": 8389,
+      "pos": 704,
+      "valid": 64,
+      "layer": 0,
+      "input_kv": [
+        1246
+      ],
+      "gate": true,
+      "uniform_kv": true
+    },
+    {
+      "m": 64,
+      "batch": 2,
+      "pos_band": [
+        448,
+        1024
+      ],
+      "max_kv_band": [
+        1024,
+        2048
+      ],
+      "occurrences": 7679,
+      "pos": 704,
+      "valid": 64,
+      "layer": 24,
+      "input_kv": [
+        1142,
+        1308
+      ],
+      "gate": true,
+      "uniform_kv": false
+    },
+    {
+      "m": 64,
+      "batch": 2,
+      "pos_band": [
+        128,
+        448
+      ],
+      "max_kv_band": [
+        1024,
+        2048
+      ],
+      "occurrences": 5557,
+      "pos": 256,
+      "valid": 64,
+      "layer": 0,
+      "input_kv": [
+        1116,
+        1287
+      ],
+      "gate": true,
+      "uniform_kv": false
+    },
+    {
+      "m": 64,
+      "batch": 1,
+      "pos_band": [
+        128,
+        448
+      ],
+      "max_kv_band": [
+        1024,
+        2048
+      ],
+      "occurrences": 5117,
+      "pos": 256,
+      "valid": 64,
+      "layer": 0,
+      "input_kv": [
+        1211
+      ],
+      "gate": true,
+      "uniform_kv": true
+    },
+    {
+      "m": 64,
+      "batch": 1,
+      "pos_band": [
+        1024,
+        2048
+      ],
+      "max_kv_band": [
+        1024,
+        2048
+      ],
+      "occurrences": 4277,
+      "pos": 1280,
+      "valid": 64,
+      "layer": 24,
+      "input_kv": [
+        1302
+      ],
+      "gate": true,
+      "uniform_kv": true
+    },
+    {
+      "m": 64,
+      "batch": 1,
+      "pos_band": [
+        0,
+        128
+      ],
+      "max_kv_band": [
+        1024,
+        2048
+      ],
+      "occurrences": 2708,
+      "pos": 0,
+      "valid": 64,
+      "layer": 0,
+      "input_kv": [
+        1219
+      ],
+      "gate": false,
+      "uniform_kv": true
+    },
+    {
+      "m": 64,
+      "batch": 2,
+      "pos_band": [
+        0,
+        128
+      ],
+      "max_kv_band": [
+        1024,
+        2048
+      ],
+      "occurrences": 2069,
+      "pos": 64,
+      "valid": 64,
+      "layer": 20,
+      "input_kv": [
+        1100,
+        1271
+      ],
+      "gate": false,
+      "uniform_kv": false
+    },
+    {
+      "m": 64,
+      "batch": 1,
+      "pos_band": [
+        0,
+        128
+      ],
+      "max_kv_band": [
+        3072,
+        4096
+      ],
+      "occurrences": 1430,
+      "pos": 0,
+      "valid": 64,
+      "layer": 0,
+      "input_kv": [
+        4038
+      ],
+      "gate": false,
+      "uniform_kv": true
+    },
+    {
+      "m": 64,
+      "batch": 1,
+      "pos_band": [
+        0,
+        128
+      ],
+      "max_kv_band": [
+        2048,
+        3072
+      ],
+      "occurrences": 1419,
+      "pos": 0,
+      "valid": 64,
+      "layer": 0,
+      "input_kv": [
+        2433
+      ],
+      "gate": false,
+      "uniform_kv": true
+    },
+    {
+      "m": 64,
+      "batch": 3,
+      "pos_band": [
+        128,
+        448
+      ],
+      "max_kv_band": [
+        1024,
+        2048
+      ],
+      "occurrences": 1181,
+      "pos": 256,
+      "valid": 64,
+      "layer": 24,
+      "input_kv": [
+        432,
+        1238,
+        1118
+      ],
+      "gate": true,
+      "uniform_kv": false
+    },
+    {
+      "m": 64,
+      "batch": 1,
+      "pos_band": [
+        128,
+        448
+      ],
+      "max_kv_band": [
+        3072,
+        4096
+      ],
+      "occurrences": 1109,
+      "pos": 256,
+      "valid": 64,
+      "layer": 8,
+      "input_kv": [
+        4024
+      ],
+      "gate": true,
+      "uniform_kv": true
+    },
+    {
+      "m": 64,
+      "batch": 3,
+      "pos_band": [
+        0,
+        128
+      ],
+      "max_kv_band": [
+        1024,
+        2048
+      ],
+      "occurrences": 1080,
+      "pos": 0,
+      "valid": 64,
+      "layer": 0,
+      "input_kv": [
+        1035,
+        1155,
+        1321
+      ],
+      "gate": false,
+      "uniform_kv": false
+    }
+  ]
+}
