@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Verify gem5 Patch 0016: sub-quantum refresh packing, cacheable-IO coherence,
 Depth-64 async command ring, batched multi-vector GEMV, GQA multi-vector QK/PV,
@@ -281,7 +282,7 @@ def main():
         work = Path(tmp)
         guest = work / "ring_guest"
         subprocess.run([
-            "gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+            os.environ.get("ACE_X86_CC", "gcc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
             "-static", "-no-pie", "-DACE_GEM5_DOORBELL",
             "-DACE_DOORBELL_VA=0x2000000000ULL", "-I", str(ROOT / "include"),
             str(ROOT / "runtime/ace_doorbell.c"), "-x", "c", "-", "-o", str(guest),

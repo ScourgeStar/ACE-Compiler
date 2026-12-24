@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Check patch 0014 against hand-counted DDR5 placements in gem5 X86 O3."""
 
@@ -95,7 +96,7 @@ def expected(dram, jobs, all_banks, lanes, stage_ns, fence_ns):
 
 def check(simulator, work):
     guest = work / "detail"
-    subprocess.run(["gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+    subprocess.run([os.environ.get("ACE_X86_CC", "gcc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
                     "-static", "-no-pie", "-DACE_GEM5_DOORBELL", "-I", ROOT / "include",
                     ROOT / "runtime/ace_doorbell.c", ROOT / "runtime/ace_addressed_pim.c",
                     "-x", "c", "-", "-o", guest], input=GUEST, text=True, check=True)

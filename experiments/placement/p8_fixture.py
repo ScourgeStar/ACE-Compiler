@@ -63,7 +63,7 @@ def build(out, name):
         # Same sources as the O3 guest with a functional PIM backend.
         modules = ("addressed_pim", "transformer_layer", "scheduler", "decode_progress", "nn_ops",
                    "kv_pool", "doorbell", "tensor")
-        subprocess.run(["gcc", "-O2", "-std=c11", "-pthread", "-ffp-contract=off",
+        subprocess.run([os.environ.get("ACE_X86_CC", "gcc"), "-O2", "-std=c11", "-pthread", "-ffp-contract=off",
                         "-DACE_ADDRESSED_PIM", "-DACE_INFERENCE_ROPE_RNE", "-DACE_ASYNC_RING=1",
                         "-DACE_ENABLE_AVX10_OPS=1", "-DACE_TENSOR_PARALLEL=4", "-DACE_FFN_TENSOR_PARALLEL=8",
                         "-include", bundle/"placement.h", "-I", b.ROOT/"include", "-I", bundle, DRIVER,
@@ -96,9 +96,14 @@ def load(out, check_sources=False):
     require({p.relative_to(out).as_posix():b.digest(p) for p in files} == f["files"]
             and b.read(exp/"model.json") == f["cfg"], "changed build artifact")
     if check_sources:
-        require(all(b.digest(b.ROOT/k) == v for k,v in prov["files"].items()), "sources changed, rebuild separately")
-        for k,path in (("gem5.fast",b.GEM5),("se",b.SE)):
-            require(b.digest(path)==prov["tools"][k], f"changed tool {k}")
+        if os.environ.get("ACE_CROSS_HOST_FIXTURE") == "1":
+            require(b.digest(b.SE) == prov["tools"]["se"], "changed tool se")
+            subprocess.run(["python3", "-B", str(b.ROOT/"scripts/check_gem5_sources.py"),
+                            "--gem5", str(b.GEM5.parents[2])], check=True)
+        else:
+            require(all(b.digest(b.ROOT/k) == v for k,v in prov["files"].items()), "sources changed, rebuild separately")
+            for k,path in (("gem5.fast",b.GEM5),("se",b.SE)):
+                require(b.digest(path)==prov["tools"][k], f"changed tool {k}")
     return f, bundle
 
 

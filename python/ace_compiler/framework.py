@@ -171,27 +171,30 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         f"#define ACE_TIED {int(cfg['tie_word_embeddings'])}\n", encoding="ascii")
     modules = ("queue", "graph", "inference", "addressed_pim", "transformer_layer",
                "scheduler", "decode_progress", "nn_ops", "kv_pool", "doorbell")
-    base = ["gcc", "-O2", "-std=c11", "-pthread", "-ffp-contract=off", "-DACE_ADDRESSED_PIM",
-            "-DACE_INFERENCE_ROPE_RNE", "-DACE_EXECUTION_GRAPH",
-            "-I", ROOT / "include", "-I", out, ROOT / "tools/ace-run/main.c",
-            ROOT / "tools/ace-run/live.c", ROOT / "tools/ace-run/replay.c",
-            *(ROOT / f"runtime/ace_{name}.c" for name in modules)]
+    host_cc = os.environ.get("ACE_HOST_CC", "gcc")
+    x86_cc = os.environ.get("ACE_X86_CC", "gcc")
+    common_flags = ["-O2", "-std=c11", "-pthread", "-ffp-contract=off", "-DACE_ADDRESSED_PIM",
+                    "-DACE_INFERENCE_ROPE_RNE", "-DACE_EXECUTION_GRAPH",
+                    "-I", ROOT / "include", "-I", out, ROOT / "tools/ace-run/main.c",
+                    ROOT / "tools/ace-run/live.c", ROOT / "tools/ace-run/replay.c",
+                    *(ROOT / f"runtime/ace_{name}.c" for name in modules)]
     if weights:
-        base.extend(["-include", out / "placement.h"])
+        common_flags.extend(["-include", out / "placement.h"])
     if fast_runtime:
-        base.append("-DACE_ASYNC_RING=1")
+        common_flags.append("-DACE_ASYNC_RING=1")
     if pim_lm_head:
-        base.append("-DACE_PIM_LM_HEAD=1")
+        common_flags.append("-DACE_PIM_LM_HEAD=1")
     if decode_micro_batch:
-        base.append(f"-DACE_DECODE_MICRO_BATCH={decode_micro_batch}")
-    subprocess.run([*base, "-DACE_HOST_REFERENCE", ROOT / "tools/ace-run/host.c",
+        common_flags.append(f"-DACE_DECODE_MICRO_BATCH={decode_micro_batch}")
+    subprocess.run([host_cc, *common_flags, "-DACE_HOST_REFERENCE", ROOT / "tools/ace-run/host.c",
                     "-lm", "-o", out / "ace-host"], check=True)
+    base = [x86_cc, *common_flags]
     accel_flags = []
     accel_objs = []
     if fast_runtime:
         avx_obj = out / "ace_nn_ops_avx10.o"
         subprocess.run([
-            "gcc", "-O3", "-std=c11", "-ffp-contract=off",
+            x86_cc, "-O3", "-std=c11", "-ffp-contract=off",
             "-mavx512f", "-mno-avx512bw", "-mno-avx512vl", "-mno-avx512dq",
             *(f"-ffixed-xmm{i}" for i in range(16, 32)),
             "-fno-tree-vectorize", "-I", ROOT / "include", "-c",
@@ -978,14 +981,24 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     if fast_zero_weights:
         report.update(source="zero-timing", timing_only=True)
     require(engine != "host" or "graph_version" in manifest, "host needs a current bundle")
-    reference_engine = "host" if engine == "host" else "sde"
-    runs = [(reference_engine, policy)]
-    if verify:
-        runs.append((reference_engine, "serial" if policy == "cross" else "cross"))
-    if engine == "gem5":
-        runs.append(("gem5", policy))
+    has_sde = bool(os.environ.get("ACE_SDE"))
+    if engine == "gem5" and not has_sde:
+        runs = [("gem5", policy)]
+        if verify:
+            other = "serial" if policy == "cross" else "cross"
+            if other != policy:
+                runs.append(("gem5", other))
         report["simulator_sha256"] = digest(simulator)
         report["max_ticks"] = max_ticks
+    else:
+        reference_engine = "host" if engine == "host" else "sde"
+        runs = [(reference_engine, policy)]
+        if verify:
+            runs.append((reference_engine, "serial" if policy == "cross" else "cross"))
+        if engine == "gem5":
+            runs.append(("gem5", policy))
+            report["simulator_sha256"] = digest(simulator)
+            report["max_ticks"] = max_ticks
     reference = None
     mode_map = {"cross": 0, "serial": 1, "adaptive": 2}
     for backend, mode in runs:

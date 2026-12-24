@@ -1,3 +1,4 @@
+import os
 """P6 Qwen2.5-7B 2-Layer Performance Optimization Benchmark Runner.
 
 Measures zero-weight gem5 O3 fixtures at Qwen2.5-7B dimensions (889 MiB projections)
@@ -76,7 +77,7 @@ def build_drivers(root, cfg_path, names):
                     b / "tensor_m64.o", avx_obj]
             tp_flags = [f"-DACE_TENSOR_PARALLEL={tp}", f"-DACE_FFN_TENSOR_PARALLEL={ftp}"]
             cmd = [
-                "gcc", "-O2", "-std=c11", "-pthread", "-static", "-ffp-contract=off",
+                os.environ.get("ACE_X86_CC", "gcc"), "-O2", "-std=c11", "-pthread", "-static", "-ffp-contract=off",
                 "-DACE_ADDRESSED_PIM", "-DACE_INFERENCE_ROPE_RNE",
                 "-DACE_ASYNC_RING=1", "-DACE_ENABLE_AVX10_OPS=1",
                 "-DACE_GEM5_DOORBELL", f"-DACE_DOORBELL_VA={WIDE_DOORBELL}ULL",

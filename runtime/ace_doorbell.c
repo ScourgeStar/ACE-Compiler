@@ -5,6 +5,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__x86_64__)
+#define ACE_CPU_PAUSE() __asm__ __volatile__("pause")
+#elif defined(__aarch64__)
+#define ACE_CPU_PAUSE() __asm__ __volatile__("yield" ::: "memory")
+#else
+#define ACE_CPU_PAUSE() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#endif
+#if defined(__x86_64__)
+#define ACE_STORE_FENCE() __asm__ __volatile__("sfence" ::: "memory")
+#else
+#define ACE_STORE_FENCE() __atomic_thread_fence(__ATOMIC_RELEASE)
+#endif
+
 #define REG_MN          0x00
 #define REG_KELEM       0x08
 #define REG_CHRANK      0x10
@@ -102,7 +115,7 @@ uint64_t ace_pim_wait_channels(uint32_t ch_mask) {
     uint64_t t0 = ace_hw_cur_tick();
     while ((mmio_read64(REG_STATUS) & (uint64_t)ch_mask) != 0ULL) {
         for (volatile int k = 0; k < 128; ++k) {
-            __asm__ __volatile__("pause");
+            ACE_CPU_PAUSE();
         }
     }
     uint64_t t1 = ace_hw_cur_tick();
@@ -110,6 +123,6 @@ uint64_t ace_pim_wait_channels(uint32_t ch_mask) {
 }
 
 void ace_kv_publish_fence(uint64_t token_tag) {
-    __asm__ __volatile__("sfence" ::: "memory");
+    ACE_STORE_FENCE();
     mmio_write64(REG_KV_FENCE, token_tag);
 }

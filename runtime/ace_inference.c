@@ -1,5 +1,12 @@
 #define _POSIX_C_SOURCE 200112L
 #include "ace/Runtime/ace_inference.h"
+#if defined(__x86_64__)
+#define ACE_CPU_PAUSE() __asm__ __volatile__("pause")
+#elif defined(__aarch64__)
+#define ACE_CPU_PAUSE() __asm__ __volatile__("yield" ::: "memory")
+#else
+#define ACE_CPU_PAUSE() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#endif
 #include "ace/Runtime/ace_phase.h"
 #include "ace/Runtime/ace_tensor.h"
 
@@ -746,7 +753,7 @@ static void *pre_worker_main(void *arg) {
             for (unsigned sp = 0; sp < ACE_BARRIER_SPIN_LIMIT; ++sp) {
                 st = atomic_load_explicit(&s->pre_state_a, memory_order_acquire);
                 if ((st >> 16) != seen) break;
-                __asm__ __volatile__("pause");
+                ACE_CPU_PAUSE();
             }
             if ((st >> 16) == seen) {
                 pthread_mutex_lock(&s->pre_mu);
@@ -899,7 +906,7 @@ static void dispatch_phase(session_t *s, unsigned threads, int phase) {
         for (unsigned sp = 0; sp < ACE_BARRIER_SPIN_LIMIT; ++sp) {
             if (atomic_load_explicit(&s->pre_done_a, memory_order_acquire) >= active)
                 return;
-            __asm__ __volatile__("pause");
+            ACE_CPU_PAUSE();
         }
         pthread_mutex_lock(&s->pre_mu);
         atomic_store_explicit(&s->pre_main_sleeping, 1, memory_order_seq_cst);

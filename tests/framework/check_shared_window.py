@@ -1,3 +1,4 @@
+import os
 """Check shared BF16 panels and physically separated layers with gem5 patch 0015."""
 import argparse
 import configparser
@@ -82,7 +83,7 @@ int main(int argc, char **argv) {
 
 def check(sim, out):
     guest = out/"guest"
-    subprocess.run(["gcc", "-O2", "-std=c11", "-static", "-no-pie", "-I", ROOT/"include",
+    subprocess.run([os.environ.get("ACE_X86_CC", "gcc"), "-O2", "-std=c11", "-static", "-no-pie", "-I", ROOT/"include",
                     "-DACE_GEM5_DOORBELL", "-DACE_DOORBELL_VA=0x2000000000ULL",
                     ROOT/"runtime/ace_doorbell.c", "-x", "c", "-", "-o", guest],
                    text=True, input=GUEST, check=True)

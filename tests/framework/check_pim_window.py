@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Exercise the gem5 operand window with a standalone sparse x86 guest."""
 
@@ -133,7 +134,7 @@ def check(simulator, work):
     guests = {False: work / "legacy", True: work / "high"}
     for high, guest in guests.items():
         flags = ["-DACE_DOORBELL_VA=0x2000000000ULL"] if high else []
-        subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-static",
+        subprocess.run([os.environ.get("ACE_X86_CC", "gcc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-static",
                         "-no-pie", "-O2", "-DACE_GEM5_DOORBELL", *flags, "-I", ROOT / "include",
                         ROOT / "runtime/ace_doorbell.c", ROOT / "runtime/ace_addressed_pim.c",
                         "-x", "c", "-", "-o", guest], input=GUEST, text=True, check=True)

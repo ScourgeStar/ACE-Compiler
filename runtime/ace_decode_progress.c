@@ -1,5 +1,12 @@
 #define _POSIX_C_SOURCE 200112L
 #include "ace/Runtime/ace_addressed_pim.h"
+#if defined(__x86_64__)
+#define ACE_CPU_PAUSE() __asm__ __volatile__("pause")
+#elif defined(__aarch64__)
+#define ACE_CPU_PAUSE() __asm__ __volatile__("yield" ::: "memory")
+#else
+#define ACE_CPU_PAUSE() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#endif
 
 #include <math.h>
 #include <sched.h>
@@ -288,7 +295,7 @@ static void ring_wait_phase_gate(ace_decode_batch_t *batch, int is_kv_op) {
     const unsigned yield_lim = ctrl ? ctrl->spin_yield_limit : 4096u;
     unsigned spins = 0u;
     while (__atomic_load_n(gate, __ATOMIC_ACQUIRE) == 0u) {
-        __asm__ __volatile__("pause");
+        ACE_CPU_PAUSE();
         ++spins;
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
         if (ctrl && !ctrl->static_mode && (spins & 31u) == 0u) {
