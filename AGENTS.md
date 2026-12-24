@@ -8,25 +8,25 @@ Read this file in full before modifying any `ACE-Compiler` pass, runtime ABI, be
 
 - **Core Research Thesis**: Design an MLIR/LLVM compiler and heterogeneous execution pipeline for **x86 ACE (CPU matrix engine) Prefill GEMM + DDR DIMM-level PIM Decode GEMV** on a shared DDR memory system.
 - **Primary PIM Platform**: **DDR DIMM-based PIM** (DDR4/DDR5 DIMMs with rank / bank-group PIM units sharing host DDR channels and controllers), matching our x86 DDR experimental environment. (LPDDR chip-level PIM is treated only as an optional sensitivity discussion.)
-- **Experimental Determination of Pipelining Mode**: Do **not** hardcode a single pipelining assumption. Implement and compare candidate causally legal pipelining modes—(A) Cross-Request Chunked-Prefill + PIM-Decode, (B) Sub-Batch Layer-Interleaved, and (C) Single-Prompt Chunked-Prefill + Online PIM-Layout KV Handoff—using cycle-accurate calibration and trace replay to establish each mode's optimal operating regime.
+- **Paper direction**. Cross-request chunked ACE Prefill and DIMM-PIM Decode are the main pipeline. A ready request may Decode while a different request prefills. Keep the serial and immediate concurrent controls. Sub-batch interleaving is an alternative control. Single-prompt KV handoff measures a different effect and never licenses early sampling.
 - **AMX-Inspired Compiler Path**: Follow proven Intel AMX compiler/LLM design patterns (MLIR/LLVM progressive lowering, `tilecfg` hoisting, `4×2` / `2×4` register blocking across `T0..T7`, fused epilogue layout conversion à la HiNa-MoE/PIMnast, and shape/contention-aware dispatch à la KTransformers/InfAMAX/Cinm/ComPASS).
 - **Precision**: Start with **BF16 inputs + FP32 accumulation** on the CPU ACE path (`TOP2BF16PS`), with **INT8 (`TOP4BSSD`)** as generality check. Document DDR DIMM-PIM arithmetic precision and command granularity explicitly in every configuration.
 - **Archived Legacy Work**: Earlier MoE route-prefetching, `ACE-BSR` sparse sub-block, `ACE-SMS`, and `AceSGPrefetcher` artifacts are archived under `archive/legacy-moe-sparse-prefetch/`. Do **not** build new main-path features on those legacy files.
 - **Target publication window**. Aim for ACM TACO or IEEE TC (CCF A). The internal freeze is May 31, 2027 and the internal submission target is June 30, 2027. An external fixed journal deadline is still unconfirmed. The [2027 CASES track](https://esweek.org/cases_cfp/) leads to TECS (CCF B).
 
-See [the research plan](docs/RESEARCH_PLAN.md) for causal boundaries, experiment priorities and the handoff between framework and performance work. Start with [P7.1 validation](experiments/placement/P71_VALIDATION.md) before extending the P7 results.
+See [the research plan](docs/RESEARCH_PLAN.md) for causal boundaries. Start framework and optimization work from [P8](experiments/placement/P8_HANDOFF.md). Codex maintains the baseline, experimental design, verification and analysis. Antigravity works in a separate checkout and captures new candidates in new directories.
 
 ---
 
 ## 2. Verified Remote Server & Toolchain Map (`ssh 13950hx`)
 
-All compilation, functional emulation, and cycle-accurate O3 simulations run on SSH host **`13950hx`** (24-core / 32-thread Intel i9-13950HX, 30 GiB DDR RAM, 791 GiB free disk, Ubuntu Linux 7.0, `gcc 15.2.0`, `Python 3.14.4`). Source `scripts/env_13950hx.sh` to load all paths:
+Compilation, functional emulation and O3 simulations run on SSH host **`13950hx`** (8 P + 16 E cores, 32 logical CPUs, 30 GiB RAM). Source `scripts/framework_env.sh`. The P8 launcher detects physical cores and available memory, with a maximum of one gem5 process per physical core in a campaign. Check other campaigns before choosing concurrency. The host topology is independent of the nine simulated O3 cores.
 
 | Component | Verified Path on `13950hx` | Notes / Required Flags |
 | :--- | :--- | :--- |
 | **ACE-Compiler Repo** | `/home/scourgestar/workspace/ACE-Compiler` | Git repo synced with `ScourgeStar/ACE-Compiler` |
 | **Active gem5 tree** | `~/workspace/gem5` | Local changes on `ace-v1-lscd` at P7.1 verification. Check against base `9d368896ce11` and patches 0001–0018 with `scripts/check_gem5_sources.py`. Preserve the working tree. |
-| **Current O3 runner** | `~/workspace/gem5/build/X86/gem5.fast` | Use `sim/se_ace_pim.py` for addressed DDR5-PIM experiments. Record the binary identity and use `taskset -c 16-31` on this host for reproduction. |
+| **Current O3 runner** | `~/workspace/gem5/build/X86/gem5.fast` | Use `sim/se_ace_pim.py` for addressed DDR5-PIM. Record binary identity. The previous E-core restriction applies only when reproducing historical host placement. |
 | **Prebuilt `gem5` O3** | `/home/scourgestar/workspace/gem5_ace_bf16_o3/build/X86/gem5.fast` | Reference `build21` binary (do **not** delete or modify) |
 | **SE O3 ROI Runner** | `/home/scourgestar/workspace/gem5/configs/ace/se_o3.py` | Supports `--scope roi\|whole --cpu o3\|atomic` |
 | **LLVM 24 + MLIR Src** | `/home/scourgestar/workspace/ace_six_baselines_20261124/llvm/src` | Patched with LLVM PR #208408 (`acev1` X86 backend) + full `mlir/` |
@@ -55,15 +55,15 @@ All compilation, functional emulation, and cycle-accurate O3 simulations run on 
    - Host `gcc 15.2.0` hits an ICE on certain C++ files at `-O3`. Keep `-O2 -DNDEBUG` in `scripts/build_mlir_acev1.sh`.
 4. **Mandatory Verification Gates**:
    - **Gate 1 (Functional)**: Every generated ACE kernel MUST pass `sde64 -future-ag` against an FP32/pair-rounded reference (`max_abs_err < 1e-4` for single GEMM against BF16-pair reference, `< 1e-2` for end-to-end BF16 layers).
-   - **Gate 2 (Cycle-Accurate Timing)**: Measure CPU/DDR behavior inside `m5_work_begin()` / `m5_work_end()` ROI markers using `~/workspace/gem5/configs/ace/se_o3.py --scope roi --cpu o3`. Exclude weight allocation, initialization, and `printf` syscalls from the timed ROI.
+   - **Gate 2 (Cycle-Accurate Timing)**: Measure CPU/DDR behavior inside `m5_work_begin()` / `m5_work_end()` ROI markers using `sim/se_ace_pim.py` for joint experiments or `~/workspace/gem5/configs/ace/se_o3.py --scope roi --cpu o3` for CPU probes. Exclude weight allocation, initialization, and `printf` syscalls from the timed ROI.
    - **Gate 3 (DDR DIMM-PIM Consistency)**: Record exact DDR channel/rank/bank-group geometry, PIM command granularity, non-preemptible duration, KV cache visibility/flush cost, and bus-contention accounting in every heterogeneous experiment.
 
 ---
 
-## 4. Sequential Implementation Order
+## 4. Research milestones
 
 1. **Dense ACE Prefill Baseline & DDR Calibration**: Verify multi-tile (`4×2` / `2×4`) dense ACE Prefill BF16 GEMM kernels on SDE and gem5 O3 over DDR4/DDR5; calibrate CPU compute throughput, cache reuse, and DDR bandwidth against LIBXSMM / oneDNN.
 2. **DDR DIMM-PIM Timing & Shared-Controller Contention Model**: Implement/integrate a DDR DIMM-level PIM timing model (rank / bank-group GEMV execution + shared DDR command/data bus contention + KV visibility/flush cost) calibrated with gem5 DDR traces / Ramulator2.
 3. **Compiler Passes (MLIR `ace` Dialect & Lowering)**: Build `build-mlir-acev1`, implement `ACEPrefillTileBlocking`, `ACEKVLayoutEpilogueFusion`, `ACEDDRPIMPartition`, `ACEAccessProfileEmission`, and `LowerACEToLLVM`.
-4. **Empirical Pipeline-Mode Comparison & Co-Scheduling**: Benchmark Candidate Modes A (Cross-Request), B (Sub-Batch), and C (Single-Prompt Chunked KV Handoff) under identical DDR DIMM budgets to determine optimal regimes, then evaluate compiler-profile-guided scheduling vs queue-only scheduling.
+4. **Cross-request co-scheduling**. Verify asymmetric windows at actual layer depths, compare against serial and immediate dispatch, then evaluate the independent contribution of compiler features. Preserve the frozen P8 stage C evaluation set.
 5. **Full-Model & Serving-Scale Evaluation**: Validate on Qwen2.5-7B dense (and MoE generalization) with real serving traces (TTFT, TPOT, p95/p99 ITL, SLO goodput) and prepare paper figures before May 31, 2027.

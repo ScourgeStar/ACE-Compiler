@@ -1,6 +1,6 @@
 # ACE-Compiler
 
-**An MLIR/LLVM compiler and microarchitecture co-design framework for BF16 x86 ACE Prefill and DDR5 DIMM-PIM Decode in LLM inference.** The LPDDR5X profiles are analytical scenarios.
+**Cross-request Prefill–Decode pipelining on x86 ACE and DDR5 DIMM-PIM.** The compiler maps BF16 Prefill to ACE and dispatches PIM work for a different, Decode-ready request. The LPDDR5X profiles are analytical scenarios.
 
 ## Overview
 
@@ -12,6 +12,7 @@
 
 ## Documentation
 
+- [P8 asymmetric calibration, paired controls and optimization handoff](experiments/placement/P8_HANDOFF.md)
 - [Research plan, causal constraints, next measurements and submission targets](docs/RESEARCH_PLAN.md)
 - [P7.1 phase-aware dispatch, raw timing audit and limits of 28-layer projection](experiments/placement/P71_VALIDATION.md)
 - [P6.1 validation, 7B evidence and reproduction commands](experiments/placement/P61_VALIDATION.md)
@@ -64,8 +65,10 @@ python3 -B -m unittest discover -s tests/refresh -p 'test_*.py' -v
 python3 -B experiments/calibration/test_calibration.py -v
 
 # Full build & verification on experimental host (13950hx)
-taskset -c 16-31 bash scripts/demo_p71.sh  # two synthetic prompts and three audited schedules in SDE
-taskset -c 16-31 bash scripts/check_p71.sh --o3
+bash scripts/check_p8.sh                 # offline evidence, negative controls and scheduler tests
+bash scripts/check_p8.sh --sde           # 28-layer queue and driver validation
+bash scripts/check_p8.sh --o3            # adds a fresh five-arm H128 smoke campaign
+bash scripts/demo_p71.sh                 # two synthetic prompts in SDE
 bash scripts/check_p6.sh  # historical portable checks, P6.1 ELF identity requires its own checkout
 bash scripts/check_framework.sh
 bash scripts/check_calibration.sh
