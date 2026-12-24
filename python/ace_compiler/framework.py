@@ -74,7 +74,7 @@ def memory_layout(cfg, slots, capacity, placement=None, *, fast_runtime=False, d
         gu = 2 * (((lanes * f + 15) // 16) * 16)
         qk = lanes * hkv * (((g * capacity + 15) // 16) * 16)
         pv = lanes * hkv * (((g * dh + 15) // 16) * 16)
-        ry = max(qkv, gu, qk, pv, 64)
+        ry = max(qkv, gu, qk + pv, 64)
         vec_bytes += ((rx * 2 + 63) // 64) * 64 + ((ry * 4 + 63) // 64) * 64
     projections = 2*l*d*(2*d + 2*h + 3*f)
     history = 4*l*slots*h*capacity
@@ -380,7 +380,7 @@ def apply_head_layout(layout, cfg, manifest, memory_gib=None):
     def aligned(n):
         return (n + 15) // 16 * 16
     old_y = max(aligned(lanes*d) + 2*aligned(lanes*kv*dh), 2*aligned(lanes*f),
-                lanes*kv*aligned(g*rows), lanes*kv*aligned(g*dh), 64)
+                lanes*kv*aligned(g*rows) + lanes*kv*aligned(g*dh), 64)
     extra = 4 * max(0, lanes*v - old_y)
     head = 2*d*v
     arena = layout["arena_bytes"] + head + extra

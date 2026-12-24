@@ -12,7 +12,12 @@
 #endif
 
 #ifdef __cplusplus
+#define ACE_THREAD_LOCAL thread_local
+#define ACE_ALIGNAS(n)   alignas(n)
 extern "C" {
+#else
+#define ACE_THREAD_LOCAL _Thread_local
+#define ACE_ALIGNAS(n)   _Alignas(n)
 #endif
 
 /* ============================================================================
@@ -155,7 +160,7 @@ typedef struct ace_scheduler_ctx {
     uint64_t dma_barrier_callbacks;
 } ace_scheduler_ctx_t;
 
-extern _Thread_local int ace_tls_subworker;
+extern ACE_THREAD_LOCAL int ace_tls_subworker;
 
 /* ---- Allocation utility ---- */
 void *ace_aligned64_alloc(size_t bytes, uint8_t fill_pat);

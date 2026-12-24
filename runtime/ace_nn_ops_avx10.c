@@ -982,6 +982,23 @@ static float prefill_hmax16_and_tail_scalar(const float *pbuf, const float *sc,
     return peak;
 }
 
+/* Keep rows < 16 scalar softmax out of AVX codegen so GCC never emits VEX
+ * vcmpless + vblendvps (unsupported by gem5 Patch-0008 O3 decoder). */
+__attribute__((noinline, target("no-avx")))
+static void prefill_softmax_short_scalar(float *sc, unsigned rows) {
+    float peak = -INFINITY;
+    for (unsigned j = 0; j < rows; ++j)
+        if (sc[j] > peak) peak = sc[j];
+    float denom = 0.0f;
+    for (unsigned j = 0; j < rows; ++j) {
+        sc[j] = expf(sc[j] - peak);
+        denom += sc[j];
+    }
+    const float inv = 1.0f / denom;
+    for (unsigned j = 0; j < rows; ++j)
+        sc[j] = sc[j] * inv;
+}
+
 static inline void ace_prefetch_panel32_block(const uint16_t *panel, unsigned stride,
                                               unsigned row_even, unsigned col, unsigned dh) {
     const size_t row_off = (size_t)(row_even / 2u) * 64u;
@@ -1131,17 +1148,7 @@ int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
                 float *sc = sbuf + (size_t)b * (size_t)s_stride;
                 const unsigned rows = (unsigned)(q_t[b] + 1);
                 if (rows < 16u) {
-                    float peak = -INFINITY;
-                    for (unsigned j = 0; j < rows; ++j)
-                        if (sc[j] > peak) peak = sc[j];
-                    float denom = 0.0f;
-                    for (unsigned j = 0; j < rows; ++j) {
-                        sc[j] = expf(sc[j] - peak);
-                        denom += sc[j];
-                    }
-                    const float inv = 1.0f / denom;
-                    for (unsigned j = 0; j < rows; ++j)
-                        sc[j] = sc[j] * inv;
+                    prefill_softmax_short_scalar(sc, rows);
                     continue;
                 }
                 __m512 v_peak = _mm512_set1_ps(-INFINITY);

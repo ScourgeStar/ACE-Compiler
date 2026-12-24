@@ -175,8 +175,7 @@ static size_t ring_y_elems(const session_t *s) {
     size_t pv = (size_t)lanes * hkv * ((((size_t)g * dh + 15u) / 16u) * 16u);
     size_t need = qkv;
     if (gu > need) need = gu;
-    if (qk > need) need = qk;
-    if (pv > need) need = pv;
+    if (qk + pv > need) need = qk + pv;
 #if ACE_PIM_LM_HEAD
     size_t logits = (size_t)lanes * s->program->vocab_size;
     if (logits > need) need = logits;
@@ -690,12 +689,9 @@ static int run_decode_layer_range(session_t *s, const uint32_t *decoders, unsign
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
         if (track_ctrl && !ace_phase_ctrl_is_free(batch->pim_phase_ctrl)) {
             uint64_t dec_lt1 = ace_hw_cur_tick();
-            uint64_t wall = (dec_lt1 > dec_lt0) ? (dec_lt1 - dec_lt0) : 0ULL;
             uint64_t w_used = (batch->pim_gate_wait_ticks > dec_w0)
                                   ? (batch->pim_gate_wait_ticks - dec_w0) : 0ULL;
-            ace_phase_ctrl_on_decode_layer_done(batch->pim_phase_ctrl,
-                                                wall > w_used ? (wall - w_used) : 0ULL,
-                                                dec_lt1);
+            ace_phase_ctrl_on_decode_layer_done(batch->pim_phase_ctrl, dec_lt0, dec_lt1, w_used);
         }
 #endif
         REQUIRE(!s->device.pending);
@@ -969,11 +965,20 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
     cooperative_decode(coop_batch, ACE_Q, ACE_Q);
     dispatch_phase(s, norm_eff_p, ACE_TP_NORM);
     dispatch_phase(s, eff_p, ACE_TP_QKV);
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+    uint64_t pre_qkv_end = track_p ? ace_hw_cur_tick() : 0ULL;
+#endif
     /* Only split-M grids need a prefix barrier before causal attention.
      * A single M group consumes its own heads in the QKV phase. */
     if (groups > 1) dispatch_phase(s, eff_p, ACE_TP_ATTN_O);
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+    if (track_p) {
+        uint64_t pre_attn_end = ace_hw_cur_tick();
+        ace_phase_ctrl_record_prefill_stages(&s->pim_phase_ctrl, pre_qkv_end, pre_attn_end);
+    }
+#endif
     if (s->pim_gate_active && s->pre_is_last_layer)
-        ace_phase_ctrl_free(&s->pim_phase_ctrl);
+        ace_phase_ctrl_free_final(&s->pim_phase_ctrl);
     cooperative_decode(coop_batch, ACE_K, ACE_O);
     dispatch_phase(s, norm_eff_p, ACE_TP_REDUCE_O);
     dispatch_phase(s, ffn_eff_p, ACE_TP_FFN);

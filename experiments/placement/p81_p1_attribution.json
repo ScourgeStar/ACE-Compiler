@@ -1,0 +1,3076 @@
+{
+  "base_rev": "7dfbd645ed0edc1891e781445607af4e27b4e58e",
+  "fixtures": {
+    "full": {
+      "elf_sha256": "66a1a75728730d4c64a452cb9283ea794902dcd20df2cb2a18a96e1a8903188d",
+      "fixture_sha256": "64f9ce3648bc1df087ea5a1aa70c91572f432b1299beb96f39f51d4af3ae73cf"
+    },
+    "c3a_only": {
+      "elf_sha256": "7fd1ea228a0327fe9300291d159c74fec735a6dd1f0677e63b8afbc1737a0c42",
+      "fixture_sha256": "f738a8fcb8b93ad2a3ed0cd36313431442770f8181a4f8bbddaf1d7c9ab9995b"
+    },
+    "c3b_only": {
+      "elf_sha256": "7d862fbc7c172b54487e2f14a1143f0831e0876e0e60334fcbc2817d537879dc",
+      "fixture_sha256": "bfad9b6730c19621ff689f419b4ecc3a43bbf424a7927f4fd6d932c44516ca23"
+    }
+  },
+  "completed": 22,
+  "failed": 0,
+  "failures": [],
+  "rows": [
+    {
+      "roi_us": 51976.1835,
+      "prefill_us": 51973.937,
+      "decode_us": 26001.498,
+      "gate_wait_us": 0.0,
+      "norm_us": 298.498,
+      "qkv_us": 6174.223,
+      "attn_o_us": 8961.792,
+      "reduce_o_us": 1295.066,
+      "ffn_us": 34632.702,
+      "reduce_down_us": 608.615,
+      "barrier_us": 1131.41,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 322,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 25185798.0,
+      "row_conf": 584002.0,
+      "dram_read_mib": 1366.98,
+      "dram_write_mib": 126.09,
+      "overlap_us": 20463.872907,
+      "active_us": 20463.872907,
+      "macs": 6731010048,
+      "pim_burst_bytes": 6584123392,
+      "kv_visible_bytes": 57344,
+      "coherence_ticks": 832384000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 14,
+        "nonstream_pv": 0,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          0.969,
+          4546.77,
+          10526.748,
+          33643.342
+        ],
+        [
+          33643.88,
+          35570.799,
+          38552.613,
+          51975.442
+        ]
+      ],
+      "p8_ctrl": null,
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1024",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "2",
+        "14",
+        "1024,1024"
+      ],
+      "group": "c2_kv1024",
+      "label": "moderate_kv1024_2p14d__basic",
+      "fx_name": "full",
+      "cpu": 19,
+      "wall_s": 6640.58
+    },
+    {
+      "roi_us": 51413.3515,
+      "prefill_us": 51407.416,
+      "decode_us": 31194.692,
+      "gate_wait_us": 5133.825,
+      "norm_us": 311.409,
+      "qkv_us": 3537.08,
+      "attn_o_us": 6080.636,
+      "reduce_o_us": 1696.089,
+      "ffn_us": 39164.275,
+      "reduce_down_us": 614.308,
+      "barrier_us": 995.687,
+      "phase_mode": 3,
+      "gate_enabled": 1,
+      "commands": 322,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 25794064.0,
+      "row_conf": 658483.0,
+      "dram_read_mib": 1365.67,
+      "dram_write_mib": 124.7,
+      "overlap_us": 20457.886586,
+      "active_us": 20457.886586,
+      "macs": 6731010048,
+      "pim_burst_bytes": 6584123392,
+      "kv_visible_bytes": 57344,
+      "coherence_ticks": 832384000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 14,
+        "nonstream_pv": 0,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          4.248,
+          1991.805,
+          5032.28,
+          33278.268
+        ],
+        [
+          33278.808,
+          35139.739,
+          38179.901,
+          51412.204
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 0,
+        "init_tp_us": 35578.781,
+        "init_td_us": 20911.19,
+        "final_p_bud_us": 5133.657,
+        "final_tot_bud_us": 10267.314,
+        "final_d_cap_us": -1.0,
+        "wait_tot_us": 5133.825,
+        "hold_entries": 3,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 1,
+          "aux_open": 2,
+          "layer_bud": 1,
+          "total_bud": 0,
+          "recomp_p": 0,
+          "recomp_d": 1,
+          "final": 0
+        },
+        "p_bud_us": [
+          5133.657,
+          5133.657
+        ],
+        "d_layers_us": [
+          [
+            5.484,
+            3515.934,
+            1767.665
+          ],
+          [
+            3516.322,
+            6356.05,
+            1091.652
+          ],
+          [
+            6356.427,
+            10528.802,
+            2274.508
+          ],
+          [
+            10529.545,
+            12417.672,
+            0.0
+          ],
+          [
+            12418.092,
+            14302.22,
+            0.0
+          ],
+          [
+            14302.742,
+            16182.011,
+            0.0
+          ],
+          [
+            16182.505,
+            18072.827,
+            0.0
+          ],
+          [
+            18073.724,
+            19960.207,
+            0.0
+          ],
+          [
+            19960.797,
+            21853.601,
+            0.0
+          ],
+          [
+            21854.196,
+            23717.308,
+            0.0
+          ],
+          [
+            23717.843,
+            25546.651,
+            0.0
+          ],
+          [
+            25547.375,
+            27427.503,
+            0.0
+          ],
+          [
+            27428.214,
+            29309.328,
+            0.0
+          ],
+          [
+            29309.94,
+            31198.376,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1024",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "3",
+        "0",
+        "2",
+        "14",
+        "1024,1024"
+      ],
+      "group": "c2_kv1024",
+      "label": "moderate_kv1024_2p14d__dyn_c2_off",
+      "fx_name": "full",
+      "cpu": 20,
+      "wall_s": 6785.66
+    },
+    {
+      "roi_us": 52269.4565,
+      "prefill_us": 52263.732,
+      "decode_us": 31423.716,
+      "gate_wait_us": 5133.819,
+      "norm_us": 305.061,
+      "qkv_us": 3568.537,
+      "attn_o_us": 7105.974,
+      "reduce_o_us": 1294.341,
+      "ffn_us": 39352.621,
+      "reduce_down_us": 632.976,
+      "barrier_us": 2273.287,
+      "phase_mode": 1,
+      "gate_enabled": 1,
+      "commands": 322,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 25073361.0,
+      "row_conf": 649599.0,
+      "dram_read_mib": 1371.05,
+      "dram_write_mib": 129.64,
+      "overlap_us": 20465.51373,
+      "active_us": 20465.51373,
+      "macs": 6731010048,
+      "pim_burst_bytes": 6584123392,
+      "kv_visible_bytes": 57344,
+      "coherence_ticks": 832384000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 14,
+        "nonstream_pv": 0,
+        "defer_triggers": 1,
+        "defer_cmds": 8
+      },
+      "p_layers_us": [
+        [
+          4.248,
+          2005.455,
+          6063.746,
+          33887.893
+        ],
+        [
+          33888.437,
+          35760.829,
+          38808.512,
+          52268.524
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 0,
+        "init_tp_us": 35578.781,
+        "init_td_us": 20911.19,
+        "final_p_bud_us": 5133.657,
+        "final_tot_bud_us": 10267.314,
+        "final_d_cap_us": -1.0,
+        "wait_tot_us": 5133.819,
+        "hold_entries": 3,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 1,
+          "aux_open": 2,
+          "layer_bud": 1,
+          "total_bud": 0,
+          "recomp_p": 0,
+          "recomp_d": 1,
+          "final": 0
+        },
+        "p_bud_us": [
+          5133.657,
+          5133.657
+        ],
+        "d_layers_us": [
+          [
+            5.484,
+            3407.943,
+            1551.097
+          ],
+          [
+            3408.356,
+            6540.105,
+            1390.125
+          ],
+          [
+            6540.5,
+            10574.877,
+            2192.597
+          ],
+          [
+            10575.306,
+            12472.782,
+            0.0
+          ],
+          [
+            12473.327,
+            14371.299,
+            0.0
+          ],
+          [
+            14371.789,
+            16274.035,
+            0.0
+          ],
+          [
+            16274.568,
+            18186.055,
+            0.0
+          ],
+          [
+            18186.754,
+            20076.524,
+            0.0
+          ],
+          [
+            20077.047,
+            21989.958,
+            0.0
+          ],
+          [
+            21990.599,
+            23880.246,
+            0.0
+          ],
+          [
+            23880.79,
+            25735.142,
+            0.0
+          ],
+          [
+            25735.633,
+            27625.282,
+            0.0
+          ],
+          [
+            27625.877,
+            29529.595,
+            0.0
+          ],
+          [
+            29530.309,
+            31427.874,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1024",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "1",
+        "0",
+        "2",
+        "14",
+        "1024,1024"
+      ],
+      "group": "c2_kv1024",
+      "label": "moderate_kv1024_2p14d__dyn_c2_on",
+      "fx_name": "full",
+      "cpu": 21,
+      "wall_s": 6747.61
+    },
+    {
+      "roi_us": 42005.4235,
+      "prefill_us": 42004.7,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "norm_us": 217.471,
+      "qkv_us": 3508.185,
+      "attn_o_us": 11335.095,
+      "reduce_o_us": 810.308,
+      "ffn_us": 25507.612,
+      "reduce_down_us": 623.302,
+      "barrier_us": 510.88,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 0,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 0.0,
+      "row_conf": 0.0,
+      "dram_read_mib": 1449.38,
+      "dram_write_mib": 130.52,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "macs": 0,
+      "pim_burst_bytes": 0,
+      "kv_visible_bytes": 0,
+      "coherence_ticks": 0,
+      "refresh_deadline_misses": 0,
+      "c2": null,
+      "p_layers_us": null,
+      "p8_ctrl": null,
+      "guest_args": [
+        "preonly",
+        "64",
+        "2",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "2",
+        "2",
+        "4032,4032"
+      ],
+      "group": "c3_iso",
+      "label": "c3a_only__long_2p2d__prefill",
+      "fx_name": "c3a_only",
+      "cpu": 26,
+      "wall_s": 5991.49
+    },
+    {
+      "roi_us": 84111.066,
+      "prefill_us": 84109.34,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "norm_us": 420.277,
+      "qkv_us": 7006.6,
+      "attn_o_us": 22661.083,
+      "reduce_o_us": 1560.084,
+      "ffn_us": 51264.24,
+      "reduce_down_us": 1192.532,
+      "barrier_us": 1283.71,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 0,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 0.0,
+      "row_conf": 0.0,
+      "dram_read_mib": 2900.4,
+      "dram_write_mib": 259.15,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "macs": 0,
+      "pim_burst_bytes": 0,
+      "kv_visible_bytes": 0,
+      "coherence_ticks": 0,
+      "refresh_deadline_misses": 0,
+      "c2": null,
+      "p_layers_us": null,
+      "p8_ctrl": null,
+      "guest_args": [
+        "preonly",
+        "64",
+        "2",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "4",
+        "28",
+        "4032,4032"
+      ],
+      "group": "c3_iso",
+      "label": "c3a_only__long__prefill",
+      "fx_name": "c3a_only",
+      "cpu": 22,
+      "wall_s": 10073.07
+    },
+    {
+      "roi_us": 37047.7205,
+      "prefill_us": 37046.942,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "norm_us": 221.226,
+      "qkv_us": 3492.787,
+      "attn_o_us": 6497.444,
+      "reduce_o_us": 751.448,
+      "ffn_us": 25486.53,
+      "reduce_down_us": 594.831,
+      "barrier_us": 506.734,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 0,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 0.0,
+      "row_conf": 0.0,
+      "dram_read_mib": 1373.38,
+      "dram_write_mib": 124.13,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "macs": 0,
+      "pim_burst_bytes": 0,
+      "kv_visible_bytes": 0,
+      "coherence_ticks": 0,
+      "refresh_deadline_misses": 0,
+      "c2": null,
+      "p_layers_us": null,
+      "p8_ctrl": null,
+      "guest_args": [
+        "preonly",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "2",
+        "2",
+        "1280,1280"
+      ],
+      "group": "c3_iso",
+      "label": "c3a_only__moderate_2p2d__prefill",
+      "fx_name": "c3a_only",
+      "cpu": 14,
+      "wall_s": 2557.22
+    },
+    {
+      "roi_us": 74686.57,
+      "prefill_us": 74685.346,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "norm_us": 419.43,
+      "qkv_us": 7002.815,
+      "attn_o_us": 13371.209,
+      "reduce_o_us": 1509.709,
+      "ffn_us": 51204.33,
+      "reduce_down_us": 1173.153,
+      "barrier_us": 1071.525,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 0,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 0.0,
+      "row_conf": 0.0,
+      "dram_read_mib": 2775.84,
+      "dram_write_mib": 251.28,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "macs": 0,
+      "pim_burst_bytes": 0,
+      "kv_visible_bytes": 0,
+      "coherence_ticks": 0,
+      "refresh_deadline_misses": 0,
+      "c2": null,
+      "p_layers_us": null,
+      "p8_ctrl": null,
+      "guest_args": [
+        "preonly",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "4",
+        "28",
+        "1280,1280"
+      ],
+      "group": "c3_iso",
+      "label": "c3a_only__moderate__prefill",
+      "fx_name": "c3a_only",
+      "cpu": 24,
+      "wall_s": 9189.98
+    },
+    {
+      "roi_us": 51465.5965,
+      "prefill_us": 51464.861,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "norm_us": 220.617,
+      "qkv_us": 3560.795,
+      "attn_o_us": 20547.078,
+      "reduce_o_us": 827.225,
+      "ffn_us": 25666.274,
+      "reduce_down_us": 640.308,
+      "barrier_us": 1480.224,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 0,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 0.0,
+      "row_conf": 0.0,
+      "dram_read_mib": 1519.02,
+      "dram_write_mib": 131.6,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "macs": 0,
+      "pim_burst_bytes": 0,
+      "kv_visible_bytes": 0,
+      "coherence_ticks": 0,
+      "refresh_deadline_misses": 0,
+      "c2": null,
+      "p_layers_us": null,
+      "p8_ctrl": null,
+      "guest_args": [
+        "preonly",
+        "64",
+        "2",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "2",
+        "2",
+        "4032,4032"
+      ],
+      "group": "c3_iso",
+      "label": "c3b_only__long_2p2d__prefill",
+      "fx_name": "c3b_only",
+      "cpu": 27,
+      "wall_s": 7680.8
+    },
+    {
+      "roi_us": 102661.82,
+      "prefill_us": 102660.635,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "norm_us": 422.545,
+      "qkv_us": 7096.213,
+      "attn_o_us": 41343.622,
+      "reduce_o_us": 1629.88,
+      "ffn_us": 50893.885,
+      "reduce_down_us": 1269.666,
+      "barrier_us": 1681.938,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 0,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 0.0,
+      "row_conf": 0.0,
+      "dram_read_mib": 3049.97,
+      "dram_write_mib": 260.18,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "macs": 0,
+      "pim_burst_bytes": 0,
+      "kv_visible_bytes": 0,
+      "coherence_ticks": 0,
+      "refresh_deadline_misses": 0,
+      "c2": null,
+      "p_layers_us": null,
+      "p8_ctrl": null,
+      "guest_args": [
+        "preonly",
+        "64",
+        "2",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "4",
+        "28",
+        "4032,4032"
+      ],
+      "group": "c3_iso",
+      "label": "c3b_only__long__prefill",
+      "fx_name": "c3b_only",
+      "cpu": 23,
+      "wall_s": 12192.26
+    },
+    {
+      "roi_us": 39087.0545,
+      "prefill_us": 39086.374,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "norm_us": 220.78,
+      "qkv_us": 3520.243,
+      "attn_o_us": 8482.239,
+      "reduce_o_us": 821.84,
+      "ffn_us": 25409.457,
+      "reduce_down_us": 629.47,
+      "barrier_us": 1670.245,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 0,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 0.0,
+      "row_conf": 0.0,
+      "dram_read_mib": 1375.09,
+      "dram_write_mib": 126.48,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "macs": 0,
+      "pim_burst_bytes": 0,
+      "kv_visible_bytes": 0,
+      "coherence_ticks": 0,
+      "refresh_deadline_misses": 0,
+      "c2": null,
+      "p_layers_us": null,
+      "p8_ctrl": null,
+      "guest_args": [
+        "preonly",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "2",
+        "2",
+        "1280,1280"
+      ],
+      "group": "c3_iso",
+      "label": "c3b_only__moderate_2p2d__prefill",
+      "fx_name": "c3b_only",
+      "cpu": 26,
+      "wall_s": 4076.57
+    },
+    {
+      "roi_us": 79599.8485,
+      "prefill_us": 79598.676,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "norm_us": 422.009,
+      "qkv_us": 7043.197,
+      "attn_o_us": 16947.716,
+      "reduce_o_us": 1546.915,
+      "ffn_us": 52402.103,
+      "reduce_down_us": 1232.071,
+      "barrier_us": 4222.735,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 0,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 0.0,
+      "row_conf": 0.0,
+      "dram_read_mib": 2764.8,
+      "dram_write_mib": 256.54,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "macs": 0,
+      "pim_burst_bytes": 0,
+      "kv_visible_bytes": 0,
+      "coherence_ticks": 0,
+      "refresh_deadline_misses": 0,
+      "c2": null,
+      "p_layers_us": null,
+      "p8_ctrl": null,
+      "guest_args": [
+        "preonly",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "4",
+        "28",
+        "1280,1280"
+      ],
+      "group": "c3_iso",
+      "label": "c3b_only__moderate__prefill",
+      "fx_name": "c3b_only",
+      "cpu": 25,
+      "wall_s": 9809.04
+    },
+    {
+      "roi_us": 116446.479,
+      "prefill_us": 116443.091,
+      "decode_us": 88934.511,
+      "gate_wait_us": 0.0,
+      "norm_us": 508.026,
+      "qkv_us": 10056.062,
+      "attn_o_us": 29627.968,
+      "reduce_o_us": 2777.716,
+      "ffn_us": 71729.0,
+      "reduce_down_us": 1738.755,
+      "barrier_us": 3911.74,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 644,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 44330584.0,
+      "row_conf": 1503304.0,
+      "dram_read_mib": 2928.66,
+      "dram_write_mib": 273.24,
+      "overlap_us": 46598.732852,
+      "active_us": 46598.732852,
+      "macs": 14669455360,
+      "pim_burst_bytes": 13513228288,
+      "kv_visible_bytes": 114688,
+      "coherence_ticks": 3433472000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 28,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          1.01,
+          2537.51,
+          10240.733,
+          32975.043
+        ],
+        [
+          32975.652,
+          36226.825,
+          44631.454,
+          67296.364
+        ],
+        [
+          67296.905,
+          70214.24,
+          78295.423,
+          95914.808
+        ],
+        [
+          95915.277,
+          97774.357,
+          103213.29,
+          116445.719
+        ]
+      ],
+      "p8_ctrl": null,
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "4",
+        "28",
+        "4032,4032"
+      ],
+      "group": "core9",
+      "label": "long__basic",
+      "fx_name": "full",
+      "cpu": 0,
+      "wall_s": 7784.84
+    },
+    {
+      "roi_us": 129176.191,
+      "prefill_us": 100390.178,
+      "decode_us": 129170.048,
+      "gate_wait_us": 51448.666,
+      "norm_us": 422.875,
+      "qkv_us": 7082.717,
+      "attn_o_us": 29679.654,
+      "reduce_o_us": 2152.998,
+      "ffn_us": 59784.823,
+      "reduce_down_us": 1260.765,
+      "barrier_us": 2347.843,
+      "phase_mode": 2,
+      "gate_enabled": 1,
+      "commands": 644,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 19233288.0,
+      "row_conf": 935722.0,
+      "dram_read_mib": 2935.46,
+      "dram_write_mib": 275.77,
+      "overlap_us": 26829.807814,
+      "active_us": 44154.005663,
+      "macs": 14669455360,
+      "pim_burst_bytes": 13513228288,
+      "kv_visible_bytes": 114688,
+      "coherence_ticks": 3433472000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 28,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          4.356,
+          1896.647,
+          9079.042,
+          22539.415
+        ],
+        [
+          22540.028,
+          24400.47,
+          32131.642,
+          45604.376
+        ],
+        [
+          45604.986,
+          47473.796,
+          54943.111,
+          68405.523
+        ],
+        [
+          68406.117,
+          70290.166,
+          77586.937,
+          100396.35
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 1,
+        "init_tp_us": 75811.142,
+        "init_td_us": 61596.401,
+        "final_p_bud_us": -1.0,
+        "final_tot_bud_us": -1.0,
+        "final_d_cap_us": -1.0,
+        "wait_tot_us": 51448.666,
+        "hold_entries": 5,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 4,
+          "aux_open": 0,
+          "layer_bud": 0,
+          "total_bud": 0,
+          "recomp_p": 0,
+          "recomp_d": 0,
+          "final": 1
+        },
+        "p_bud_us": [
+          -1.0,
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        "d_layers_us": [
+          [
+            5.511,
+            4738.426,
+            1868.755
+          ],
+          [
+            4738.816,
+            7452.23,
+            0.0
+          ],
+          [
+            7452.787,
+            26147.676,
+            15786.343
+          ],
+          [
+            26148.079,
+            28889.914,
+            0.0
+          ],
+          [
+            28890.335,
+            47920.26,
+            16251.558
+          ],
+          [
+            47920.579,
+            50687.569,
+            0.0
+          ],
+          [
+            50688.064,
+            53432.627,
+            0.0
+          ],
+          [
+            53433.014,
+            72897.379,
+            16706.494
+          ],
+          [
+            72897.799,
+            75665.071,
+            0.0
+          ],
+          [
+            75665.559,
+            79433.15,
+            835.516
+          ],
+          [
+            79433.852,
+            82839.327,
+            0.0
+          ],
+          [
+            82840.17,
+            86234.029,
+            0.0
+          ],
+          [
+            86235.006,
+            89643.862,
+            0.0
+          ],
+          [
+            89644.571,
+            92942.191,
+            0.0
+          ],
+          [
+            92942.728,
+            96261.023,
+            0.0
+          ],
+          [
+            96261.77,
+            99600.807,
+            0.0
+          ],
+          [
+            99601.768,
+            102192.19,
+            0.0
+          ],
+          [
+            102192.594,
+            104641.379,
+            0.0
+          ],
+          [
+            104641.78,
+            107100.65,
+            0.0
+          ],
+          [
+            107101.367,
+            109557.405,
+            0.0
+          ],
+          [
+            109557.828,
+            112011.302,
+            0.0
+          ],
+          [
+            112011.705,
+            114467.515,
+            0.0
+          ],
+          [
+            114467.936,
+            116919.235,
+            0.0
+          ],
+          [
+            116919.636,
+            119373.266,
+            0.0
+          ],
+          [
+            119373.667,
+            121819.792,
+            0.0
+          ],
+          [
+            121820.262,
+            124272.968,
+            0.0
+          ],
+          [
+            124273.37,
+            126724.546,
+            0.0
+          ],
+          [
+            126724.949,
+            129174.402,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "2",
+        "0",
+        "4",
+        "28",
+        "4032,4032"
+      ],
+      "group": "core9",
+      "label": "long__legacy_static",
+      "fx_name": "full",
+      "cpu": 4,
+      "wall_s": 8179.91
+    },
+    {
+      "roi_us": 116234.58,
+      "prefill_us": 116227.189,
+      "decode_us": 107503.963,
+      "gate_wait_us": 20767.816,
+      "norm_us": 747.064,
+      "qkv_us": 7266.962,
+      "attn_o_us": 30536.457,
+      "reduce_o_us": 3546.979,
+      "ffn_us": 72039.955,
+      "reduce_down_us": 2082.64,
+      "barrier_us": 2186.05,
+      "phase_mode": 1,
+      "gate_enabled": 1,
+      "commands": 644,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 38743046.0,
+      "row_conf": 1538267.0,
+      "dram_read_mib": 2945.54,
+      "dram_write_mib": 280.81,
+      "overlap_us": 46511.756866,
+      "active_us": 46511.756866,
+      "macs": 14669455360,
+      "pim_burst_bytes": 13513228288,
+      "kv_visible_bytes": 114688,
+      "coherence_ticks": 3433472000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 28,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          4.184,
+          2097.275,
+          9786.238,
+          31902.654
+        ],
+        [
+          31903.377,
+          33782.971,
+          41598.889,
+          60921.419
+        ],
+        [
+          60922.262,
+          62802.359,
+          70482.129,
+          89373.281
+        ],
+        [
+          89374.011,
+          91535.257,
+          98887.06,
+          116233.669
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 0,
+        "init_tp_us": 75811.142,
+        "init_td_us": 61596.401,
+        "final_p_bud_us": 7444.709,
+        "final_tot_bud_us": 25816.948,
+        "final_d_cap_us": 27520.604,
+        "wait_tot_us": 20767.816,
+        "hold_entries": 11,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 4,
+          "aux_open": 10,
+          "layer_bud": 3,
+          "total_bud": 0,
+          "recomp_p": 0,
+          "recomp_d": 0,
+          "final": 1
+        },
+        "p_bud_us": [
+          2487.58,
+          7885.228,
+          7999.117,
+          7444.709
+        ],
+        "d_layers_us": [
+          [
+            5.551,
+            3833.071,
+            631.889
+          ],
+          [
+            3833.582,
+            6572.486,
+            0.0
+          ],
+          [
+            6572.894,
+            10240.537,
+            864.022
+          ],
+          [
+            10241.174,
+            14490.686,
+            991.76
+          ],
+          [
+            14491.261,
+            17855.386,
+            0.0
+          ],
+          [
+            17855.964,
+            21237.713,
+            0.0
+          ],
+          [
+            21238.25,
+            24451.683,
+            0.0
+          ],
+          [
+            24452.792,
+            27787.436,
+            0.0
+          ],
+          [
+            27788.194,
+            31103.101,
+            0.0
+          ],
+          [
+            31103.549,
+            35519.922,
+            1573.358
+          ],
+          [
+            35520.34,
+            38277.705,
+            0.0
+          ],
+          [
+            38278.343,
+            42047.946,
+            928.74
+          ],
+          [
+            42048.319,
+            50678.654,
+            5383.252
+          ],
+          [
+            50679.221,
+            53904.376,
+            0.0
+          ],
+          [
+            53905.061,
+            57222.075,
+            0.0
+          ],
+          [
+            57222.646,
+            60439.421,
+            0.0
+          ],
+          [
+            60439.981,
+            64551.427,
+            1120.773
+          ],
+          [
+            64551.868,
+            67273.447,
+            0.0
+          ],
+          [
+            67273.878,
+            70932.395,
+            841.489
+          ],
+          [
+            70932.935,
+            80200.246,
+            6036.956
+          ],
+          [
+            80200.78,
+            83402.348,
+            0.0
+          ],
+          [
+            83402.967,
+            86713.617,
+            0.0
+          ],
+          [
+            86714.373,
+            89812.804,
+            0.0
+          ],
+          [
+            89813.238,
+            94297.289,
+            1714.379
+          ],
+          [
+            94298.038,
+            97065.568,
+            0.0
+          ],
+          [
+            97066.0,
+            100727.323,
+            681.199
+          ],
+          [
+            100727.986,
+            104110.278,
+            0.0
+          ],
+          [
+            104111.083,
+            107508.046,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "1",
+        "0",
+        "4",
+        "28",
+        "4032,4032"
+      ],
+      "group": "core9",
+      "label": "long__new_dynamic",
+      "fx_name": "full",
+      "cpu": 6,
+      "wall_s": 7916.86
+    },
+    {
+      "roi_us": 51780.9925,
+      "prefill_us": 51778.681,
+      "decode_us": 27379.96,
+      "gate_wait_us": 0.0,
+      "norm_us": 306.281,
+      "qkv_us": 5904.944,
+      "attn_o_us": 8271.835,
+      "reduce_o_us": 1239.648,
+      "ffn_us": 35433.452,
+      "reduce_down_us": 619.353,
+      "barrier_us": 1144.344,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 322,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 23932487.0,
+      "row_conf": 571728.0,
+      "dram_read_mib": 1370.0,
+      "dram_write_mib": 128.76,
+      "overlap_us": 20306.307371,
+      "active_us": 20306.307371,
+      "macs": 6782390272,
+      "pim_burst_bytes": 6598803456,
+      "kv_visible_bytes": 57344,
+      "coherence_ticks": 907648000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 14,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          1.032,
+          4337.178,
+          9563.482,
+          33572.774
+        ],
+        [
+          33573.311,
+          35448.391,
+          38493.923,
+          51780.251
+        ]
+      ],
+      "p8_ctrl": null,
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "2",
+        "14",
+        "1280,1280"
+      ],
+      "group": "core9",
+      "label": "moderate_2p14d__basic",
+      "fx_name": "full",
+      "cpu": 14,
+      "wall_s": 3461.29
+    },
+    {
+      "roi_us": 51458.04,
+      "prefill_us": 51451.813,
+      "decode_us": 46521.821,
+      "gate_wait_us": 19277.773,
+      "norm_us": 220.454,
+      "qkv_us": 3539.229,
+      "attn_o_us": 7920.307,
+      "reduce_o_us": 1580.024,
+      "ffn_us": 37561.397,
+      "reduce_down_us": 626.847,
+      "barrier_us": 776.736,
+      "phase_mode": 2,
+      "gate_enabled": 1,
+      "commands": 322,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 21915149.0,
+      "row_conf": 616528.0,
+      "dram_read_mib": 1376.63,
+      "dram_write_mib": 129.26,
+      "overlap_us": 20348.597927,
+      "active_us": 20348.597927,
+      "macs": 6782390272,
+      "pim_burst_bytes": 6598803456,
+      "kv_visible_bytes": 57344,
+      "coherence_ticks": 907648000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 14,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          4.38,
+          1894.309,
+          5236.528,
+          18671.928
+        ],
+        [
+          18672.813,
+          20542.569,
+          25120.657,
+          51457.079
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 1,
+        "init_tp_us": 35578.781,
+        "init_td_us": 21752.637,
+        "final_p_bud_us": -1.0,
+        "final_tot_bud_us": -1.0,
+        "final_d_cap_us": -1.0,
+        "wait_tot_us": 19277.773,
+        "hold_entries": 3,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 2,
+          "aux_open": 0,
+          "layer_bud": 0,
+          "total_bud": 0,
+          "recomp_p": 0,
+          "recomp_d": 0,
+          "final": 1
+        },
+        "p_bud_us": [
+          -1.0,
+          -1.0
+        ],
+        "d_layers_us": [
+          [
+            5.399,
+            3689.306,
+            1866.602
+          ],
+          [
+            3689.679,
+            21968.868,
+            16495.255
+          ],
+          [
+            21969.221,
+            23796.462,
+            0.0
+          ],
+          [
+            23797.132,
+            26582.5,
+            915.915
+          ],
+          [
+            26583.04,
+            28571.131,
+            0.0
+          ],
+          [
+            28571.702,
+            30582.995,
+            0.0
+          ],
+          [
+            30583.448,
+            32576.536,
+            0.0
+          ],
+          [
+            32577.05,
+            34569.059,
+            0.0
+          ],
+          [
+            34569.969,
+            36553.054,
+            0.0
+          ],
+          [
+            36553.679,
+            38551.099,
+            0.0
+          ],
+          [
+            38551.834,
+            40540.895,
+            0.0
+          ],
+          [
+            40541.592,
+            42548.24,
+            0.0
+          ],
+          [
+            42549.151,
+            44543.321,
+            0.0
+          ],
+          [
+            44544.052,
+            46525.677,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "2",
+        "0",
+        "2",
+        "14",
+        "1280,1280"
+      ],
+      "group": "core9",
+      "label": "moderate_2p14d__legacy_static",
+      "fx_name": "full",
+      "cpu": 17,
+      "wall_s": 7130.74
+    },
+    {
+      "roi_us": 51801.0815,
+      "prefill_us": 51795.365,
+      "decode_us": 32105.341,
+      "gate_wait_us": 4839.334,
+      "norm_us": 319.659,
+      "qkv_us": 3555.715,
+      "attn_o_us": 7439.577,
+      "reduce_o_us": 1570.749,
+      "ffn_us": 38280.904,
+      "reduce_down_us": 625.106,
+      "barrier_us": 447.605,
+      "phase_mode": 1,
+      "gate_enabled": 1,
+      "commands": 322,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 22395692.0,
+      "row_conf": 662412.0,
+      "dram_read_mib": 1370.04,
+      "dram_write_mib": 127.42,
+      "overlap_us": 20381.487228,
+      "active_us": 20381.487228,
+      "macs": 6782390272,
+      "pim_burst_bytes": 6598803456,
+      "kv_visible_bytes": 57344,
+      "coherence_ticks": 907648000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 14,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          4.21,
+          2004.541,
+          6392.48,
+          33668.865
+        ],
+        [
+          33669.423,
+          35544.465,
+          38596.103,
+          51800.132
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 0,
+        "init_tp_us": 35578.781,
+        "init_td_us": 21752.637,
+        "final_p_bud_us": 4839.15,
+        "final_tot_bud_us": 9678.3,
+        "final_d_cap_us": -1.0,
+        "wait_tot_us": 4839.334,
+        "hold_entries": 3,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 1,
+          "aux_open": 2,
+          "layer_bud": 1,
+          "total_bud": 0,
+          "recomp_p": 0,
+          "recomp_d": 1,
+          "final": 0
+        },
+        "p_bud_us": [
+          4839.15,
+          4839.15
+        ],
+        "d_layers_us": [
+          [
+            5.288,
+            3411.496,
+            1483.774
+          ],
+          [
+            3412.027,
+            5198.292,
+            0.0
+          ],
+          [
+            5198.83,
+            7842.922,
+            760.277
+          ],
+          [
+            7843.392,
+            12412.2,
+            2595.284
+          ],
+          [
+            12412.619,
+            14388.225,
+            0.0
+          ],
+          [
+            14388.664,
+            16372.71,
+            0.0
+          ],
+          [
+            16373.45,
+            18350.807,
+            0.0
+          ],
+          [
+            18351.487,
+            20343.675,
+            0.0
+          ],
+          [
+            20344.315,
+            22324.118,
+            0.0
+          ],
+          [
+            22324.641,
+            24278.593,
+            0.0
+          ],
+          [
+            24279.034,
+            26196.108,
+            0.0
+          ],
+          [
+            26196.903,
+            28162.346,
+            0.0
+          ],
+          [
+            28163.127,
+            30133.996,
+            0.0
+          ],
+          [
+            30134.911,
+            32109.326,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "1",
+        "0",
+        "2",
+        "14",
+        "1280,1280"
+      ],
+      "group": "core9",
+      "label": "moderate_2p14d__new_dynamic",
+      "fx_name": "full",
+      "cpu": 18,
+      "wall_s": 6765.63
+    },
+    {
+      "roi_us": 103849.925,
+      "prefill_us": 103846.511,
+      "decode_us": 54520.13,
+      "gate_wait_us": 0.0,
+      "norm_us": 719.422,
+      "qkv_us": 11871.739,
+      "attn_o_us": 17171.811,
+      "reduce_o_us": 2837.68,
+      "ffn_us": 69260.56,
+      "reduce_down_us": 1979.262,
+      "barrier_us": 3141.18,
+      "phase_mode": 0,
+      "gate_enabled": 0,
+      "commands": 644,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 43978332.0,
+      "row_conf": 1234206.0,
+      "dram_read_mib": 2752.41,
+      "dram_write_mib": 259.2,
+      "overlap_us": 40759.905138,
+      "active_us": 40759.905138,
+      "macs": 13564780544,
+      "pim_burst_bytes": 13197606912,
+      "kv_visible_bytes": 114688,
+      "coherence_ticks": 1815296000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 28,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          1.032,
+          4337.178,
+          9563.482,
+          42658.517
+        ],
+        [
+          42659.105,
+          47188.567,
+          53061.446,
+          67385.708
+        ],
+        [
+          67386.235,
+          69243.576,
+          72269.364,
+          85621.916
+        ],
+        [
+          85622.415,
+          87490.627,
+          90537.467,
+          103849.157
+        ]
+      ],
+      "p8_ctrl": null,
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "0",
+        "0",
+        "4",
+        "28",
+        "1280,1280"
+      ],
+      "group": "core9",
+      "label": "moderate__basic",
+      "fx_name": "full",
+      "cpu": 8,
+      "wall_s": 6816.69
+    },
+    {
+      "roi_us": 104813.3635,
+      "prefill_us": 97995.375,
+      "decode_us": 104807.554,
+      "gate_wait_us": 52167.024,
+      "norm_us": 422.649,
+      "qkv_us": 7089.675,
+      "attn_o_us": 16345.361,
+      "reduce_o_us": 1995.689,
+      "ffn_us": 70293.717,
+      "reduce_down_us": 1841.655,
+      "barrier_us": 1259.323,
+      "phase_mode": 2,
+      "gate_enabled": 1,
+      "commands": 644,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 33906925.0,
+      "row_conf": 1041416.0,
+      "dram_read_mib": 2744.21,
+      "dram_write_mib": 260.01,
+      "overlap_us": 34443.665127,
+      "active_us": 39840.06818,
+      "macs": 13564780544,
+      "pim_burst_bytes": 13197606912,
+      "kv_visible_bytes": 114688,
+      "coherence_ticks": 1815296000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 28,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          4.38,
+          1894.309,
+          5236.528,
+          18737.541
+        ],
+        [
+          18738.132,
+          20610.569,
+          25023.297,
+          38485.834
+        ],
+        [
+          38486.467,
+          40360.507,
+          44755.589,
+          58294.302
+        ],
+        [
+          58294.863,
+          60170.783,
+          64366.115,
+          98001.542
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 1,
+        "init_tp_us": 71157.562,
+        "init_td_us": 43505.275,
+        "final_p_bud_us": -1.0,
+        "final_tot_bud_us": -1.0,
+        "final_d_cap_us": -1.0,
+        "wait_tot_us": 52167.024,
+        "hold_entries": 5,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 4,
+          "aux_open": 0,
+          "layer_bud": 0,
+          "total_bud": 0,
+          "recomp_p": 0,
+          "recomp_d": 0,
+          "final": 1
+        },
+        "p_bud_us": [
+          -1.0,
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        "d_layers_us": [
+          [
+            5.399,
+            3689.306,
+            1866.602
+          ],
+          [
+            3689.679,
+            22026.062,
+            16563.387
+          ],
+          [
+            22026.712,
+            23833.858,
+            0.0
+          ],
+          [
+            23834.305,
+            42019.238,
+            16370.451
+          ],
+          [
+            42019.62,
+            43879.303,
+            0.0
+          ],
+          [
+            43880.086,
+            61930.38,
+            16281.207
+          ],
+          [
+            61930.753,
+            64837.567,
+            1085.379
+          ],
+          [
+            64837.861,
+            66752.386,
+            0.0
+          ],
+          [
+            66752.943,
+            68742.709,
+            0.0
+          ],
+          [
+            68743.344,
+            70748.978,
+            0.0
+          ],
+          [
+            70749.838,
+            72734.478,
+            0.0
+          ],
+          [
+            72735.263,
+            74740.127,
+            0.0
+          ],
+          [
+            74740.852,
+            76711.461,
+            0.0
+          ],
+          [
+            76712.636,
+            78718.999,
+            0.0
+          ],
+          [
+            78719.842,
+            80710.144,
+            0.0
+          ],
+          [
+            80711.117,
+            82703.758,
+            0.0
+          ],
+          [
+            82704.801,
+            84710.09,
+            0.0
+          ],
+          [
+            84710.641,
+            86621.975,
+            0.0
+          ],
+          [
+            86622.871,
+            88605.404,
+            0.0
+          ],
+          [
+            88606.152,
+            90575.891,
+            0.0
+          ],
+          [
+            90576.808,
+            92556.86,
+            0.0
+          ],
+          [
+            92557.537,
+            94545.806,
+            0.0
+          ],
+          [
+            94546.561,
+            96515.946,
+            0.0
+          ],
+          [
+            96516.91,
+            98337.817,
+            0.0
+          ],
+          [
+            98338.219,
+            99956.807,
+            0.0
+          ],
+          [
+            99957.21,
+            101577.764,
+            0.0
+          ],
+          [
+            101578.165,
+            103193.852,
+            0.0
+          ],
+          [
+            103194.255,
+            104811.814,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "2",
+        "0",
+        "4",
+        "28",
+        "1280,1280"
+      ],
+      "group": "core9",
+      "label": "moderate__legacy_static",
+      "fx_name": "full",
+      "cpu": 10,
+      "wall_s": 7414.78
+    },
+    {
+      "roi_us": 102320.5235,
+      "prefill_us": 102309.628,
+      "decode_us": 88357.217,
+      "gate_wait_us": 35000.416,
+      "norm_us": 850.961,
+      "qkv_us": 10022.922,
+      "attn_o_us": 17904.188,
+      "reduce_o_us": 2350.191,
+      "ffn_us": 69190.713,
+      "reduce_down_us": 1979.461,
+      "barrier_us": 3853.14,
+      "phase_mode": 1,
+      "gate_enabled": 1,
+      "commands": 644,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 37130729.0,
+      "row_conf": 1160046.0,
+      "dram_read_mib": 2732.65,
+      "dram_write_mib": 255.05,
+      "overlap_us": 40418.986516,
+      "active_us": 40418.986516,
+      "macs": 13564780544,
+      "pim_burst_bytes": 13197606912,
+      "kv_visible_bytes": 114688,
+      "coherence_ticks": 1815296000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 28,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          4.21,
+          2004.541,
+          6392.48,
+          36283.348
+        ],
+        [
+          36284.161,
+          38841.279,
+          43240.683,
+          56747.366
+        ],
+        [
+          56748.564,
+          58597.774,
+          62318.223,
+          78998.173
+        ],
+        [
+          79001.584,
+          83468.808,
+          88865.204,
+          102319.26
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 0,
+        "init_tp_us": 71157.562,
+        "init_td_us": 43505.275,
+        "final_p_bud_us": 28600.356,
+        "final_tot_bud_us": 35000.247,
+        "final_d_cap_us": 50775.907,
+        "wait_tot_us": 35000.416,
+        "hold_entries": 6,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 3,
+          "aux_open": 3,
+          "layer_bud": 1,
+          "total_bud": 1,
+          "recomp_p": 0,
+          "recomp_d": 0,
+          "final": 0
+        },
+        "p_bud_us": [
+          4839.15,
+          64308.825,
+          28600.356,
+          28600.356
+        ],
+        "d_layers_us": [
+          [
+            5.288,
+            3411.496,
+            1483.774
+          ],
+          [
+            3412.027,
+            5198.292,
+            0.0
+          ],
+          [
+            5198.83,
+            7842.922,
+            760.277
+          ],
+          [
+            7843.392,
+            12421.431,
+            2595.284
+          ],
+          [
+            12421.912,
+            14402.64,
+            0.0
+          ],
+          [
+            14403.133,
+            16387.589,
+            0.0
+          ],
+          [
+            16388.145,
+            18362.965,
+            0.0
+          ],
+          [
+            18363.403,
+            20349.3,
+            0.0
+          ],
+          [
+            20350.176,
+            22337.019,
+            0.0
+          ],
+          [
+            22337.635,
+            24291.02,
+            0.0
+          ],
+          [
+            24291.576,
+            26207.006,
+            0.0
+          ],
+          [
+            26208.02,
+            28178.664,
+            0.0
+          ],
+          [
+            28179.29,
+            30151.146,
+            0.0
+          ],
+          [
+            30151.859,
+            32121.572,
+            0.0
+          ],
+          [
+            32122.201,
+            34099.598,
+            0.0
+          ],
+          [
+            34100.105,
+            35899.068,
+            0.0
+          ],
+          [
+            35899.657,
+            39306.126,
+            1560.557
+          ],
+          [
+            39306.506,
+            41035.677,
+            0.0
+          ],
+          [
+            41036.16,
+            59061.1,
+            16145.606
+          ],
+          [
+            59061.539,
+            60788.83,
+            0.0
+          ],
+          [
+            60789.287,
+            75156.239,
+            12454.918
+          ],
+          [
+            75156.852,
+            77118.176,
+            0.0
+          ],
+          [
+            77118.725,
+            78950.832,
+            0.0
+          ],
+          [
+            78951.509,
+            80839.976,
+            0.0
+          ],
+          [
+            80840.694,
+            82827.311,
+            0.0
+          ],
+          [
+            82828.129,
+            84618.36,
+            0.0
+          ],
+          [
+            84618.773,
+            86397.649,
+            0.0
+          ],
+          [
+            86398.383,
+            88360.913,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "1",
+        "0",
+        "4",
+        "28",
+        "1280,1280"
+      ],
+      "group": "core9",
+      "label": "moderate__new_dynamic",
+      "fx_name": "full",
+      "cpu": 12,
+      "wall_s": 7085.72
+    },
+    {
+      "roi_us": 116472.669,
+      "prefill_us": 116464.671,
+      "decode_us": 107809.731,
+      "gate_wait_us": 21079.649,
+      "norm_us": 826.788,
+      "qkv_us": 7212.279,
+      "attn_o_us": 30925.7,
+      "reduce_o_us": 3659.465,
+      "ffn_us": 71763.53,
+      "reduce_down_us": 2069.939,
+      "barrier_us": 4517.995,
+      "phase_mode": 4,
+      "gate_enabled": 1,
+      "commands": 644,
+      "matrix_ops": 116523008,
+      "per_core_matrix_ops": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "host_blk": 37923344.0,
+      "row_conf": 1537409.0,
+      "dram_read_mib": 2941.55,
+      "dram_write_mib": 276.73,
+      "overlap_us": 46479.02312,
+      "active_us": 46479.02312,
+      "macs": 14669455360,
+      "pim_burst_bytes": 13513228288,
+      "kv_visible_bytes": 114688,
+      "coherence_ticks": 3433472000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 28,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          4.295,
+          2106.485,
+          9938.861,
+          32005.594
+        ],
+        [
+          32006.333,
+          33897.938,
+          41696.774,
+          60975.404
+        ],
+        [
+          60976.558,
+          62850.06,
+          70650.348,
+          89506.614
+        ],
+        [
+          89507.449,
+          91679.219,
+          99173.42,
+          116471.693
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 0,
+        "init_tp_us": 75811.142,
+        "init_td_us": 61596.401,
+        "final_p_bud_us": 7437.384,
+        "final_tot_bud_us": 25881.467,
+        "final_d_cap_us": 27710.991,
+        "wait_tot_us": 21079.649,
+        "hold_entries": 11,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 4,
+          "aux_open": 10,
+          "layer_bud": 3,
+          "total_bud": 0,
+          "recomp_p": 0,
+          "recomp_d": 0,
+          "final": 1
+        },
+        "p_bud_us": [
+          2487.58,
+          7901.147,
+          8054.914,
+          7437.384
+        ],
+        "d_layers_us": [
+          [
+            5.33,
+            3872.107,
+            629.788
+          ],
+          [
+            3872.511,
+            6634.26,
+            0.0
+          ],
+          [
+            6634.717,
+            10395.504,
+            958.44
+          ],
+          [
+            10395.827,
+            14557.415,
+            899.519
+          ],
+          [
+            14557.884,
+            17927.414,
+            0.0
+          ],
+          [
+            17928.225,
+            21318.713,
+            0.0
+          ],
+          [
+            21319.21,
+            24558.69,
+            0.0
+          ],
+          [
+            24559.125,
+            27904.42,
+            0.0
+          ],
+          [
+            27905.02,
+            31222.064,
+            0.0
+          ],
+          [
+            31222.482,
+            35657.361,
+            1631.87
+          ],
+          [
+            35657.871,
+            38408.229,
+            0.0
+          ],
+          [
+            38408.696,
+            42152.547,
+            960.89
+          ],
+          [
+            42152.906,
+            50724.891,
+            5308.568
+          ],
+          [
+            50725.546,
+            53959.681,
+            0.0
+          ],
+          [
+            53960.412,
+            57281.849,
+            0.0
+          ],
+          [
+            57282.399,
+            60469.079,
+            0.0
+          ],
+          [
+            60469.517,
+            64611.171,
+            1171.301
+          ],
+          [
+            64611.655,
+            67368.916,
+            0.0
+          ],
+          [
+            67369.328,
+            71105.677,
+            943.341
+          ],
+          [
+            71106.094,
+            80302.435,
+            5940.368
+          ],
+          [
+            80303.105,
+            83522.223,
+            0.0
+          ],
+          [
+            83522.936,
+            86858.239,
+            0.0
+          ],
+          [
+            86858.779,
+            89934.672,
+            0.0
+          ],
+          [
+            89935.109,
+            94432.618,
+            1736.023
+          ],
+          [
+            94433.02,
+            97207.26,
+            0.0
+          ],
+          [
+            97207.819,
+            101009.845,
+            899.543
+          ],
+          [
+            101010.544,
+            104409.46,
+            0.0
+          ],
+          [
+            104410.455,
+            107813.723,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "4032",
+        "960",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "4",
+        "0",
+        "4",
+        "28",
+        "4032,4032"
+      ],
+      "group": "spin_ablation",
+      "label": "long__dyn_spin4096",
+      "fx_name": "full",
+      "cpu": 2,
+      "wall_s": 7926.88
+    },
+    {
+      "roi_us": 52140.9415,
+      "prefill_us": 52135.177,
+      "decode_us": 32144.927,
+      "gate_wait_us": 4839.331,
+      "norm_us": 317.839,
+      "qkv_us": 3556.776,
+      "attn_o_us": 7126.546,
+      "reduce_o_us": 1215.57,
+      "ffn_us": 39281.41,
+      "reduce_down_us": 633.586,
+      "barrier_us": 1116.514,
+      "phase_mode": 4,
+      "gate_enabled": 1,
+      "commands": 322,
+      "matrix_ops": 58261504,
+      "per_core_matrix_ops": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "host_blk": 23727105.0,
+      "row_conf": 650505.0,
+      "dram_read_mib": 1373.96,
+      "dram_write_mib": 128.12,
+      "overlap_us": 20423.471199,
+      "active_us": 20423.471199,
+      "macs": 6782390272,
+      "pim_burst_bytes": 6598803456,
+      "kv_visible_bytes": 57344,
+      "coherence_ticks": 907648000,
+      "refresh_deadline_misses": 0,
+      "c2": {
+        "stream_pv": 0,
+        "nonstream_pv": 14,
+        "defer_triggers": 0,
+        "defer_cmds": 0
+      },
+      "p_layers_us": [
+        [
+          4.21,
+          2003.681,
+          6066.952,
+          33873.073
+        ],
+        [
+          33873.613,
+          35748.757,
+          38812.033,
+          52139.927
+        ]
+      ],
+      "p8_ctrl": {
+        "static": 0,
+        "init_tp_us": 35578.781,
+        "init_td_us": 21752.637,
+        "final_p_bud_us": 4839.15,
+        "final_tot_bud_us": 9678.3,
+        "final_d_cap_us": -1.0,
+        "wait_tot_us": 4839.331,
+        "hold_entries": 3,
+        "rel": {
+          "cold_free": 0,
+          "attn_open": 1,
+          "aux_open": 2,
+          "layer_bud": 1,
+          "total_bud": 0,
+          "recomp_p": 0,
+          "recomp_d": 1,
+          "final": 0
+        },
+        "p_bud_us": [
+          4839.15,
+          4839.15
+        ],
+        "d_layers_us": [
+          [
+            5.288,
+            3418.782,
+            1482.823
+          ],
+          [
+            3419.157,
+            6544.255,
+            1339.745
+          ],
+          [
+            6544.619,
+            10484.328,
+            2016.762
+          ],
+          [
+            10484.76,
+            12460.955,
+            0.0
+          ],
+          [
+            12461.494,
+            14432.211,
+            0.0
+          ],
+          [
+            14432.861,
+            16414.793,
+            0.0
+          ],
+          [
+            16415.364,
+            18399.533,
+            0.0
+          ],
+          [
+            18400.151,
+            20382.714,
+            0.0
+          ],
+          [
+            20383.342,
+            22364.734,
+            0.0
+          ],
+          [
+            22365.382,
+            24312.397,
+            0.0
+          ],
+          [
+            24312.896,
+            26231.779,
+            0.0
+          ],
+          [
+            26232.422,
+            28203.748,
+            0.0
+          ],
+          [
+            28204.704,
+            30173.407,
+            0.0
+          ],
+          [
+            30174.087,
+            32148.892,
+            0.0
+          ]
+        ]
+      },
+      "guest_args": [
+        "cross00",
+        "64",
+        "2",
+        "1280",
+        "448",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "17179869184",
+        "4",
+        "0",
+        "2",
+        "14",
+        "1280,1280"
+      ],
+      "group": "spin_ablation",
+      "label": "moderate_2p14d__dyn_spin4096",
+      "fx_name": "full",
+      "cpu": 16,
+      "wall_s": 6778.65
+    }
+  ]
+}

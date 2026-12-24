@@ -4,6 +4,10 @@
 #include "ace/Runtime/ace_hetero_runtime.h"
 #include "ace/Runtime/ace_phase_ctrl.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* One outstanding BF16 GEMV, FP32 output. The host owns the uncached
  * window. Do not modify operands or recycle a KV slot before wait. */
 enum ace_pim_op {
@@ -108,6 +112,12 @@ typedef struct {
     const volatile uint32_t *pim_phase_gate;
     ace_phase_ctrl_t *pim_phase_ctrl;
     uint64_t pim_gate_wait_ticks;
+    /* P8.1 C2 streaming / deferred-PV telemetry & ablation control. */
+    uint32_t c2_stream_pv_calls;
+    uint32_t c2_nonstream_pv_calls;
+    uint32_t c2_defer_pv_triggers;
+    uint32_t c2_defer_pv_cmds;
+    uint32_t c2_enable_defer_pv; /* Default 0 (ablation showed deferring PV hurts -0.86 ms) */
 } ace_decode_batch_t;
 void ace_advance_decode_batch(void *state, int projection);
 
@@ -115,4 +125,8 @@ static inline size_t ace_panel32_index(unsigned stride, unsigned row, unsigned c
     return (size_t)(col / 32) * stride * 32 + (size_t)(row / 2) * 64 +
            (col % 32) * 2 + row % 2;
 }
+
+#ifdef __cplusplus
+}
+#endif
 #endif

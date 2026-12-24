@@ -139,7 +139,7 @@ static void attention(const ace_tensor_job_t *job, int phase, unsigned tid, int 
 
     if (phase == ACE_TP_QKV) {
         if (tid == 0 && job->pim_phase_ctrl)
-            ace_phase_ctrl_hold(job->pim_phase_ctrl);
+            ace_phase_ctrl_hold_tier1(job->pim_phase_ctrl, 0);
         ace_layer_weights_t w = *job->weights;
         w.w_q_vnni += (size_t)rank * q * c.hidden_size;
         w.w_k_vnni += (size_t)rank * kv * c.hidden_size;
@@ -165,7 +165,7 @@ static void attention(const ace_tensor_job_t *job, int phase, unsigned tid, int 
     ace_slice_attention(&c, &ws, &prefix, pos, valid, scores, tid == 0);
     if (tid == 0) {
         if (job->pim_phase_ctrl) {
-            ace_phase_ctrl_hold(job->pim_phase_ctrl);
+            ace_phase_ctrl_hold_tier1(job->pim_phase_ctrl, 1);
         } else if (job->pim_phase_gate &&
                    __atomic_load_n(job->pim_phase_gate, __ATOMIC_RELAXED) == 1u) {
             __atomic_store_n(job->pim_phase_gate, 0u, __ATOMIC_RELEASE);
@@ -212,7 +212,7 @@ void ace_tensor_phase(const ace_tensor_job_t *job, int phase, unsigned tid,
     }
     if (phase == ACE_TP_FFN) {
         if (tid == 0 && job->pim_phase_ctrl)
-            ace_phase_ctrl_hold(job->pim_phase_ctrl);
+            ace_phase_ctrl_hold_ffn(job->pim_phase_ctrl);
         const int ftp = job_ffn_tp(job);
         const int fgroups = job_ffn_groups(job);
         const int frank = (int)tid % ftp;

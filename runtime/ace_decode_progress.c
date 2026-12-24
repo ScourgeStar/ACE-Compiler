@@ -273,10 +273,17 @@ static void ring_wait_phase_gate(ace_decode_batch_t *batch, int is_kv_op) {
     const volatile uint32_t *gate = ctrl ? &ctrl->gate : batch->pim_phase_gate;
     if (!gate) return;
     if (__builtin_expect(__atomic_load_n(gate, __ATOMIC_ACQUIRE) != 0u, 1)) return;
+    if (ctrl) ++ctrl->gate_hold_entries;
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     uint64_t t0 = ace_hw_cur_tick();
-    uint64_t base_layer_used = ctrl ? __atomic_load_n(&ctrl->layer_wait_used_ticks, __ATOMIC_RELAXED) : 0ULL;
-    uint64_t base_total_used = ctrl ? __atomic_load_n(&ctrl->total_wait_used_ticks, __ATOMIC_RELAXED) : 0ULL;
+    uint64_t base_total = ctrl ? ctrl->total_wait_used_ticks : 0ULL;
+    if (ctrl) {
+        uint32_t g = __atomic_load_n(&ctrl->layer_gen, __ATOMIC_ACQUIRE);
+        if (g != ctrl->dec_seen_layer_gen) {
+            ctrl->dec_seen_layer_gen = g;
+            ctrl->dec_layer_wait_base = base_total;
+        }
+    }
 #endif
     const unsigned yield_lim = ctrl ? ctrl->spin_yield_limit : 4096u;
     unsigned spins = 0u;
@@ -284,17 +291,26 @@ static void ring_wait_phase_gate(ace_decode_batch_t *batch, int is_kv_op) {
         __asm__ __volatile__("pause");
         ++spins;
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
-        if (ctrl && (spins & 31u) == 0u) {
+        if (ctrl && !ctrl->static_mode && (spins & 31u) == 0u) {
             uint64_t now = ace_hw_cur_tick();
             uint64_t dt = (now > t0) ? (now - t0) : 0ULL;
+            uint32_t g = __atomic_load_n(&ctrl->layer_gen, __ATOMIC_ACQUIRE);
+            if (g != ctrl->dec_seen_layer_gen) {
+                ctrl->dec_seen_layer_gen = g;
+                ctrl->dec_layer_wait_base = base_total + dt;
+            }
             uint64_t l_bud = __atomic_load_n(&ctrl->layer_hold_budget_ticks, __ATOMIC_ACQUIRE);
-            uint64_t t_bud = __atomic_load_n(&ctrl->total_hold_budget_ticks, __ATOMIC_ACQUIRE);
-            if (base_total_used + dt >= t_bud) {
+            uint64_t t_bud = ace_phase_ctrl_eff_total_budget(ctrl);
+            if (base_total + dt >= t_bud) {
+                ++ctrl->rel_total_budget;
                 ace_phase_ctrl_free(ctrl);
                 break;
             }
-            if (base_layer_used + dt >= l_bud) {
-                ace_phase_ctrl_open(ctrl);
+            uint64_t l_used = (base_total + dt > ctrl->dec_layer_wait_base)
+                                  ? (base_total + dt - ctrl->dec_layer_wait_base) : 0ULL;
+            if (l_used >= l_bud) {
+                ++ctrl->rel_layer_budget;
+                ace_phase_ctrl_set_if_not_free(ctrl, 1u);
                 break;
             }
         }
@@ -310,8 +326,8 @@ static void ring_wait_phase_gate(ace_decode_batch_t *batch, int is_kv_op) {
         uint64_t delta = t1 - t0;
         batch->pim_gate_wait_ticks += delta;
         if (ctrl) {
-            __atomic_add_fetch(&ctrl->layer_wait_used_ticks, delta, __ATOMIC_RELAXED);
-            __atomic_add_fetch(&ctrl->total_wait_used_ticks, delta, __ATOMIC_RELAXED);
+            uint64_t next_tot = ctrl->total_wait_used_ticks + delta;
+            __atomic_store_n(&ctrl->total_wait_used_ticks, next_tot, __ATOMIC_RELEASE);
         }
     }
 #endif
@@ -500,6 +516,7 @@ void ace_advance_decode_batch(void *state, int projection) {
         unsigned slot = 0;
         uint64_t first_pv = 0, last_pv = 0;
         if (can_stream_pv) {
+            ++batch->c2_stream_pv_calls;
             /* Candidate 2: Non-blocking CPU Softmax under phase gating.
              * If the gate closes mid-stream, finish draining remaining GQA_QK
              * responses and running CPU Softmax into prob_buf before waiting
@@ -518,12 +535,15 @@ void ace_advance_decode_batch(void *state, int projection) {
                         ring_softmax_bf16(qk_grp + (size_t)r * rows, s->scores,
                                           prob_grp + (size_t)r * rows, rows, scale);
                     }
-                    if (!defer_pv && ring_phase_gate_would_block(batch, 1)) {
+                    if (!defer_pv && batch->c2_enable_defer_pv &&
+                        ring_phase_gate_would_block(batch, 1)) {
                         defer_pv = 1;
                         defer_slot = slot;
                         defer_p_off = p_off;
+                        ++batch->c2_defer_pv_triggers;
                     }
                     if (!defer_pv) {
+                        ring_wait_phase_gate(batch, 1);
                         last_pv = ace_ring_submit(dev, s->owner, ACE_GQA_PV, (uint32_t)g,
                                                   prob_grp, s->kv->v, rows,
                                                   (unsigned)dh, s->kv, (unsigned)(kh * dh),
@@ -543,6 +563,7 @@ void ace_advance_decode_batch(void *state, int projection) {
                     const unsigned rows = s->pos + 1;
                     for (int kh = 0; kh < hkv; ++kh) {
                         if (cur_slot >= defer_slot) {
+                            ++batch->c2_defer_pv_cmds;
                             last_pv = ace_ring_submit(dev, s->owner, ACE_GQA_PV, (uint32_t)g,
                                                       prob_buf + cur_p_off, s->kv->v, rows,
                                                       (unsigned)dh, s->kv, (unsigned)(kh * dh),
@@ -556,6 +577,7 @@ void ace_advance_decode_batch(void *state, int projection) {
                 (void)defer_p_off;
             }
         } else {
+            ++batch->c2_nonstream_pv_calls;
             for (unsigned j = 0; j < B; ++j) {
                 ace_decode_progress_t *s = batch->steps + j;
                 const unsigned rows = s->pos + 1;

@@ -39,7 +39,7 @@ static void check(int dh, int hq, int hk, int pos, int rows, int reorder) {
         order[i] = i%2 ? rows-1-i/2 : i/2;
     int ok = ace_slice_causal_attn_avx10(q, key, value, stride, actual, b, pos,
                                           reorder ? order : NULL, rows, hq, hk, dh, scale);
-    if (dh % 16 || dh > 256 || pos+rows > 8192) {
+    if (dh % 16 || dh > 256 || pos+rows > 16384) {
         assert(!ok && isnan(actual[0]) && b[0] == 0xffff);
     } else {
         assert(ok);
@@ -84,10 +84,16 @@ int main(void) {
     check(48, 8, 2, 15, 5, 0);
     check(64, 4, 1, 64, 19, 1);
     check(128, 7, 1, 512, 17, 1);
+    check(128, 7, 1, 960, 17, 0);
+    check(32, 2, 1, 1024, 17, 0);
     check(256, 2, 1, 5, 3, 0);
     check(32, 1, 1, 8191, 1, 0);
+    check(32, 1, 1, 8192, 1, 0);
+    check(32, 1, 1, 16383, 1, 0);
+    check(32, 1, 1, 16382, 2, 0);
     check(24, 8, 4, 0, 5, 0);
     check(288, 1, 1, 3, 2, 0);
-    check(32, 1, 1, 8192, 1, 0);
+    check(32, 1, 1, 16384, 1, 0);
+    check(32, 1, 1, 16383, 2, 0);
     return 0;
 }

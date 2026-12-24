@@ -99,10 +99,21 @@ typedef struct {
     uint32_t d, kv, f, l, stride, b_dec, s_kv, pos_offset, chunk_m, dec_batches;
     unsigned p_begin, p_end, d_end, input_kv[64];
     int attn_order; /* 0=fused, 1=contiguous, 2=zigzag */
-    int phase_mode; /* 0=off (immediate), 1=aw_pim (Attention-window aligned), 2=aw_pim_strict */
+    int phase_mode; /* 0=off (immediate), 1=dynamic AW-PIM, 2=legacy static AW-PIM, 3=dyn no-defer-PV, 4=dyn spin4096 */
     _Alignas(64) ace_phase_ctrl_t pim_phase_ctrl;
     int pim_gate_active;
+    int pim_ctrl_initialized;
     uint64_t gate_wait_ticks;
+    uint32_t c2_stream_pv_calls;
+    uint32_t c2_nonstream_pv_calls;
+    uint32_t c2_defer_pv_triggers;
+    uint32_t c2_defer_pv_cmds;
+    uint64_t roi_t0_tick;
+    uint32_t tr_p_cnt;
+    uint64_t tr_p_start[ACE_PHASE_TRACE_MAX];
+    uint64_t tr_p_qkv_end[ACE_PHASE_TRACE_MAX];
+    uint64_t tr_p_attn_end[ACE_PHASE_TRACE_MAX];
+    uint64_t tr_p_end[ACE_PHASE_TRACE_MAX];
 #if ACE_COLORED_LAYERS
     size_t cursor[2], end[2];
 #endif
@@ -240,21 +251,18 @@ static void run_decode_range(ctx_t *c, ace_decode_batch_t *batch,
                 };
             }
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
-            int track_ctrl = !ace_phase_ctrl_is_free(batch->pim_phase_ctrl);
+            int track_ctrl = (batch->pim_phase_ctrl != NULL && !batch->pim_phase_ctrl->rel_cold_free);
             uint64_t d_lt0 = track_ctrl ? ace_hw_cur_tick() : 0ULL;
             uint64_t d_w0  = batch->pim_gate_wait_ticks;
 #endif
             for (int op = ACE_Q; op <= ACE_FINISH; ++op)
                 ace_advance_decode_batch(batch, op);
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
-            if (track_ctrl && !ace_phase_ctrl_is_free(batch->pim_phase_ctrl)) {
+            if (track_ctrl) {
                 uint64_t d_lt1 = ace_hw_cur_tick();
-                uint64_t wall = (d_lt1 > d_lt0) ? (d_lt1 - d_lt0) : 0ULL;
                 uint64_t w_used = (batch->pim_gate_wait_ticks > d_w0)
                                       ? (batch->pim_gate_wait_ticks - d_w0) : 0ULL;
-                ace_phase_ctrl_on_decode_layer_done(batch->pim_phase_ctrl,
-                                                    wall > w_used ? (wall - w_used) : 0ULL,
-                                                    d_lt1);
+                ace_phase_ctrl_on_decode_layer_done(batch->pim_phase_ctrl, d_lt0, d_lt1, w_used);
             }
 #endif
         }
@@ -383,8 +391,16 @@ static void *dec_worker(void *arg) {
         if (q) break;
         uint64_t t0 = ace_hw_cur_tick();
         c->dec_batch.pim_gate_wait_ticks = 0;
+        c->dec_batch.c2_stream_pv_calls = 0;
+        c->dec_batch.c2_nonstream_pv_calls = 0;
+        c->dec_batch.c2_defer_pv_triggers = 0;
+        c->dec_batch.c2_defer_pv_cmds = 0;
         run_decode_range(c, &c->dec_batch, c->dec_l0, c->dec_l1, c->dec_reps);
         c->gate_wait_ticks += c->dec_batch.pim_gate_wait_ticks;
+        c->c2_stream_pv_calls += c->dec_batch.c2_stream_pv_calls;
+        c->c2_nonstream_pv_calls += c->dec_batch.c2_nonstream_pv_calls;
+        c->c2_defer_pv_triggers += c->dec_batch.c2_defer_pv_triggers;
+        c->c2_defer_pv_cmds += c->dec_batch.c2_defer_pv_cmds;
         uint64_t t1 = ace_hw_cur_tick();
         c->prof.decode_ticks += tdiff(t0, t1);
         pthread_mutex_lock(&c->dec_mu);
@@ -446,23 +462,44 @@ static void run_prefill_layer(ctx_t *c, unsigned pl) {
         .pim_phase_gate = c->pim_gate_active ? &c->pim_phase_ctrl.gate : NULL,
         .pim_phase_ctrl = c->pim_gate_active ? &c->pim_phase_ctrl : NULL
     };
-    if (c->pim_gate_active && !ace_phase_ctrl_is_free(&c->pim_phase_ctrl))
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+    if (c->pim_gate_active)
         ace_phase_ctrl_on_prefill_layer_start(&c->pim_phase_ctrl, tall0);
-    c->prof.norm_ticks        += dispatch_timed(c, norm_eff_p, ACE_TP_NORM);
-    c->prof.qkv_ticks         += dispatch_timed(c, eff_p, ACE_TP_QKV);
+#endif
+    uint64_t d_norm = dispatch_timed(c, norm_eff_p, ACE_TP_NORM);
+    uint64_t d_qkv  = dispatch_timed(c, eff_p, ACE_TP_QKV);
+    uint64_t t_qkv_end = tall0 + d_norm + d_qkv;
+    uint64_t d_attn = 0ULL;
     if (groups > 1u)
-        c->prof.attn_o_ticks  += dispatch_timed(c, eff_p, ACE_TP_ATTN_O);
+        d_attn = dispatch_timed(c, eff_p, ACE_TP_ATTN_O);
+    uint64_t t_attn_end = t_qkv_end + d_attn;
+    c->prof.norm_ticks   += d_norm;
+    c->prof.qkv_ticks    += d_qkv;
+    c->prof.attn_o_ticks += d_attn;
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+    if (c->pim_gate_active)
+        ace_phase_ctrl_record_prefill_stages(&c->pim_phase_ctrl, t_qkv_end, t_attn_end);
+#endif
     /* Once the final Prefill layer finishes Attention, no further Attention
      * windows remain in this epoch: unconditionally release GO_FREE (2) so
      * any remaining Decode work runs concurrently with the final FFN. */
     if (c->pim_gate_active && pl + 1u == c->p_end)
-        ace_phase_ctrl_free(&c->pim_phase_ctrl);
+        ace_phase_ctrl_free_final(&c->pim_phase_ctrl);
     c->prof.reduce_o_ticks    += dispatch_timed(c, norm_eff_p, ACE_TP_REDUCE_O);
     c->prof.ffn_ticks         += dispatch_timed(c, ffn_eff_p, ACE_TP_FFN);
     c->prof.reduce_down_ticks += dispatch_timed(c, norm_eff_p, ACE_TP_REDUCE_DOWN);
     uint64_t tall1 = ace_hw_cur_tick();
-    if (c->pim_gate_active && !ace_phase_ctrl_is_free(&c->pim_phase_ctrl))
+    if (c->tr_p_cnt < ACE_PHASE_TRACE_MAX) {
+        c->tr_p_start[c->tr_p_cnt] = tall0;
+        c->tr_p_qkv_end[c->tr_p_cnt] = t_qkv_end;
+        c->tr_p_attn_end[c->tr_p_cnt] = t_attn_end;
+        c->tr_p_end[c->tr_p_cnt] = tall1;
+        ++c->tr_p_cnt;
+    }
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+    if (c->pim_gate_active)
         ace_phase_ctrl_on_prefill_layer_done(&c->pim_phase_ctrl, tdiff(tall0, tall1), tall1);
+#endif
     pfx->rows += (int)c->chunk_m;
     c->prof.total_prefill_ticks += tdiff(tall0, tall1);
     return;
@@ -544,7 +581,7 @@ int main(int argc, char **argv) {
     size_t window_bytes = (size_t)strtoull(argv[10], NULL, 10);
     if (p8 && (errno || !window_bytes || window_bytes > ACE_MAX_OPERAND_BYTES || window_bytes % 4096))
         return 2;
-    c.phase_mode = (argc >= 12) ? (int)value(argv[11], p8 ? 1 : 2) : 0;
+    c.phase_mode = (argc >= 12) ? (int)value(argv[11], 4) : 0;
     if (!c.chunk_m || !c.s_kv || !c.b_dec || !c.dec_batches ||
         !c.p_threads || (c.p_threads & (c.p_threads-1u)) ||
         (uint64_t)c.pos_offset + c.chunk_m > ACE_MAX_POSITIONS ||
@@ -596,8 +633,7 @@ int main(int argc, char **argv) {
     size_t pv_e = (size_t)c.b_dec * hkv * ((((size_t)g_rep * dh + 15u) / 16u) * 16u);
     size_t ry_elems = qkv_e;
     if (gu_e > ry_elems) ry_elems = gu_e;
-    if (qk_e > ry_elems) ry_elems = qk_e;
-    if (pv_e > ry_elems) ry_elems = pv_e;
+    if (qk_e + pv_e > ry_elems) ry_elems = qk_e + pv_e;
 
     size_t mat_bytes = 2ULL * c.d * (2ULL * c.d + 2ULL * c.kv + 3ULL * c.f);
     size_t hist_bytes = 4ULL * c.stride * c.kv;
@@ -769,14 +805,27 @@ int main(int argc, char **argv) {
     int gate_enabled = 0;
 
     ace_m5_work_begin();
+    c.roi_t0_tick = ace_hw_cur_tick();
     if (!strcmp(mode, "prefill")) {
         for (unsigned pl = c.p_begin; pl < c.p_end; ++pl) run_prefill_layer(&c, pl);
     } else if (!strcmp(mode, "decode")) {
         if (c.dec_alive) { dec_start(&c, &batch, 0, c.d_end, c.dec_batches); dec_wait(&c); }
-        else run_decode_range(&c, &batch, 0, c.d_end, c.dec_batches);
+        else {
+            run_decode_range(&c, &batch, 0, c.d_end, c.dec_batches);
+            c.c2_stream_pv_calls += batch.c2_stream_pv_calls;
+            c.c2_nonstream_pv_calls += batch.c2_nonstream_pv_calls;
+            c.c2_defer_pv_triggers += batch.c2_defer_pv_triggers;
+            c.c2_defer_pv_cmds += batch.c2_defer_pv_cmds;
+        }
     } else if (!strcmp(mode, "serial")) {
         if (c.dec_alive) { dec_start(&c, &batch, 0, c.d_end, c.dec_batches); dec_wait(&c); }
-        else run_decode_range(&c, &batch, 0, c.d_end, c.dec_batches);
+        else {
+            run_decode_range(&c, &batch, 0, c.d_end, c.dec_batches);
+            c.c2_stream_pv_calls += batch.c2_stream_pv_calls;
+            c.c2_nonstream_pv_calls += batch.c2_nonstream_pv_calls;
+            c.c2_defer_pv_triggers += batch.c2_defer_pv_triggers;
+            c.c2_defer_pv_cmds += batch.c2_defer_pv_cmds;
+        }
         for (unsigned pl = c.p_begin; pl < c.p_end; ++pl) run_prefill_layer(&c, pl);
     } else if (!strcmp(mode, "cross")) {
         unsigned skew = 0;
@@ -786,7 +835,8 @@ int main(int argc, char **argv) {
         if (c.dec_alive) {
             if (skew == 0) {
                 int use_aw = (c.phase_mode == 2) ||
-                             (c.phase_mode == 1 && ace_phase_eligible(c.pos_offset, c.dec_batches));
+                             ((c.phase_mode == 1 || c.phase_mode == 3 || c.phase_mode == 4) &&
+                              ace_phase_eligible(c.pos_offset, c.dec_batches));
                 if (use_aw) {
                     gate_enabled = 1;
                     unsigned p_grp = 1u, f_grp = 1u;
@@ -802,12 +852,17 @@ int main(int argc, char **argv) {
 #endif
                     uint64_t kv_sum = 0ULL;
                     for (unsigned j = 0; j < c.b_dec; ++j) kv_sum += (uint64_t)(c.input_kv[j] + 1u);
-                    ace_phase_ctrl_init(&c.pim_phase_ctrl, &c.cfg, c.chunk_m, c.pos_offset,
-                                        p_grp, f_grp, c.p_end - c.p_begin,
-                                        c.d_end * c.dec_batches, c.b_dec, kv_sum, 0u, 65536u);
+                    uint32_t is_static = (c.phase_mode == 2) ? 1u : 0u;
+                    uint32_t spin_lim  = (c.phase_mode == 2 || c.phase_mode == 4) ? 4096u : 65536u;
+                    ace_phase_ctrl_init_ex(&c.pim_phase_ctrl, &c.cfg, c.chunk_m, c.pos_offset,
+                                           p_grp, f_grp, c.p_end - c.p_begin,
+                                           c.d_end * c.dec_batches, c.b_dec, kv_sum,
+                                           0u, spin_lim, is_static);
                     c.pim_gate_active = 1;
+                    c.pim_ctrl_initialized = 1;
                     batch.pim_phase_gate = &c.pim_phase_ctrl.gate;
                     batch.pim_phase_ctrl = &c.pim_phase_ctrl;
+                    batch.c2_enable_defer_pv = (c.phase_mode == 3) ? 1u : 0u;
                 }
                 ace_ring_prefill_window(1);
                 dec_start(&c, &batch, 0, c.d_end, c.dec_batches);
@@ -922,6 +977,46 @@ int main(int argc, char **argv) {
         for (unsigned j = 0; j < c.b_dec; ++j)
             printf("%s%u", j ? "," : "", c.input_kv[j]);
         putchar(']');
+    }
+    printf(",\"c2\":{\"stream_pv\":%u,\"nonstream_pv\":%u,\"defer_triggers\":%u,\"defer_cmds\":%u}",
+           c.c2_stream_pv_calls, c.c2_nonstream_pv_calls,
+           c.c2_defer_pv_triggers, c.c2_defer_pv_cmds);
+    if (c.tr_p_cnt) {
+        printf(",\"p_layers_us\":[");
+        for (unsigned i = 0; i < c.tr_p_cnt; ++i) {
+            printf("%s[%.3f,%.3f,%.3f,%.3f]", i ? "," : "",
+                   tdiff(c.roi_t0_tick, c.tr_p_start[i]) / 1e6,
+                   tdiff(c.roi_t0_tick, c.tr_p_qkv_end[i]) / 1e6,
+                   tdiff(c.roi_t0_tick, c.tr_p_attn_end[i]) / 1e6,
+                   tdiff(c.roi_t0_tick, c.tr_p_end[i]) / 1e6);
+        }
+        putchar(']');
+    }
+    if (c.pim_ctrl_initialized) {
+        const ace_phase_ctrl_t *pc = &c.pim_phase_ctrl;
+        printf(",\"p8_ctrl\":{\"static\":%u,\"init_tp_us\":%.3f,\"init_td_us\":%.3f,"
+               "\"final_p_bud_us\":%.3f,\"final_tot_bud_us\":%.3f,\"final_d_cap_us\":%.3f,"
+               "\"wait_tot_us\":%.3f,\"hold_entries\":%u,"
+               "\"rel\":{\"cold_free\":%u,\"attn_open\":%u,\"aux_open\":%u,"
+               "\"layer_bud\":%u,\"total_bud\":%u,\"recomp_p\":%u,\"recomp_d\":%u,\"final\":%u},"
+               "\"p_bud_us\":[",
+               pc->static_mode, pc->init_est_tp_ticks / 1e6, pc->init_est_td_ticks / 1e6,
+               pc->static_mode ? -1.0 : pc->layer_hold_budget_ticks / 1e6,
+               pc->static_mode ? -1.0 : pc->total_hold_budget_ticks / 1e6,
+               (pc->dec_total_budget_cap == UINT64_MAX) ? -1.0 : pc->dec_total_budget_cap / 1e6,
+               pc->total_wait_used_ticks / 1e6, pc->gate_hold_entries,
+               pc->rel_cold_free, pc->rel_attn_open, pc->rel_aux_open,
+               pc->rel_layer_budget, pc->rel_total_budget,
+               pc->rel_recompute_free_p, pc->rel_recompute_free_d, pc->rel_final_layer);
+        for (unsigned i = 0; i < pc->p_trace_count && i < ACE_PHASE_TRACE_MAX; ++i)
+            printf("%s%.3f", i ? "," : "", pc->static_mode ? -1.0 : pc->p_layer_budget_snap[i] / 1e6);
+        printf("],\"d_layers_us\":[");
+        for (unsigned i = 0; i < pc->d_trace_count && i < ACE_PHASE_TRACE_MAX; ++i)
+            printf("%s[%.3f,%.3f,%.3f]", i ? "," : "",
+                   tdiff(c.roi_t0_tick, pc->d_layer_start_ts[i]) / 1e6,
+                   tdiff(c.roi_t0_tick, pc->d_layer_end_ts[i]) / 1e6,
+                   pc->d_layer_wait_ticks[i] / 1e6);
+        printf("]}");
     }
     puts("}");
     fflush(stdout);

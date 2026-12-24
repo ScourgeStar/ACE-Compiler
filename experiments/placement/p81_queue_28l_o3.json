@@ -1,0 +1,144 @@
+{
+  "model": "P8-H128-28L-K4",
+  "work": "/home/scourgestar/workspace/ACE-Compiler-p8-opt/build/p81/queue-28l-o3",
+  "arms": {
+    "basic": {
+      "checks": [
+        "sde-cross",
+        "sde-serial",
+        "gem5-cross"
+      ],
+      "output_sha256": "c750d5d19a8ff425f86892e52b636b0805fe6e7464879371ed0d29a287e5cd2b",
+      "roi_us": 21915.6845,
+      "epochs": 35,
+      "paired_steps": 22,
+      "decode_steps": 37,
+      "commands": 12625,
+      "pim_gate_windows": 0,
+      "pim_gate_wait_us": 0.0,
+      "matrix_ops": 1720320,
+      "pim_macs": 173112320,
+      "max_abs_logits": 0.0,
+      "max_abs_kv": 0.0,
+      "greedy_match": true,
+      "tokens": [
+        [
+          23,
+          22,
+          27,
+          0,
+          25,
+          36,
+          39,
+          40,
+          26,
+          15,
+          29,
+          15,
+          29,
+          4,
+          1,
+          34,
+          25,
+          11,
+          27,
+          37,
+          11,
+          59,
+          25
+        ],
+        [
+          58,
+          24,
+          0,
+          7,
+          40,
+          30,
+          29,
+          55,
+          36,
+          21,
+          43,
+          54,
+          59,
+          47,
+          54,
+          59
+        ],
+        [
+          36
+        ]
+      ]
+    },
+    "aware": {
+      "checks": [
+        "sde-cross",
+        "sde-serial",
+        "gem5-cross"
+      ],
+      "output_sha256": "c750d5d19a8ff425f86892e52b636b0805fe6e7464879371ed0d29a287e5cd2b",
+      "roi_us": 21920.2015,
+      "epochs": 35,
+      "paired_steps": 22,
+      "decode_steps": 37,
+      "commands": 12625,
+      "pim_gate_windows": 1,
+      "pim_gate_wait_us": 0.0,
+      "matrix_ops": 1720320,
+      "pim_macs": 173112320,
+      "max_abs_logits": 0.0,
+      "max_abs_kv": 0.0,
+      "greedy_match": true,
+      "tokens": [
+        [
+          23,
+          22,
+          27,
+          0,
+          25,
+          36,
+          39,
+          40,
+          26,
+          15,
+          29,
+          15,
+          29,
+          4,
+          1,
+          34,
+          25,
+          11,
+          27,
+          37,
+          11,
+          59,
+          25
+        ],
+        [
+          58,
+          24,
+          0,
+          7,
+          40,
+          30,
+          29,
+          55,
+          36,
+          21,
+          43,
+          54,
+          59,
+          47,
+          54,
+          59
+        ],
+        [
+          36
+        ]
+      ]
+    }
+  },
+  "all_modes_bitwise_equal": true,
+  "output_sha256": "c750d5d19a8ff425f86892e52b636b0805fe6e7464879371ed0d29a287e5cd2b"
+}
