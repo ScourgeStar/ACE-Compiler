@@ -12,9 +12,9 @@ Read this file in full before modifying any `ACE-Compiler` pass, runtime ABI, be
 - **AMX-Inspired Compiler Path**: Follow proven Intel AMX compiler/LLM design patterns (MLIR/LLVM progressive lowering, `tilecfg` hoisting, `4×2` / `2×4` register blocking across `T0..T7`, fused epilogue layout conversion à la HiNa-MoE/PIMnast, and shape/contention-aware dispatch à la KTransformers/InfAMAX/Cinm/ComPASS).
 - **Precision**: Start with **BF16 inputs + FP32 accumulation** on the CPU ACE path (`TOP2BF16PS`), with **INT8 (`TOP4BSSD`)** as generality check. Document DDR DIMM-PIM arithmetic precision and command granularity explicitly in every configuration.
 - **Archived Legacy Work**: Earlier MoE route-prefetching, `ACE-BSR` sparse sub-block, `ACE-SMS`, and `AceSGPrefetcher` artifacts are archived under `archive/legacy-moe-sparse-prefetch/`. Do **not** build new main-path features on those legacy files.
-- **Target Publication Window**: CCF Architecture / Microarchitecture journal submission **no later than June 2027** (internal freeze target: **May 31, 2027**; primary venues: **ACM TACO** [CCF-A], **ESWEEK 2027 Journal Track → IEEE TCAD [CCF-A] / ACM TECS [CCF-B]**, **IEEE TC** [CCF-A]).
+- **Target publication window**. Aim for ACM TACO or IEEE TC (CCF A). The internal freeze is May 31, 2027 and the internal submission target is June 30, 2027. An external fixed journal deadline is still unconfirmed. The [2027 CASES track](https://esweek.org/cases_cfp/) leads to TECS (CCF B).
 
-See [docs/RESEARCH_PLAN.md](docs/RESEARCH_PLAN.md) for the complete theoretical model, compiler architecture, and experimental plan.
+See [the research plan](docs/RESEARCH_PLAN.md) for causal boundaries, experiment priorities and the handoff between framework and performance work. Start with [P7.1 validation](experiments/placement/P71_VALIDATION.md) before extending the P7 results.
 
 ---
 
@@ -25,7 +25,8 @@ All compilation, functional emulation, and cycle-accurate O3 simulations run on 
 | Component | Verified Path on `13950hx` | Notes / Required Flags |
 | :--- | :--- | :--- |
 | **ACE-Compiler Repo** | `/home/scourgestar/workspace/ACE-Compiler` | Git repo synced with `ScourgeStar/ACE-Compiler` |
-| **Clean `gem5` Repo** | `/home/scourgestar/workspace/gem5` | Branch **`ace-v1-o3`** (base `v26.0.0.0` `stable` `9d368896ce11`), includes DDR4/DDR5 & `MemCtrl` / `DRAMInterface` / `DRAMsim3` hooks |
+| **Active gem5 tree** | `~/workspace/gem5` | Local changes on `ace-v1-lscd` at P7.1 verification. Check against base `9d368896ce11` and patches 0001–0018 with `scripts/check_gem5_sources.py`. Preserve the working tree. |
+| **Current O3 runner** | `~/workspace/gem5/build/X86/gem5.fast` | Use `sim/se_ace_pim.py` for addressed DDR5-PIM experiments. Record the binary identity and use `taskset -c 16-31` on this host for reproduction. |
 | **Prebuilt `gem5` O3** | `/home/scourgestar/workspace/gem5_ace_bf16_o3/build/X86/gem5.fast` | Reference `build21` binary (do **not** delete or modify) |
 | **SE O3 ROI Runner** | `/home/scourgestar/workspace/gem5/configs/ace/se_o3.py` | Supports `--scope roi\|whole --cpu o3\|atomic` |
 | **LLVM 24 + MLIR Src** | `/home/scourgestar/workspace/ace_six_baselines_20261124/llvm/src` | Patched with LLVM PR #208408 (`acev1` X86 backend) + full `mlir/` |

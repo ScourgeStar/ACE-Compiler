@@ -12,6 +12,8 @@
 
 ## Documentation
 
+- [Research plan, causal constraints, next measurements and submission targets](docs/RESEARCH_PLAN.md)
+- [P7.1 phase-aware dispatch, raw timing audit and limits of 28-layer projection](experiments/placement/P71_VALIDATION.md)
 - [P6.1 validation, 7B evidence and reproduction commands](experiments/placement/P61_VALIDATION.md)
 - [Independent attention and FFN grid selection](experiments/placement/P61_DEPLOYMENT.md)
 - [Numerical regression tests and PIM vocabulary timing](experiments/placement/P61_NUMERICS.md)
@@ -62,7 +64,9 @@ python3 -B -m unittest discover -s tests/refresh -p 'test_*.py' -v
 python3 -B experiments/calibration/test_calibration.py -v
 
 # Full build & verification on experimental host (13950hx)
-bash scripts/check_p6.sh --o3
+taskset -c 16-31 bash scripts/demo_p71.sh  # two synthetic prompts and three audited schedules in SDE
+taskset -c 16-31 bash scripts/check_p71.sh --o3
+bash scripts/check_p6.sh  # historical portable checks, P6.1 ELF identity requires its own checkout
 bash scripts/check_framework.sh
 bash scripts/check_calibration.sh
 ```
