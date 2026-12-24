@@ -17,6 +17,18 @@
 
 _Static_assert(sizeof(size_t) >= 8, "addressed PIM requires 64-bit offsets");
 
+static void ace_mmio_copy(void *dst, const void *src, size_t n) {
+    unsigned char *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    while (n > 0) {
+        size_t c = n > 4096u ? 4096u : n;
+        memcpy(d, s, c);
+        d += c;
+        s += c;
+        n -= c;
+    }
+}
+
 static void require(int ok, const char *msg) {
     if (!ok) {
         fprintf(stderr, "addressed PIM error: %s\n", msg);
@@ -175,7 +187,7 @@ void ace_addressed_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op o
     /* A CPU call consumes x synchronously. The split submit/wait API still
      * retains the result until its consumer and counts logical operations. */
 #if !ACE_CPU_ONLY || defined(ACE_HOST_REFERENCE)
-    memcpy(d->x, x, (size_t)k * sizeof(*x));
+    ace_mmio_copy(d->x, x, (size_t)k * sizeof(*x));
     x = d->x;
 #endif
     d->pending = n;
@@ -233,7 +245,7 @@ void ace_addressed_wait(ace_pim_device_t *d, float *out, unsigned n) {
     ace_pim_wait_channels(d->mask);
     require(completed() == d->submitted, "doorbell did not acknowledge GEMV");
 #endif
-    memcpy(out, d->y, (size_t)n * sizeof(*out));
+    ace_mmio_copy(out, d->y, (size_t)n * sizeof(*out));
     d->pending = 0;
     ++d->completed;
 }
@@ -296,7 +308,7 @@ uint64_t ace_ring_submit(ace_pim_device_t *d, uint64_t owner, enum ace_pim_op op
     }
     ++d->submitted;
     ++d->ring_submitted;
-    memcpy(d->ring_x, x, (size_t)m_eff * k * sizeof(*x));
+    ace_mmio_copy(d->ring_x, x, (size_t)m_eff * k * sizeof(*x));
     /* Lean MMIO commit: flush ring_x payload, latch staged UC registers in
      * program order, then serialize RING_PUSH (0xA0) with sfence+mfence. */
     __asm__ __volatile__("sfence" ::: "memory");

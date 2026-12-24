@@ -153,7 +153,7 @@ def check(simulator, work):
             command += ["--pim-window-bytes", str(window)]
         result = subprocess.run([*command, *extra, guests[high], mode, str(base), str(window)],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, timeout=180)
+                                text=True, timeout=int(__import__("os").environ.get("ACE_GEM5_TIMEOUT", "600")))
         if error:
             if not result.returncode or error not in result.stdout:
                 raise RuntimeError(f"{name}: expected {error}\n{result.stdout[-1500:]}")

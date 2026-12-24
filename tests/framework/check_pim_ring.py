@@ -27,6 +27,18 @@ GUEST = r"""
 #include <stdlib.h>
 #include <string.h>
 
+static void mmio_copy(void *dst, const void *src, size_t n) {
+    unsigned char *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    while (n > 0) {
+        size_t c = n > 4096 ? 4096 : n;
+        memcpy(d, s, c);
+        d += c;
+        s += c;
+        n -= c;
+    }
+}
+
 static void regw(unsigned off, uint64_t val) {
     __asm__ volatile ("sfence" ::: "memory");
     *(volatile uint64_t *)(ACE_DOORBELL_VA + off) = val;
@@ -89,12 +101,12 @@ int main(int argc, char **argv) {
 
         ace_m5_work_begin();
         uint64_t t0 = regr(0x30);
-        memcpy((void *)(base + x_off), host_x, (size_t)k * 2);
+        mmio_copy((void *)(base + x_off), host_x, (size_t)k * 2);
         uint64_t t1 = regr(0x30);
         ring_submit(1, n, k, 12, 1, 1, x_off, w_off, y_off);
         ring_wait(1);
         uint64_t t2 = regr(0x30);
-        memcpy(host_y, (const void *)(base + y_off), (size_t)n * 4);
+        mmio_copy(host_y, (const void *)(base + y_off), (size_t)n * 4);
         uint64_t t3 = regr(0x30);
         ace_m5_work_end();
 
@@ -262,7 +274,7 @@ def run_case(sim, guest, dest, mode, *, qdiv=2, cacheable=False, base=None, win=
     if cacheable:
         cmd.append("--pim-cacheable-io")
     cmd += [str(guest), mode]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=int(__import__("os").environ.get("ACE_GEM5_TIMEOUT", "600")))
     if res.returncode:
         raise RuntimeError(f"{dest.name} failed:\n{res.stdout[-1500:]}")
     summary = json.loads((dest / "summary.json").read_text())

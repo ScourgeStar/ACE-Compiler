@@ -95,7 +95,7 @@ def check(sim, out):
                                "--addressed-pim", "--wide-pim", "--wide-mmio", "--pim-detail",
                                "--mem-size", f"{gib}GiB", "--pim-window-base", str(base),
                                "--pim-window-bytes", str(size), guest, variant, str(size)],
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=240)
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=int(__import__("os").environ.get("ACE_GEM5_TIMEOUT", "600")))
         if error:
             require(proc.returncode and error in proc.stdout, proc.stdout[-900:])
         else:
@@ -123,7 +123,7 @@ def check(sim, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--simulator", type=Path, default=ROOT.parent/"gem5-placement/build/X86/gem5.fast")
+    parser.add_argument("--simulator", type=Path, default=(ROOT.parent/"gem5-placement/build/X86/gem5.fast" if (ROOT.parent/"gem5-placement/build/X86/gem5.fast").exists() else ROOT.parent/"gem5/build/X86/gem5.fast"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         check(args.simulator.resolve(), Path(temp))

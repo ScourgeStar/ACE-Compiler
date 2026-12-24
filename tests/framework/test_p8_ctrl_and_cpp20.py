@@ -12,25 +12,32 @@ INC = ROOT / "include"
 
 
 class Avx10Gem5OpcodeAuditTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("gcc") and shutil.which("objdump"), "requires gcc and objdump")
     def test_avx10_object_has_no_gem5_forbidden_opcodes(self):
         """Ensure runtime/ace_nn_ops_avx10.c (compiled with exact framework.py flags)
-        never emits gem5 Patch-0008 unsupported opcodes or zmm16..31 registers."""
+        never emits gem5 Patch-0008 unsupported opcodes, memory-source EVEX shifts, or zmm16..31."""
+        import os, platform
+        x86_cc = os.environ.get("ACE_X86_CC") or ("gcc" if platform.machine() == "x86_64" else shutil.which("x86_64-linux-gnu-gcc"))
+        x86_objdump = (shutil.which("x86_64-conda-linux-gnu-objdump")
+                       or shutil.which("x86_64-linux-gnu-objdump")
+                       or ("objdump" if platform.machine() == "x86_64" and shutil.which("objdump") else None))
+        if not x86_cc or not x86_objdump:
+            self.skipTest("requires x86_64 gcc and objdump")
         forbidden = re.compile(
             r"\b(vblendv\w*|vpblendv\w*|vextracti128|vinserti128|vinsertf128"
             r"|vcmpless|vcmpltss|vcmpps|vcmpsd|kmov\w*|kand\w*|kor\w*)\b"
+            r"|\bvps(?:rl|ll|ra)[dqw]\s+\$0x[0-9a-f]+,[^%]*\("
             r"|%[xyz]mm(1[6-9]|2[0-9]|3[01])\b"
         )
         with tempfile.TemporaryDirectory() as td:
             obj = Path(td) / "ace_nn_ops_avx10.o"
             subprocess.run([
-                "gcc", "-O3", "-std=c11", "-ffp-contract=off",
+                x86_cc, "-O3", "-std=c11", "-ffp-contract=off",
                 "-mavx512f", "-mno-avx512bw", "-mno-avx512vl", "-mno-avx512dq",
                 *(f"-ffixed-xmm{i}" for i in range(16, 32)),
-                "-fno-tree-vectorize", "-I", str(INC), "-c",
+                "-fno-tree-vectorize", "-Wa,-mx86-used-note=no", "-I", str(INC), "-c",
                 str(ROOT / "runtime/ace_nn_ops_avx10.c"), "-o", str(obj),
             ], check=True)
-            dis = subprocess.run(["objdump", "-d", str(obj)], text=True,
+            dis = subprocess.run([x86_objdump, "-d", str(obj)], text=True,
                                  stdout=subprocess.PIPE, check=True).stdout
         hits = [line.strip() for line in dis.splitlines() if forbidden.search(line)]
         self.assertEqual(hits, [], "gem5-unsupported opcodes/regs emitted:\n" + "\n".join(hits[:10]))

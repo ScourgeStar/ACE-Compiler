@@ -197,7 +197,7 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
             x86_cc, "-O3", "-std=c11", "-ffp-contract=off",
             "-mavx512f", "-mno-avx512bw", "-mno-avx512vl", "-mno-avx512dq",
             *(f"-ffixed-xmm{i}" for i in range(16, 32)),
-            "-fno-tree-vectorize", "-I", ROOT / "include", "-c",
+            "-fno-tree-vectorize", "-Wa,-mx86-used-note=no", "-I", ROOT / "include", "-c",
             ROOT / "runtime/ace_nn_ops_avx10.c", "-o", avx_obj], check=True)
         accel_flags.append("-DACE_ENABLE_AVX10_OPS=1")
         accel_objs.append(avx_obj)

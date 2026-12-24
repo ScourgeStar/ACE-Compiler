@@ -420,6 +420,7 @@ void ace_pack_fp32_to_pim_vnni2_avx10(const float *src_fp32, uint16_t *dst_vnni,
                 size_t zmm_base = ((size_t)(mb * 8 + p) * (size_t)nb_blocks + (size_t)nb) * 32u;
                 __m512i u0 = _mm512_castps_si512(_mm512_loadu_ps(r0 + nb * 16));
                 __m512i u1 = _mm512_castps_si512(_mm512_loadu_ps(r1 + nb * 16));
+                __asm__("" : "+v"(u0), "+v"(u1));
 
                 /* Exact RNE BF16 rounding in 32-bit lanes + VNNI-2 interleave in 1 VPORD */
                 __m512i b0 = _mm512_and_si512(_mm512_srli_epi32(u0, 16), v_one);
@@ -474,6 +475,7 @@ void ace_prefill_gqa_causal_attn_avx10(const float *Q, const float *K_rot,
                 const int doff = col % d_h;
                 size_t zmm_base = ((size_t)(mb * 8 + p) * (size_t)v_nb_blocks + (size_t)nb) * 32u;
                 __m512i packed = _mm512_loadu_si512((const __m512i *)(bank + zmm_base));
+                __asm__("" : "+v"(packed));
                 __m512 v_even = _mm512_castsi512_ps(_mm512_slli_epi32(packed, 16));
                 __m512 v_odd  = _mm512_castsi512_ps(_mm512_and_si512(packed, v_hi16));
                 float *vh_base = V_h + (size_t)hkv * (size_t)M * (size_t)d_h;
@@ -637,6 +639,7 @@ uint32_t ace_lm_head_bf16_avx10(const uint16_t *x_bf16, const uint16_t *lm_head,
         for (; j + 32u <= D; j += 32u) {
             __m512i rx = _mm512_loadu_si512((const void *)(x_bf16 + j));
             __m512i rw = _mm512_loadu_si512((const void *)(w + j));
+            __asm__("" : "+v"(rx), "+v"(rw));
             __m512 xe = _mm512_castsi512_ps(_mm512_slli_epi32(rx, 16));
             __m512 we = _mm512_castsi512_ps(_mm512_slli_epi32(rw, 16));
             __m512 xo = _mm512_castsi512_ps(_mm512_and_si512(rx, v_hi));

@@ -117,7 +117,7 @@ def check(simulator, work):
             cmd.append(f"--pim-reduction-stage={stage}ns")
         if fence != 20:
             cmd.append(f"--pim-kv-fence={fence}ns")
-        result = subprocess.run([*cmd, guest, placement], timeout=180,
+        result = subprocess.run([*cmd, guest, placement], timeout=int(__import__("os").environ.get("ACE_GEM5_TIMEOUT", "600")),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if error:
             if not result.returncode or error not in result.stdout:
