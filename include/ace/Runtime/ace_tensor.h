@@ -2,6 +2,7 @@
 #define ACE_RUNTIME_TENSOR_H
 
 #include "ace/Runtime/ace_hetero_runtime.h"
+#include "ace/Runtime/ace_phase_ctrl.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,8 +30,9 @@ typedef struct {
      * duplicate FFN weight DRAM reads). Zero/NULL keeps ffn == attn grid. */
     const ace_tensor_kernels_t *ffn_kernels;
     int ffn_tp, ffn_groups;
-    /* P7 AW-PIM: optional phase gate (0=HOLD during GEMM, 1=GO_ATTN, 2=GO_FREE). */
+    /* P7/P8 AW-PIM: optional phase gate / slack-bounded controller. */
     volatile uint32_t *pim_phase_gate;
+    ace_phase_ctrl_t *pim_phase_ctrl;
 } ace_tensor_job_t;
 
 enum ace_tensor_stage {

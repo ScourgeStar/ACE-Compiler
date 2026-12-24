@@ -226,7 +226,22 @@ def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
     nb = 2
     n_panels = n // 32
     k_pairs = k // 2
-    k_blk = min(k, 512)
+    # Candidate 3B: L2-capacity-aware K-blocking (512 KiB private L2, n_block=256).
+    # Keeps aPack + C_blk + streaming W panel comfortably below 512 KiB while
+    # eliminating redundant C reloads (e.g. O_proj 1 K-block, QKV/Down 2 K-blocks).
+    a_cols = (mb + 1) if (mb & (mb - 1)) == 0 else mb
+    apack_per_k = 32 * a_cols
+    if (apack_per_k + 64) * k <= 320 * 1024:
+        k_blk = k
+    else:
+        max_k = ((188 * 1024) // apack_per_k) & ~31
+        max_k = max(512, min(k, max_k))
+        if is_kv_proj:
+            cands = [d for d in range(max_k, 31, -32) if k % d == 0]
+            k_blk = cands[0] if cands else k
+        else:
+            cands = [d for d in range(max_k, max(512, max_k * 3 // 4) - 1, -32) if k % d == 0]
+            k_blk = cands[0] if cands else max_k
     if k_blk % 2:
         k_blk = k
     layout = ""
@@ -339,7 +354,7 @@ def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix):
     subprocess.run([
         ace_opt, mlir,
         "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion",
-        "--ace-schedule-prefetch",
+        "--ace-schedule-prefetch=prefetch-dist=16",
         "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
         "-o", opt], check=True)
     subprocess.run([ace_opt, opt, "--convert-ace-to-llvm", "-o", llvm], check=True)

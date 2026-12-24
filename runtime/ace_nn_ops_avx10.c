@@ -969,11 +969,37 @@ static inline void ace_unpack_panel32_pair_fp32(const uint16_t *panel, unsigned 
     }
 }
 
+static float decode_exp_sum_avx10(float *scores, unsigned rows, float peak);
+
+__attribute__((noinline, target("no-avx")))
+static float prefill_hmax16_and_tail_scalar(const float *pbuf, const float *sc,
+                                            unsigned j, unsigned rows) {
+    float peak = -INFINITY;
+    for (int k = 0; k < 16; ++k)
+        if (pbuf[k] > peak) peak = pbuf[k];
+    for (; j < rows; ++j)
+        if (sc[j] > peak) peak = sc[j];
+    return peak;
+}
+
+static inline void ace_prefetch_panel32_block(const uint16_t *panel, unsigned stride,
+                                              unsigned row_even, unsigned col, unsigned dh) {
+    const size_t row_off = (size_t)(row_even / 2u) * 64u;
+    for (unsigned a = 0; a < dh; a += 32u) {
+        const unsigned c = col + a;
+        const size_t base = (size_t)(c / 32u) * (size_t)stride * 32u + row_off;
+        _mm_prefetch((const char *)(panel + base), _MM_HINT_T0);
+        _mm_prefetch((const char *)(panel + base + 256u), _MM_HINT_T0);
+    }
+}
+
 /* 11. Exact 0-ULP Block-Tiled AVX-512F Prefill GQA Causal Attention over panel32 KV cache.
- *     - Zero malloc (64 KiB stack scratch), lock-free across 4P/8P workers.
- *     - Unpacks each K/V VNNI-2 cache line ONCE per 16-query batch across GQA heads.
- *     - Non-FMA left-to-right Q*K^T (4x16 register tiled), exact expf softmax, and
- *       8-ZMM register-resident non-FMA P*V with fused VCVTNEPS2BF16 store.
+ *     - Zero malloc (96 KiB stack scratch), lock-free across 4P/8P workers.
+ *     - 16K-float score buffer doubles query batch size B on long contexts (S>=1024),
+ *       halving K/V panel32 unpacks and kt transposes.
+ *     - Non-FMA left-to-right Q*K^T (4x16 register tiled, 2x a-unrolled, cache-blocked kt),
+ *       0-ULP 16-wide AVX-512F Softmax (reusing verified decode_exp_sum_avx10), and
+ *       register-resident non-FMA P*V (dh==128 & dh==32) with fused VCVTNEPS2BF16 store.
  *     - Returns 1 if handled, 0 if caller should fall back to attention_row(). */
 int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
                                 const uint16_t *v_panel, unsigned capacity,
@@ -989,15 +1015,16 @@ int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
         if (ri > max_row) max_row = ri;
     }
     const int global_t_len = pos_offset + max_row + 1;
-    if (((global_t_len + 15) & ~15) > 8192) return 0;
+    if (((global_t_len + 15) & ~15) > 16384) return 0;
 
     const int group = Hq / Hkv;
     const int total_q = n_rows * group;
     const __m512 v_scale = _mm512_set1_ps(scale);
 
-    float sbuf[8192] __attribute__((aligned(64)));
+    float sbuf[16384] __attribute__((aligned(64)));
     float kvbuf[16 * 256] __attribute__((aligned(64)));
     float kt[256 * 16] __attribute__((aligned(64)));
+    float pbuf[16] __attribute__((aligned(64)));
 
     const float *q_ptr[16];
     size_t q_off[16];
@@ -1018,7 +1045,7 @@ int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
                 int t = pos_offset + ri;
                 int next_max = t > batch_max_t ? t : batch_max_t;
                 int next_stride = (next_max + 1 + 15) & ~15;
-                if (B > 0 && (B + 1) * next_stride > 8192) break;
+                if (B > 0 && (B + 1) * next_stride > 16384) break;
                 batch_max_t = next_max;
                 s_stride = next_stride;
                 int h = kvh * group + g;
@@ -1033,6 +1060,8 @@ int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
 
             /* Phase 1: 4x16 register-tiled non-FMA Q * K^T in exact a=0..dh-1 order */
             for (int jb = 0; jb < batch_t_len; jb += 16) {
+                if (jb + 16 < batch_t_len)
+                    ace_prefetch_panel32_block(k_panel, capacity, (unsigned)(jb + 16), col, (unsigned)dh);
                 const int k_cnt = (batch_t_len - jb < 16) ? (batch_t_len - jb) : 16;
                 for (int k = 0; k < k_cnt; k += 2) {
                     ace_unpack_panel32_pair_fp32(
@@ -1042,10 +1071,19 @@ int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
                 }
                 for (int k = k_cnt; k < 16; ++k)
                     memset(kvbuf + (size_t)k * (size_t)dh, 0, (size_t)dh * sizeof(float));
-                for (int a = 0; a < dh; ++a) {
-                    float *dst = kt + (size_t)a * 16u;
-                    for (int k = 0; k < 16; ++k)
-                        dst[k] = kvbuf[(size_t)k * (size_t)dh + (size_t)a];
+                /* Cache-blocked 8x16 transpose eliminates 512B L1D conflict stride */
+                for (int a0 = 0; a0 < dh; a0 += 8) {
+                    for (int k = 0; k < 16; ++k) {
+                        const float *src = kvbuf + (size_t)k * (size_t)dh + (size_t)a0;
+                        kt[(size_t)(a0 + 0) * 16u + (size_t)k] = src[0];
+                        kt[(size_t)(a0 + 1) * 16u + (size_t)k] = src[1];
+                        kt[(size_t)(a0 + 2) * 16u + (size_t)k] = src[2];
+                        kt[(size_t)(a0 + 3) * 16u + (size_t)k] = src[3];
+                        kt[(size_t)(a0 + 4) * 16u + (size_t)k] = src[4];
+                        kt[(size_t)(a0 + 5) * 16u + (size_t)k] = src[5];
+                        kt[(size_t)(a0 + 6) * 16u + (size_t)k] = src[6];
+                        kt[(size_t)(a0 + 7) * 16u + (size_t)k] = src[7];
+                    }
                 }
                 int b = 0;
                 for (; b + 4 <= B; b += 4) {
@@ -1056,12 +1094,17 @@ int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
                     __m512 s0 = _mm512_setzero_ps(), s1 = _mm512_setzero_ps();
                     __m512 s2 = _mm512_setzero_ps(), s3 = _mm512_setzero_ps();
                     const float *kp = kt;
-                    for (int a = 0; a < dh; ++a, kp += 16) {
-                        __m512 kv = _mm512_load_ps(kp);
-                        s0 = _mm512_add_ps(s0, _mm512_mul_ps(_mm512_set1_ps(q0[a]), kv));
-                        s1 = _mm512_add_ps(s1, _mm512_mul_ps(_mm512_set1_ps(q1[a]), kv));
-                        s2 = _mm512_add_ps(s2, _mm512_mul_ps(_mm512_set1_ps(q2[a]), kv));
-                        s3 = _mm512_add_ps(s3, _mm512_mul_ps(_mm512_set1_ps(q3[a]), kv));
+                    for (int a = 0; a < dh; a += 2, kp += 32) {
+                        __m512 kv0 = _mm512_load_ps(kp);
+                        __m512 kv1 = _mm512_load_ps(kp + 16);
+                        s0 = _mm512_add_ps(s0, _mm512_mul_ps(_mm512_set1_ps(q0[a]), kv0));
+                        s1 = _mm512_add_ps(s1, _mm512_mul_ps(_mm512_set1_ps(q1[a]), kv0));
+                        s2 = _mm512_add_ps(s2, _mm512_mul_ps(_mm512_set1_ps(q2[a]), kv0));
+                        s3 = _mm512_add_ps(s3, _mm512_mul_ps(_mm512_set1_ps(q3[a]), kv0));
+                        s0 = _mm512_add_ps(s0, _mm512_mul_ps(_mm512_set1_ps(q0[a + 1]), kv1));
+                        s1 = _mm512_add_ps(s1, _mm512_mul_ps(_mm512_set1_ps(q1[a + 1]), kv1));
+                        s2 = _mm512_add_ps(s2, _mm512_mul_ps(_mm512_set1_ps(q2[a + 1]), kv1));
+                        s3 = _mm512_add_ps(s3, _mm512_mul_ps(_mm512_set1_ps(q3[a + 1]), kv1));
                     }
                     _mm512_store_ps(sbuf + (size_t)(b + 0) * (size_t)s_stride + jb, _mm512_mul_ps(s0, v_scale));
                     _mm512_store_ps(sbuf + (size_t)(b + 1) * (size_t)s_stride + jb, _mm512_mul_ps(s1, v_scale));
@@ -1073,33 +1116,55 @@ int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
                     const float *q0 = q_ptr[b];
                     __m512 s0 = _mm512_setzero_ps();
                     const float *kp = kt;
-                    for (int a = 0; a < dh; ++a, kp += 16) {
-                        __m512 kv = _mm512_load_ps(kp);
-                        s0 = _mm512_add_ps(s0, _mm512_mul_ps(_mm512_set1_ps(q0[a]), kv));
+                    for (int a = 0; a < dh; a += 2, kp += 32) {
+                        __m512 kv0 = _mm512_load_ps(kp);
+                        __m512 kv1 = _mm512_load_ps(kp + 16);
+                        s0 = _mm512_add_ps(s0, _mm512_mul_ps(_mm512_set1_ps(q0[a]), kv0));
+                        s0 = _mm512_add_ps(s0, _mm512_mul_ps(_mm512_set1_ps(q0[a + 1]), kv1));
                     }
                     _mm512_store_ps(sbuf + (size_t)b * (size_t)s_stride + jb, _mm512_mul_ps(s0, v_scale));
                 }
             }
 
-            /* Phase 2: Exact causal Softmax (0 ULP vs scalar attention_row) */
+            /* Phase 2: Exact 0-ULP 16-wide AVX-512F causal Softmax (0 ULP vs scalar) */
             for (int b = 0; b < B; ++b) {
                 float *sc = sbuf + (size_t)b * (size_t)s_stride;
-                const int t = q_t[b];
-                float peak = -INFINITY;
-                for (int j = 0; j <= t; ++j)
-                    if (sc[j] > peak) peak = sc[j];
-                float denom = 0.0f;
-                for (int j = 0; j <= t; ++j) {
-                    sc[j] = expf(sc[j] - peak);
-                    denom += sc[j];
+                const unsigned rows = (unsigned)(q_t[b] + 1);
+                if (rows < 16u) {
+                    float peak = -INFINITY;
+                    for (unsigned j = 0; j < rows; ++j)
+                        if (sc[j] > peak) peak = sc[j];
+                    float denom = 0.0f;
+                    for (unsigned j = 0; j < rows; ++j) {
+                        sc[j] = expf(sc[j] - peak);
+                        denom += sc[j];
+                    }
+                    const float inv = 1.0f / denom;
+                    for (unsigned j = 0; j < rows; ++j)
+                        sc[j] = sc[j] * inv;
+                    continue;
                 }
+                __m512 v_peak = _mm512_set1_ps(-INFINITY);
+                unsigned j = 0;
+                for (; j + 16u <= rows; j += 16u)
+                    v_peak = _mm512_max_ps(v_peak, _mm512_load_ps(sc + j));
+                _mm512_store_ps(pbuf, v_peak);
+                __asm__ volatile("" : "+m"(pbuf));
+                const float peak = prefill_hmax16_and_tail_scalar(pbuf, sc, j, rows);
+                const float denom = decode_exp_sum_avx10(sc, rows, peak);
                 const float inv = 1.0f / denom;
-                for (int j = 0; j <= t; ++j)
+                const __m512 v_inv = _mm512_set1_ps(inv);
+                j = 0;
+                for (; j + 16u <= rows; j += 16u)
+                    _mm512_store_ps(sc + j, _mm512_mul_ps(_mm512_load_ps(sc + j), v_inv));
+                for (; j < rows; ++j)
                     sc[j] = sc[j] * inv;
             }
 
-            /* Phase 3: Tiled V-unpack + 8-ZMM register-resident non-FMA P*V + VCVTNEPS2BF16 */
+            /* Phase 3: Tiled V-unpack + register-resident non-FMA P*V + VCVTNEPS2BF16 */
             for (int jb = 0; jb < batch_t_len; jb += 16) {
+                if (jb + 16 < batch_t_len)
+                    ace_prefetch_panel32_block(v_panel, capacity, (unsigned)(jb + 16), col, (unsigned)dh);
                 const int k_cnt = (batch_t_len - jb < 16) ? (batch_t_len - jb) : 16;
                 for (int k = 0; k < k_cnt; k += 2) {
                     ace_unpack_panel32_pair_fp32(
@@ -1154,6 +1219,21 @@ int ace_slice_causal_attn_avx10(const float *q_s, const uint16_t *k_panel,
                             ace_store_cvtneps2bf16(out_b + 80, o5);
                             ace_store_cvtneps2bf16(out_b + 96, o6);
                             ace_store_cvtneps2bf16(out_b + 112, o7);
+                        }
+                    } else if (dh == 32) {
+                        __m512 o0 = is_first ? _mm512_setzero_ps() : _mm512_loadu_ps(out_f + 0);
+                        __m512 o1 = is_first ? _mm512_setzero_ps() : _mm512_loadu_ps(out_f + 16);
+                        const float *vk = kvbuf;
+                        for (int k = 0; k < k_end; ++k, vk += 32) {
+                            __m512 vp = _mm512_set1_ps(sc[k]);
+                            o0 = _mm512_add_ps(o0, _mm512_mul_ps(vp, _mm512_load_ps(vk + 0)));
+                            o1 = _mm512_add_ps(o1, _mm512_mul_ps(vp, _mm512_load_ps(vk + 16)));
+                        }
+                        _mm512_storeu_ps(out_f + 0, o0);
+                        _mm512_storeu_ps(out_f + 16, o1);
+                        if (is_last) {
+                            ace_store_cvtneps2bf16(out_b + 0, o0);
+                            ace_store_cvtneps2bf16(out_b + 16, o1);
                         }
                     } else {
                         for (int db = 0; db < dh; db += 16) {

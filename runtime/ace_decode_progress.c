@@ -260,24 +260,60 @@ static void ring_softmax_bf16(const float *sc, float *scratch, uint16_t *prob,
 #endif
 }
 
-static void ring_wait_phase_gate(ace_decode_batch_t *batch) {
-    const volatile uint32_t *gate = batch->pim_phase_gate;
+static inline int ring_phase_gate_would_block(const ace_decode_batch_t *batch, int is_kv_op) {
+    const ace_phase_ctrl_t *ctrl = batch->pim_phase_ctrl;
+    if (is_kv_op && ctrl && ctrl->cmd_class_mode) return 0;
+    const volatile uint32_t *gate = ctrl ? &ctrl->gate : batch->pim_phase_gate;
+    return gate && __atomic_load_n(gate, __ATOMIC_ACQUIRE) == 0u;
+}
+
+static void ring_wait_phase_gate(ace_decode_batch_t *batch, int is_kv_op) {
+    ace_phase_ctrl_t *ctrl = batch->pim_phase_ctrl;
+    if (is_kv_op && ctrl && ctrl->cmd_class_mode) return;
+    const volatile uint32_t *gate = ctrl ? &ctrl->gate : batch->pim_phase_gate;
     if (!gate) return;
     if (__builtin_expect(__atomic_load_n(gate, __ATOMIC_ACQUIRE) != 0u, 1)) return;
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     uint64_t t0 = ace_hw_cur_tick();
+    uint64_t base_layer_used = ctrl ? __atomic_load_n(&ctrl->layer_wait_used_ticks, __ATOMIC_RELAXED) : 0ULL;
+    uint64_t base_total_used = ctrl ? __atomic_load_n(&ctrl->total_wait_used_ticks, __ATOMIC_RELAXED) : 0ULL;
 #endif
+    const unsigned yield_lim = ctrl ? ctrl->spin_yield_limit : 4096u;
     unsigned spins = 0u;
     while (__atomic_load_n(gate, __ATOMIC_ACQUIRE) == 0u) {
         __asm__ __volatile__("pause");
-        if (++spins >= 4096u) {
+        ++spins;
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+        if (ctrl && (spins & 31u) == 0u) {
+            uint64_t now = ace_hw_cur_tick();
+            uint64_t dt = (now > t0) ? (now - t0) : 0ULL;
+            uint64_t l_bud = __atomic_load_n(&ctrl->layer_hold_budget_ticks, __ATOMIC_ACQUIRE);
+            uint64_t t_bud = __atomic_load_n(&ctrl->total_hold_budget_ticks, __ATOMIC_ACQUIRE);
+            if (base_total_used + dt >= t_bud) {
+                ace_phase_ctrl_free(ctrl);
+                break;
+            }
+            if (base_layer_used + dt >= l_bud) {
+                ace_phase_ctrl_open(ctrl);
+                break;
+            }
+        }
+#endif
+        if (spins >= yield_lim) {
             spins = 0u;
             sched_yield();
         }
     }
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     uint64_t t1 = ace_hw_cur_tick();
-    if (t1 > t0) batch->pim_gate_wait_ticks += (t1 - t0);
+    if (t1 > t0) {
+        uint64_t delta = t1 - t0;
+        batch->pim_gate_wait_ticks += delta;
+        if (ctrl) {
+            __atomic_add_fetch(&ctrl->layer_wait_used_ticks, delta, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&ctrl->total_wait_used_ticks, delta, __ATOMIC_RELAXED);
+        }
+    }
 #endif
 }
 
@@ -356,7 +392,7 @@ void ace_advance_decode_batch(void *state, int projection) {
             if (s->ws->graph && ace_graph_node(s->ws->graph, ACE_G_D_RMS)) abort();
 #endif
         }
-        ring_wait_phase_gate(batch);
+        ring_wait_phase_gate(batch, 0);
         ace_ring_reset_y(dev);
         batch->t_q = ring_submit_linear(batch, dev, s0->owner, lin_op, 0u, B, batch->x_batch, b->w_q_rm, b->w_q_vnni, d, q, &batch->y_q);
         batch->t_k = ring_submit_linear(batch, dev, s0->owner, lin_op, 1u, B, batch->x_batch, b->w_k_rm, b->w_k_vnni, d, kv, &batch->y_k);
@@ -422,7 +458,7 @@ void ace_advance_decode_batch(void *state, int projection) {
             }
 #endif
         }
-        ring_wait_phase_gate(batch);
+        ring_wait_phase_gate(batch, 1);
         ace_ring_reset_y(dev);
         uint64_t first_t = 0, last_t = 0;
         unsigned slot = 0;
@@ -464,6 +500,13 @@ void ace_advance_decode_batch(void *state, int projection) {
         unsigned slot = 0;
         uint64_t first_pv = 0, last_pv = 0;
         if (can_stream_pv) {
+            /* Candidate 2: Non-blocking CPU Softmax under phase gating.
+             * If the gate closes mid-stream, finish draining remaining GQA_QK
+             * responses and running CPU Softmax into prob_buf before waiting
+             * on the gate, converting dead wait into useful CPU overlap. */
+            int defer_pv = 0;
+            unsigned defer_slot = 0;
+            size_t defer_p_off = 0;
             for (unsigned j = 0; j < B; ++j) {
                 ace_decode_progress_t *s = batch->steps + j;
                 const unsigned rows = s->pos + 1;
@@ -475,15 +518,42 @@ void ace_advance_decode_batch(void *state, int projection) {
                         ring_softmax_bf16(qk_grp + (size_t)r * rows, s->scores,
                                           prob_grp + (size_t)r * rows, rows, scale);
                     }
-                    ring_wait_phase_gate(batch);
-                    last_pv = ace_ring_submit(dev, s->owner, ACE_GQA_PV, (uint32_t)g,
-                                              prob_grp, s->kv->v, rows,
-                                              (unsigned)dh, s->kv, (unsigned)(kh * dh),
-                                              &batch->y_attn[slot]);
-                    if (!first_pv) first_pv = last_pv;
+                    if (!defer_pv && ring_phase_gate_would_block(batch, 1)) {
+                        defer_pv = 1;
+                        defer_slot = slot;
+                        defer_p_off = p_off;
+                    }
+                    if (!defer_pv) {
+                        last_pv = ace_ring_submit(dev, s->owner, ACE_GQA_PV, (uint32_t)g,
+                                                  prob_grp, s->kv->v, rows,
+                                                  (unsigned)dh, s->kv, (unsigned)(kh * dh),
+                                                  &batch->y_attn[slot]);
+                        if (!first_pv) first_pv = last_pv;
+                    }
                     p_off += (size_t)g * rows;
                     ++slot;
                 }
+            }
+            if (defer_pv) {
+                ring_wait_phase_gate(batch, 1);
+                unsigned cur_slot = 0;
+                size_t cur_p_off = 0;
+                for (unsigned j = 0; j < B; ++j) {
+                    ace_decode_progress_t *s = batch->steps + j;
+                    const unsigned rows = s->pos + 1;
+                    for (int kh = 0; kh < hkv; ++kh) {
+                        if (cur_slot >= defer_slot) {
+                            last_pv = ace_ring_submit(dev, s->owner, ACE_GQA_PV, (uint32_t)g,
+                                                      prob_buf + cur_p_off, s->kv->v, rows,
+                                                      (unsigned)dh, s->kv, (unsigned)(kh * dh),
+                                                      &batch->y_attn[cur_slot]);
+                            if (!first_pv) first_pv = last_pv;
+                        }
+                        cur_p_off += (size_t)g * rows;
+                        ++cur_slot;
+                    }
+                }
+                (void)defer_p_off;
             }
         } else {
             for (unsigned j = 0; j < B; ++j) {
@@ -499,7 +569,7 @@ void ace_advance_decode_batch(void *state, int projection) {
                     }
                 }
             }
-            ring_wait_phase_gate(batch);
+            ring_wait_phase_gate(batch, 1);
             ace_ring_reset_y(dev);
             slot = 0;
             p_off = 0;
@@ -542,7 +612,7 @@ void ace_advance_decode_batch(void *state, int projection) {
 #endif
             }
         }
-        ring_wait_phase_gate(batch);
+        ring_wait_phase_gate(batch, 0);
         ace_ring_reset_y(dev);
         batch->t_o = ring_submit_linear(batch, dev, s0->owner, lin_op, 3u, B, batch->x_batch, b->w_o_rm, b->w_o_vnni, q, d, &batch->y_o);
         break;
@@ -563,7 +633,7 @@ void ace_advance_decode_batch(void *state, int projection) {
             }
 #endif
         }
-        ring_wait_phase_gate(batch);
+        ring_wait_phase_gate(batch, 0);
         ace_ring_reset_y(dev);
         ring_submit_linear(batch, dev, s0->owner, lin_op, 4u, B, batch->x_batch, b->w_gate_rm, b->w_gate_vnni, d, f, &batch->y_gate);
         batch->t_up = ring_submit_linear(batch, dev, s0->owner, lin_op, 5u, B, batch->x_batch, b->w_up_rm, b->w_up_vnni, d, f, &batch->y_up);
@@ -583,7 +653,7 @@ void ace_advance_decode_batch(void *state, int projection) {
             }
 #endif
         }
-        ring_wait_phase_gate(batch);
+        ring_wait_phase_gate(batch, 0);
         ace_ring_reset_y(dev);
         batch->t_down = ring_submit_linear(batch, dev, s0->owner, lin_op, 6u, B, batch->x_batch, b->w_down_rm, b->w_down_vnni, f, d, &batch->y_down);
         break;

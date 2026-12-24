@@ -2,6 +2,7 @@
 #define ACE_ADDRESSED_PIM_H
 
 #include "ace/Runtime/ace_hetero_runtime.h"
+#include "ace/Runtime/ace_phase_ctrl.h"
 
 /* One outstanding BF16 GEMV, FP32 output. The host owns the uncached
  * window. Do not modify operands or recycle a KV slot before wait. */
@@ -103,8 +104,9 @@ typedef struct {
     const ace_proj_nobias_fn_t *dec_m16; /* Optional CPU-ACE M=16 linear Decode kernels */
     uint16_t *dec_ace_x;                 /* 64B-aligned [16, max(D,F)] BF16 scratch */
     float *dec_ace_y;                    /* 64B-aligned [16, max(D,F)] FP32 scratch */
-    /* P7 AW-PIM: optional Attention-Window phase gate (NULL = immediate dispatch). */
+    /* P7/P8 AW-PIM: optional Attention-Window phase gate / slack controller. */
     const volatile uint32_t *pim_phase_gate;
+    ace_phase_ctrl_t *pim_phase_ctrl;
     uint64_t pim_gate_wait_ticks;
 } ace_decode_batch_t;
 void ace_advance_decode_batch(void *state, int projection);

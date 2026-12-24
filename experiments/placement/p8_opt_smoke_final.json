@@ -1,0 +1,1964 @@
+{
+  "version": 1,
+  "scope": "Zero-projection body ROI. No output head, service or hardware claims.",
+  "profile": "tiny",
+  "stage": "smoke",
+  "specs": [
+    {
+      "stage": "smoke",
+      "case": "boundary",
+      "valid": 17,
+      "padded_m": 32,
+      "pos": 128,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        16,
+        22
+      ],
+      "gate": true
+    },
+    {
+      "stage": "smoke",
+      "case": "off",
+      "valid": 17,
+      "padded_m": 32,
+      "pos": 64,
+      "p_start": 0,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        16,
+        22
+      ],
+      "gate": false
+    },
+    {
+      "stage": "smoke",
+      "case": "odd",
+      "valid": 13,
+      "padded_m": 16,
+      "pos": 128,
+      "p_start": 25,
+      "p_layers": 3,
+      "d_layers": 3,
+      "groups": 1,
+      "batch": 3,
+      "input_kv": [
+        8,
+        21,
+        32
+      ],
+      "gate": true
+    },
+    {
+      "stage": "smoke",
+      "case": "full",
+      "valid": 64,
+      "padded_m": 64,
+      "pos": 128,
+      "p_start": 24,
+      "p_layers": 4,
+      "d_layers": 28,
+      "groups": 1,
+      "batch": 2,
+      "input_kv": [
+        22,
+        22
+      ],
+      "gate": true
+    }
+  ],
+  "config": {
+    "model_type": "qwen2",
+    "model_name": "P8-H128-28L",
+    "hidden_size": 128,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 4,
+    "head_dim": 32,
+    "intermediate_size": 256,
+    "num_hidden_layers": 28,
+    "vocab_size": 64,
+    "max_position_embeddings": 4096,
+    "tie_word_embeddings": true,
+    "rms_norm_eps": 1e-06,
+    "rope_theta": 1000000.0,
+    "qkv_bias": true
+  },
+  "fixture_sha256": "570292fb63a37b2ded747d015155039d398a288d3ad550e9e2cd3c28dc2f36e5",
+  "elf_sha256": "8731cac58242b905ccad48cb3c6bd5cc3f7b91cdb80c8b47ef6f1fc209c51da3",
+  "tools": {
+    "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+    "gem5.fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+    "se": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+    "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+    "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+    "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+  },
+  "mapping": [
+    "--addressed-pim",
+    "--dram",
+    "ddr5_4ch",
+    "--placement",
+    "shared_ddr",
+    "--prefill-channels",
+    "2",
+    "--wide-pim",
+    "--wide-mmio",
+    "--pim-window-bytes",
+    "1342177280",
+    "--mem-size",
+    "4GiB",
+    "--pim-detail",
+    "--pim-quantum-divisor",
+    "8",
+    "--pim-cacheable-io",
+    "--num-cores",
+    "9",
+    "--private-l2",
+    "--max-ticks",
+    "2000000000000",
+    "--pim-window-base",
+    "2952790016"
+  ],
+  "sources": {
+    "revision": "7dfbd645ed0edc1891e781445607af4e27b4e58e",
+    "dirty": true,
+    "source_sha256": "3722edb70fee5a619701f1435e35dad4fa40dc0312bcc640553edfbbd3c5e459",
+    "driver_sha256": "90cc6cb79a3f7940dbf2f87684d48f70c2e0c225c8a2ddf624682d446721eff5"
+  },
+  "acquisition_sha256": "0b23cd21d18e1ad98938fce49848cb31023fb2eb254d72f4464af5cec42e4be0",
+  "verifier_sha256": "d99564b84526ff30a03c90da60b21388af3c34d2808de5259938114ec619447a",
+  "rows": [
+    {
+      "case": "boundary",
+      "arm": "prefill",
+      "roi_us": 277.7965,
+      "host_blk": 0,
+      "row_conf": 0,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        142,
+        142,
+        142,
+        142
+      ],
+      "rank_jobs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "max_quantum_ns": 0.0,
+      "per_channel_macs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "dram_read_bytes": [
+        757696.0,
+        762816.0,
+        777536.0,
+        758272.0
+      ],
+      "dram_write_bytes": [
+        84544.0,
+        83456.0,
+        94720.0,
+        83904.0
+      ],
+      "norm_us": 8.127,
+      "qkv_us": 112.419,
+      "attn_o_us": 91.849,
+      "reduce_o_us": 8.449,
+      "ffn_us": 47.832,
+      "reduce_down_us": 5.905,
+      "barrier_us": 15.049,
+      "prefill_us": 277.078,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        0
+      ],
+      "matrix_ops": 40960,
+      "commands": 0,
+      "multi_vec_ops": 0,
+      "kv_publications": 0,
+      "coherence_ticks": 0,
+      "kv_visible_bytes": 0,
+      "macs": 0,
+      "matrix_bytes": 0,
+      "pim_burst_bytes": 0,
+      "receipt_sha256": "dfac0b61e9ccdb2933de194c56ed4db1f03c9a3ae934d8a4bbad332d2a3f09ab",
+      "host": {
+        "cpu": 12,
+        "started_ns": 1798122830511158353,
+        "wall_s": 25.952,
+        "max_rss_kib": 450652
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "boundary",
+      "arm": "decode",
+      "roi_us": 654.1895,
+      "host_blk": 95,
+      "row_conf": 478,
+      "overlap_us": 0.0,
+      "active_us": 226.511248,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        336,
+        336,
+        336,
+        336
+      ],
+      "rank_jobs": [
+        662,
+        662,
+        662,
+        662
+      ],
+      "max_quantum_ns": 375.78,
+      "per_channel_macs": [
+        2369024,
+        2369024,
+        2361856,
+        2361856
+      ],
+      "dram_read_bytes": [
+        49856.0,
+        51520.0,
+        49856.0,
+        50560.0
+      ],
+      "dram_write_bytes": [
+        960.0,
+        1088.0,
+        1216.0,
+        960.0
+      ],
+      "norm_us": 0.0,
+      "qkv_us": 0.0,
+      "attn_o_us": 0.0,
+      "reduce_o_us": 0.0,
+      "ffn_us": 0.0,
+      "reduce_down_us": 0.0,
+      "barrier_us": 0.0,
+      "prefill_us": 0.0,
+      "decode_us": 648.655,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "matrix_ops": 0,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9461760,
+      "matrix_bytes": 9748480,
+      "pim_burst_bytes": 9777152,
+      "receipt_sha256": "2ac29cf942847f62ede342086851aa5edeb391b283986387ac874768b24895cc",
+      "host": {
+        "cpu": 20,
+        "started_ns": 1798122830465670664,
+        "wall_s": 22.495,
+        "max_rss_kib": 414108
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "boundary",
+      "arm": "serial",
+      "roi_us": 932.642,
+      "host_blk": 95,
+      "row_conf": 478,
+      "overlap_us": 0.0,
+      "active_us": 226.511248,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        478,
+        478,
+        478,
+        478
+      ],
+      "rank_jobs": [
+        662,
+        662,
+        662,
+        662
+      ],
+      "max_quantum_ns": 375.78,
+      "per_channel_macs": [
+        2369024,
+        2369024,
+        2361856,
+        2361856
+      ],
+      "dram_read_bytes": [
+        803200.0,
+        808768.0,
+        827136.0,
+        805184.0
+      ],
+      "dram_write_bytes": [
+        82688.0,
+        81536.0,
+        97984.0,
+        82112.0
+      ],
+      "norm_us": 8.774,
+      "qkv_us": 112.427,
+      "attn_o_us": 92.734,
+      "reduce_o_us": 7.872,
+      "ffn_us": 47.645,
+      "reduce_down_us": 5.893,
+      "barrier_us": 13.384,
+      "prefill_us": 277.803,
+      "decode_us": 648.655,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        0
+      ],
+      "matrix_ops": 40960,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9461760,
+      "matrix_bytes": 9748480,
+      "pim_burst_bytes": 9777152,
+      "receipt_sha256": "c1a8a0e97fd126f76f13b2c61e87c2dd86555d16d1ca1d7bfabc856f25741b4f",
+      "host": {
+        "cpu": 8,
+        "started_ns": 1798122830511398045,
+        "wall_s": 31.181,
+        "max_rss_kib": 453572
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "boundary",
+      "arm": "basic",
+      "roi_us": 666.7595,
+      "host_blk": 67350,
+      "row_conf": 2322,
+      "overlap_us": 108.153024,
+      "active_us": 238.514073,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        342,
+        342,
+        342,
+        342
+      ],
+      "rank_jobs": [
+        662,
+        662,
+        662,
+        662
+      ],
+      "max_quantum_ns": 422.233,
+      "per_channel_macs": [
+        2369024,
+        2369024,
+        2361856,
+        2361856
+      ],
+      "dram_read_bytes": [
+        804352.0,
+        809088.0,
+        817408.0,
+        805248.0
+      ],
+      "dram_write_bytes": [
+        83712.0,
+        82560.0,
+        84736.0,
+        82368.0
+      ],
+      "norm_us": 8.647,
+      "qkv_us": 121.355,
+      "attn_o_us": 98.811,
+      "reduce_o_us": 9.673,
+      "ffn_us": 54.642,
+      "reduce_down_us": 6.205,
+      "barrier_us": 19.127,
+      "prefill_us": 302.08,
+      "decode_us": 660.957,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        0
+      ],
+      "matrix_ops": 40960,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9461760,
+      "matrix_bytes": 9748480,
+      "pim_burst_bytes": 9777152,
+      "receipt_sha256": "ff588d84eb0661eba5423c8fc917e4c2618802993e720e76c24a4a377803c6a4",
+      "host": {
+        "cpu": 4,
+        "started_ns": 1798122830554905436,
+        "wall_s": 33.098,
+        "max_rss_kib": 456988
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "boundary",
+      "arm": "aware",
+      "roi_us": 665.965,
+      "host_blk": 57725,
+      "row_conf": 2343,
+      "overlap_us": 106.593134,
+      "active_us": 235.626173,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 1,
+      "refresh": [
+        342,
+        342,
+        342,
+        342
+      ],
+      "rank_jobs": [
+        662,
+        662,
+        662,
+        662
+      ],
+      "max_quantum_ns": 404.872,
+      "per_channel_macs": [
+        2369024,
+        2369024,
+        2361856,
+        2361856
+      ],
+      "dram_read_bytes": [
+        804800.0,
+        810240.0,
+        826304.0,
+        806016.0
+      ],
+      "dram_write_bytes": [
+        83776.0,
+        82496.0,
+        96320.0,
+        82944.0
+      ],
+      "norm_us": 9.702,
+      "qkv_us": 125.397,
+      "attn_o_us": 100.924,
+      "reduce_o_us": 8.406,
+      "ffn_us": 52.947,
+      "reduce_down_us": 5.881,
+      "barrier_us": 19.509,
+      "prefill_us": 306.291,
+      "decode_us": 660.206,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        0
+      ],
+      "matrix_ops": 40960,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9461760,
+      "matrix_bytes": 9748480,
+      "pim_burst_bytes": 9777152,
+      "receipt_sha256": "665dff9ff2b2e1504ebb362913d48d7e9c4b14788e64f2e8619587d251d63aee",
+      "host": {
+        "cpu": 0,
+        "started_ns": 1798122830462783242,
+        "wall_s": 33.732,
+        "max_rss_kib": 455112
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "off",
+      "arm": "prefill",
+      "roi_us": 251.6445,
+      "host_blk": 0,
+      "row_conf": 0,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        128,
+        128,
+        128,
+        128
+      ],
+      "rank_jobs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "max_quantum_ns": 0.0,
+      "per_channel_macs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "dram_read_bytes": [
+        690368.0,
+        695296.0,
+        712960.0,
+        691904.0
+      ],
+      "dram_write_bytes": [
+        81792.0,
+        80320.0,
+        92928.0,
+        79872.0
+      ],
+      "norm_us": 7.635,
+      "qkv_us": 112.448,
+      "attn_o_us": 67.858,
+      "reduce_o_us": 7.056,
+      "ffn_us": 47.471,
+      "reduce_down_us": 5.893,
+      "barrier_us": 12.309,
+      "prefill_us": 250.872,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        0
+      ],
+      "matrix_ops": 40960,
+      "commands": 0,
+      "multi_vec_ops": 0,
+      "kv_publications": 0,
+      "coherence_ticks": 0,
+      "kv_visible_bytes": 0,
+      "macs": 0,
+      "matrix_bytes": 0,
+      "pim_burst_bytes": 0,
+      "receipt_sha256": "22716dae12abcf5264ef829fd3d3762deb04c1b2fd0783675bc0e73cc6ce0a20",
+      "host": {
+        "cpu": 19,
+        "started_ns": 1798122830465738031,
+        "wall_s": 46.732,
+        "max_rss_kib": 448976
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "off",
+      "arm": "decode",
+      "roi_us": 649.685,
+      "host_blk": 135,
+      "row_conf": 396,
+      "overlap_us": 0.0,
+      "active_us": 225.004887,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        332,
+        332,
+        332,
+        332
+      ],
+      "rank_jobs": [
+        662,
+        662,
+        662,
+        662
+      ],
+      "max_quantum_ns": 375.78,
+      "per_channel_macs": [
+        2369024,
+        2369024,
+        2361856,
+        2361856
+      ],
+      "dram_read_bytes": [
+        49600.0,
+        51520.0,
+        49600.0,
+        50304.0
+      ],
+      "dram_write_bytes": [
+        1024.0,
+        1088.0,
+        1344.0,
+        960.0
+      ],
+      "norm_us": 0.0,
+      "qkv_us": 0.0,
+      "attn_o_us": 0.0,
+      "reduce_o_us": 0.0,
+      "ffn_us": 0.0,
+      "reduce_down_us": 0.0,
+      "barrier_us": 0.0,
+      "prefill_us": 0.0,
+      "decode_us": 644.326,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "matrix_ops": 0,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9461760,
+      "matrix_bytes": 9748480,
+      "pim_burst_bytes": 9777152,
+      "receipt_sha256": "a4a92c195ffab42ec472c6d39a3c08090a44b977400c0f8b3a5fc83cfb2cfb5f",
+      "host": {
+        "cpu": 22,
+        "started_ns": 1798122830465716777,
+        "wall_s": 21.933,
+        "max_rss_kib": 413744
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "off",
+      "arm": "serial",
+      "roi_us": 902.559,
+      "host_blk": 135,
+      "row_conf": 397,
+      "overlap_us": 0.0,
+      "active_us": 224.961702,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        462,
+        462,
+        462,
+        462
+      ],
+      "rank_jobs": [
+        662,
+        662,
+        662,
+        662
+      ],
+      "max_quantum_ns": 375.78,
+      "per_channel_macs": [
+        2369024,
+        2369024,
+        2361856,
+        2361856
+      ],
+      "dram_read_bytes": [
+        736832.0,
+        742976.0,
+        767040.0,
+        740288.0
+      ],
+      "dram_write_bytes": [
+        79488.0,
+        78720.0,
+        98432.0,
+        78336.0
+      ],
+      "norm_us": 8.872,
+      "qkv_us": 112.293,
+      "attn_o_us": 67.581,
+      "reduce_o_us": 7.035,
+      "ffn_us": 47.664,
+      "reduce_down_us": 5.883,
+      "barrier_us": 14.14,
+      "prefill_us": 252.053,
+      "decode_us": 644.412,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        0
+      ],
+      "matrix_ops": 40960,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9461760,
+      "matrix_bytes": 9748480,
+      "pim_burst_bytes": 9777152,
+      "receipt_sha256": "eb5c4739d4f20402f570b41a146e7bb4243b544a13f63f6ebe876d69517b9c78",
+      "host": {
+        "cpu": 18,
+        "started_ns": 1798122830465666595,
+        "wall_s": 53.669,
+        "max_rss_kib": 454388
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "off",
+      "arm": "basic",
+      "roi_us": 661.499,
+      "host_blk": 53430,
+      "row_conf": 1764,
+      "overlap_us": 86.730965,
+      "active_us": 229.71379,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        338,
+        338,
+        338,
+        338
+      ],
+      "rank_jobs": [
+        662,
+        662,
+        662,
+        662
+      ],
+      "max_quantum_ns": 404.872,
+      "per_channel_macs": [
+        2369024,
+        2369024,
+        2361856,
+        2361856
+      ],
+      "dram_read_bytes": [
+        737280.0,
+        742720.0,
+        750528.0,
+        739456.0
+      ],
+      "dram_write_bytes": [
+        80320.0,
+        79104.0,
+        80576.0,
+        78976.0
+      ],
+      "norm_us": 7.686,
+      "qkv_us": 121.356,
+      "attn_o_us": 70.776,
+      "reduce_o_us": 7.497,
+      "ffn_us": 52.011,
+      "reduce_down_us": 6.167,
+      "barrier_us": 12.309,
+      "prefill_us": 268.245,
+      "decode_us": 655.572,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        0
+      ],
+      "matrix_ops": 40960,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9461760,
+      "matrix_bytes": 9748480,
+      "pim_burst_bytes": 9777152,
+      "receipt_sha256": "c7d2dca216357360e1364eca447706fd0b1304a725c1d374ff652aff17567f30",
+      "host": {
+        "cpu": 17,
+        "started_ns": 1798122830467705782,
+        "wall_s": 56.744,
+        "max_rss_kib": 453484
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "off",
+      "arm": "aware",
+      "roi_us": 660.7345,
+      "host_blk": 59388,
+      "row_conf": 1782,
+      "overlap_us": 91.964723,
+      "active_us": 233.217774,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        338,
+        338,
+        338,
+        338
+      ],
+      "rank_jobs": [
+        662,
+        662,
+        662,
+        662
+      ],
+      "max_quantum_ns": 427.75,
+      "per_channel_macs": [
+        2369024,
+        2369024,
+        2361856,
+        2361856
+      ],
+      "dram_read_bytes": [
+        737280.0,
+        743040.0,
+        779072.0,
+        739520.0
+      ],
+      "dram_write_bytes": [
+        80832.0,
+        79552.0,
+        112832.0,
+        79104.0
+      ],
+      "norm_us": 7.843,
+      "qkv_us": 122.543,
+      "attn_o_us": 71.698,
+      "reduce_o_us": 7.561,
+      "ffn_us": 53.236,
+      "reduce_down_us": 5.877,
+      "barrier_us": 14.383,
+      "prefill_us": 271.528,
+      "decode_us": 654.928,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        5120,
+        0
+      ],
+      "matrix_ops": 40960,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9461760,
+      "matrix_bytes": 9748480,
+      "pim_burst_bytes": 9777152,
+      "receipt_sha256": "2ef7f5ec6d05a4ef85721420a44da0d9737a8f6f3ba731e1a8fe0980776a6342",
+      "host": {
+        "cpu": 16,
+        "started_ns": 1798122830519073989,
+        "wall_s": 56.967,
+        "max_rss_kib": 453760
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "odd",
+      "arm": "prefill",
+      "roi_us": 195.8885,
+      "host_blk": 0,
+      "row_conf": 0,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        100,
+        100,
+        100,
+        100
+      ],
+      "rank_jobs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "max_quantum_ns": 0.0,
+      "per_channel_macs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "dram_read_bytes": [
+        402752.0,
+        404352.0,
+        409280.0,
+        403712.0
+      ],
+      "dram_write_bytes": [
+        73856.0,
+        72960.0,
+        73856.0,
+        73728.0
+      ],
+      "norm_us": 6.005,
+      "qkv_us": 151.549,
+      "attn_o_us": 0.0,
+      "reduce_o_us": 6.223,
+      "ffn_us": 26.866,
+      "reduce_down_us": 2.795,
+      "barrier_us": 16.759,
+      "prefill_us": 195.3,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        2688,
+        2688,
+        2688,
+        2688,
+        1152,
+        1152,
+        1152,
+        1152,
+        0
+      ],
+      "matrix_ops": 15360,
+      "commands": 0,
+      "multi_vec_ops": 0,
+      "kv_publications": 0,
+      "coherence_ticks": 0,
+      "kv_visible_bytes": 0,
+      "macs": 0,
+      "matrix_bytes": 0,
+      "pim_burst_bytes": 0,
+      "receipt_sha256": "4019e16be6b328339351ba2143db9fdd422a05b54b3278d754b490127d609b57",
+      "host": {
+        "cpu": 26,
+        "started_ns": 1798122830511162726,
+        "wall_s": 28.548,
+        "max_rss_kib": 437632
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "odd",
+      "arm": "decode",
+      "roi_us": 123.403,
+      "host_blk": 21,
+      "row_conf": 69,
+      "overlap_us": 0.0,
+      "active_us": 34.049091,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        64,
+        64,
+        64,
+        64
+      ],
+      "rank_jobs": [
+        94,
+        94,
+        94,
+        94
+      ],
+      "max_quantum_ns": 451.523,
+      "per_channel_macs": [
+        381696,
+        381696,
+        380160,
+        380160
+      ],
+      "dram_read_bytes": [
+        24256.0,
+        26112.0,
+        19456.0,
+        19776.0
+      ],
+      "dram_write_bytes": [
+        1088.0,
+        1280.0,
+        1280.0,
+        960.0
+      ],
+      "norm_us": 0.0,
+      "qkv_us": 0.0,
+      "attn_o_us": 0.0,
+      "reduce_o_us": 0.0,
+      "ffn_us": 0.0,
+      "reduce_down_us": 0.0,
+      "barrier_us": 0.0,
+      "prefill_us": 0.0,
+      "decode_us": 117.909,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "matrix_ops": 0,
+      "commands": 93,
+      "multi_vec_ops": 21,
+      "kv_publications": 9,
+      "coherence_ticks": 4944000,
+      "kv_visible_bytes": 4608,
+      "macs": 1523712,
+      "matrix_bytes": 1081344,
+      "pim_burst_bytes": 1084416,
+      "receipt_sha256": "cbc0590e22466cb3441daa2942b7d01f77e20395c487070f1758edf478b36428",
+      "host": {
+        "cpu": 27,
+        "started_ns": 1798122830465675460,
+        "wall_s": 14.096,
+        "max_rss_kib": 413504
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "odd",
+      "arm": "serial",
+      "roi_us": 318.3785,
+      "host_blk": 20,
+      "row_conf": 69,
+      "overlap_us": 0.0,
+      "active_us": 34.047646,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        164,
+        164,
+        164,
+        164
+      ],
+      "rank_jobs": [
+        94,
+        94,
+        94,
+        94
+      ],
+      "max_quantum_ns": 451.523,
+      "per_channel_macs": [
+        381696,
+        381696,
+        380160,
+        380160
+      ],
+      "dram_read_bytes": [
+        422976.0,
+        425088.0,
+        424192.0,
+        419456.0
+      ],
+      "dram_write_bytes": [
+        73344.0,
+        72064.0,
+        73216.0,
+        72960.0
+      ],
+      "norm_us": 6.704,
+      "qkv_us": 149.957,
+      "attn_o_us": 0.0,
+      "reduce_o_us": 5.81,
+      "ffn_us": 27.439,
+      "reduce_down_us": 2.829,
+      "barrier_us": 15.352,
+      "prefill_us": 194.447,
+      "decode_us": 117.918,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        2688,
+        2688,
+        2688,
+        2688,
+        1152,
+        1152,
+        1152,
+        1152,
+        0
+      ],
+      "matrix_ops": 15360,
+      "commands": 93,
+      "multi_vec_ops": 21,
+      "kv_publications": 9,
+      "coherence_ticks": 4944000,
+      "kv_visible_bytes": 4608,
+      "macs": 1523712,
+      "matrix_bytes": 1081344,
+      "pim_burst_bytes": 1084416,
+      "receipt_sha256": "14d4bb61fd156839ce9281eade56e0b3a29907dcf3fdfe10390d4d50c353a497",
+      "host": {
+        "cpu": 25,
+        "started_ns": 1798122830511159328,
+        "wall_s": 30.29,
+        "max_rss_kib": 441892
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "odd",
+      "arm": "basic",
+      "roi_us": 204.611,
+      "host_blk": 17685,
+      "row_conf": 672,
+      "overlap_us": 34.773751,
+      "active_us": 34.773751,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        106,
+        106,
+        106,
+        106
+      ],
+      "rank_jobs": [
+        94,
+        94,
+        94,
+        94
+      ],
+      "max_quantum_ns": 466.523,
+      "per_channel_macs": [
+        381696,
+        381696,
+        380160,
+        380160
+      ],
+      "dram_read_bytes": [
+        421248.0,
+        423040.0,
+        422400.0,
+        417152.0
+      ],
+      "dram_write_bytes": [
+        71616.0,
+        70592.0,
+        71424.0,
+        71232.0
+      ],
+      "norm_us": 5.782,
+      "qkv_us": 156.582,
+      "attn_o_us": 0.0,
+      "reduce_o_us": 6.561,
+      "ffn_us": 29.642,
+      "reduce_down_us": 2.769,
+      "barrier_us": 14.966,
+      "prefill_us": 203.156,
+      "decode_us": 124.221,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        2688,
+        2688,
+        2688,
+        2688,
+        1152,
+        1152,
+        1152,
+        1152,
+        0
+      ],
+      "matrix_ops": 15360,
+      "commands": 93,
+      "multi_vec_ops": 21,
+      "kv_publications": 9,
+      "coherence_ticks": 4944000,
+      "kv_visible_bytes": 4608,
+      "macs": 1523712,
+      "matrix_bytes": 1081344,
+      "pim_burst_bytes": 1084416,
+      "receipt_sha256": "dd2906342d14d4772f5a597764bf74892ac1ff85d8a0c789d819dae0e3165d13",
+      "host": {
+        "cpu": 24,
+        "started_ns": 1798122830511157566,
+        "wall_s": 30.836,
+        "max_rss_kib": 440232
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "odd",
+      "arm": "aware",
+      "roi_us": 212.03,
+      "host_blk": 17303,
+      "row_conf": 951,
+      "overlap_us": 38.4495,
+      "active_us": 38.4495,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 1,
+      "refresh": [
+        108,
+        108,
+        108,
+        108
+      ],
+      "rank_jobs": [
+        94,
+        94,
+        94,
+        94
+      ],
+      "max_quantum_ns": 480.615,
+      "per_channel_macs": [
+        381696,
+        381696,
+        380160,
+        380160
+      ],
+      "dram_read_bytes": [
+        422720.0,
+        424576.0,
+        423744.0,
+        418816.0
+      ],
+      "dram_write_bytes": [
+        73536.0,
+        72512.0,
+        73216.0,
+        73216.0
+      ],
+      "norm_us": 6.425,
+      "qkv_us": 159.158,
+      "attn_o_us": 0.0,
+      "reduce_o_us": 7.082,
+      "ffn_us": 31.402,
+      "reduce_down_us": 2.84,
+      "barrier_us": 18.203,
+      "prefill_us": 208.764,
+      "decode_us": 148.115,
+      "gate_wait_us": 23.089,
+      "per_core_matrix_ops": [
+        2688,
+        2688,
+        2688,
+        2688,
+        1152,
+        1152,
+        1152,
+        1152,
+        0
+      ],
+      "matrix_ops": 15360,
+      "commands": 93,
+      "multi_vec_ops": 21,
+      "kv_publications": 9,
+      "coherence_ticks": 4944000,
+      "kv_visible_bytes": 4608,
+      "macs": 1523712,
+      "matrix_bytes": 1081344,
+      "pim_burst_bytes": 1084416,
+      "receipt_sha256": "628606b7a5453402083a5fc1fae27620630f64b2f519d31beb22dabd410f4c4d",
+      "host": {
+        "cpu": 23,
+        "started_ns": 1798122830511154413,
+        "wall_s": 30.365,
+        "max_rss_kib": 440764
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "full",
+      "arm": "prefill",
+      "roi_us": 499.58,
+      "host_blk": 0,
+      "row_conf": 0,
+      "overlap_us": 0.0,
+      "active_us": 0.0,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        256,
+        256,
+        256,
+        256
+      ],
+      "rank_jobs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "max_quantum_ns": 0.0,
+      "per_channel_macs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "dram_read_bytes": [
+        804416.0,
+        809344.0,
+        826368.0,
+        804480.0
+      ],
+      "dram_write_bytes": [
+        110336.0,
+        106880.0,
+        123840.0,
+        109824.0
+      ],
+      "norm_us": 10.76,
+      "qkv_us": 188.231,
+      "attn_o_us": 185.818,
+      "reduce_o_us": 12.905,
+      "ffn_us": 87.448,
+      "reduce_down_us": 11.175,
+      "barrier_us": 36.619,
+      "prefill_us": 498.867,
+      "decode_us": 0.0,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        0
+      ],
+      "matrix_ops": 81920,
+      "commands": 0,
+      "multi_vec_ops": 0,
+      "kv_publications": 0,
+      "coherence_ticks": 0,
+      "kv_visible_bytes": 0,
+      "macs": 0,
+      "matrix_bytes": 0,
+      "pim_burst_bytes": 0,
+      "receipt_sha256": "28b8c4d7c49def0438a992433b7f1a125ff50d196d685db9fd2c2bafecd991d1",
+      "host": {
+        "cpu": 14,
+        "started_ns": 1798122830511152446,
+        "wall_s": 43.91,
+        "max_rss_kib": 452456
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "full",
+      "arm": "decode",
+      "roi_us": 661.1525,
+      "host_blk": 138,
+      "row_conf": 580,
+      "overlap_us": 0.0,
+      "active_us": 223.948288,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        340,
+        340,
+        340,
+        340
+      ],
+      "rank_jobs": [
+        661,
+        661,
+        661,
+        661
+      ],
+      "max_quantum_ns": 375.78,
+      "per_channel_macs": [
+        2379776,
+        2379776,
+        2372608,
+        2372608
+      ],
+      "dram_read_bytes": [
+        35136.0,
+        37056.0,
+        63808.0,
+        64448.0
+      ],
+      "dram_write_bytes": [
+        1088.0,
+        1216.0,
+        27904.0,
+        27712.0
+      ],
+      "norm_us": 0.0,
+      "qkv_us": 0.0,
+      "attn_o_us": 0.0,
+      "reduce_o_us": 0.0,
+      "ffn_us": 0.0,
+      "reduce_down_us": 0.0,
+      "barrier_us": 0.0,
+      "prefill_us": 0.0,
+      "decode_us": 656.003,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "matrix_ops": 0,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9504768,
+      "matrix_bytes": 9834496,
+      "pim_burst_bytes": 9863168,
+      "receipt_sha256": "54f9892a7566ac4c15b231d2eef59e7f8a853e1e4aa8ea804e108cd2b496277e",
+      "host": {
+        "cpu": 21,
+        "started_ns": 1798122830465687097,
+        "wall_s": 23.335,
+        "max_rss_kib": 415900
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "full",
+      "arm": "serial",
+      "roi_us": 1163.9455,
+      "host_blk": 126,
+      "row_conf": 561,
+      "overlap_us": 0.0,
+      "active_us": 227.293159,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        598,
+        598,
+        598,
+        598
+      ],
+      "rank_jobs": [
+        661,
+        661,
+        661,
+        661
+      ],
+      "max_quantum_ns": 375.78,
+      "per_channel_macs": [
+        2379776,
+        2379776,
+        2372608,
+        2372608
+      ],
+      "dram_read_bytes": [
+        839168.0,
+        845632.0,
+        893696.0,
+        870144.0
+      ],
+      "dram_write_bytes": [
+        109184.0,
+        105664.0,
+        154944.0,
+        134016.0
+      ],
+      "norm_us": 11.685,
+      "qkv_us": 189.0,
+      "attn_o_us": 186.132,
+      "reduce_o_us": 12.961,
+      "ffn_us": 87.756,
+      "reduce_down_us": 11.19,
+      "barrier_us": 39.682,
+      "prefill_us": 501.219,
+      "decode_us": 657.155,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        0
+      ],
+      "matrix_ops": 81920,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9504768,
+      "matrix_bytes": 9834496,
+      "pim_burst_bytes": 9863168,
+      "receipt_sha256": "8fcf0cfc7c5b866e1664dacf4b20e9fc176a89577315bf3a6a7c265051e6b444",
+      "host": {
+        "cpu": 10,
+        "started_ns": 1798122830550154952,
+        "wall_s": 48.192,
+        "max_rss_kib": 458324
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "full",
+      "arm": "basic",
+      "roi_us": 674.499,
+      "host_blk": 45170,
+      "row_conf": 3268,
+      "overlap_us": 191.761805,
+      "active_us": 238.717339,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 0,
+      "refresh": [
+        346,
+        346,
+        346,
+        346
+      ],
+      "rank_jobs": [
+        661,
+        661,
+        661,
+        661
+      ],
+      "max_quantum_ns": 431.767,
+      "per_channel_macs": [
+        2379776,
+        2379776,
+        2372608,
+        2372608
+      ],
+      "dram_read_bytes": [
+        842688.0,
+        849024.0,
+        886464.0,
+        872704.0
+      ],
+      "dram_write_bytes": [
+        118976.0,
+        115264.0,
+        151744.0,
+        145152.0
+      ],
+      "norm_us": 10.437,
+      "qkv_us": 203.389,
+      "attn_o_us": 198.682,
+      "reduce_o_us": 13.246,
+      "ffn_us": 98.283,
+      "reduce_down_us": 11.421,
+      "barrier_us": 43.023,
+      "prefill_us": 538.341,
+      "decode_us": 669.18,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        0
+      ],
+      "matrix_ops": 81920,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9504768,
+      "matrix_bytes": 9834496,
+      "pim_burst_bytes": 9863168,
+      "receipt_sha256": "87783ce5b739d08b3cb3c9a54773709aebacd3164711a1ceb7dec2365f8c7ba8",
+      "host": {
+        "cpu": 6,
+        "started_ns": 1798122830513236137,
+        "wall_s": 51.824,
+        "max_rss_kib": 457596
+      },
+      "attempt": "attempt-001"
+    },
+    {
+      "case": "full",
+      "arm": "aware",
+      "roi_us": 674.6815,
+      "host_blk": 55006,
+      "row_conf": 3096,
+      "overlap_us": 192.38246,
+      "active_us": 240.502921,
+      "refresh_deadline_misses": 0,
+      "gate_enabled": 1,
+      "refresh": [
+        346,
+        346,
+        346,
+        346
+      ],
+      "rank_jobs": [
+        661,
+        661,
+        661,
+        661
+      ],
+      "max_quantum_ns": 404.872,
+      "per_channel_macs": [
+        2379776,
+        2379776,
+        2372608,
+        2372608
+      ],
+      "dram_read_bytes": [
+        839744.0,
+        845760.0,
+        885888.0,
+        870272.0
+      ],
+      "dram_write_bytes": [
+        120064.0,
+        116224.0,
+        154048.0,
+        146304.0
+      ],
+      "norm_us": 11.65,
+      "qkv_us": 200.435,
+      "attn_o_us": 198.576,
+      "reduce_o_us": 13.991,
+      "ffn_us": 94.896,
+      "reduce_down_us": 11.796,
+      "barrier_us": 38.162,
+      "prefill_us": 534.346,
+      "decode_us": 669.354,
+      "gate_wait_us": 0.0,
+      "per_core_matrix_ops": [
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        0
+      ],
+      "matrix_ops": 81920,
+      "commands": 644,
+      "multi_vec_ops": 196,
+      "kv_publications": 56,
+      "coherence_ticks": 30464000,
+      "kv_visible_bytes": 28672,
+      "macs": 9504768,
+      "matrix_bytes": 9834496,
+      "pim_burst_bytes": 9863168,
+      "receipt_sha256": "72fc517928d6d609bb853d381f7e5a539e3717edfd13b57a28994128102c83bd",
+      "host": {
+        "cpu": 2,
+        "started_ns": 1798122830516197196,
+        "wall_s": 51.882,
+        "max_rss_kib": 457876
+      },
+      "attempt": "attempt-001"
+    }
+  ],
+  "pending": [],
+  "other_attempts": [],
+  "complete": true,
+  "comparisons": {
+    "boundary": {
+      "roi_us": {
+        "prefill": 277.7965,
+        "decode": 654.1895,
+        "serial": 932.642,
+        "basic": 666.7595,
+        "aware": 665.965
+      },
+      "basic_minus_aware_us": 0.7944999999999709,
+      "basic_minus_aware_pct": 0.11915840719179417,
+      "serial_minus_basic_us": 265.88250000000005,
+      "serial_minus_aware_us": 266.677,
+      "gate_wait_us": 0.0
+    },
+    "off": {
+      "roi_us": {
+        "prefill": 251.6445,
+        "decode": 649.685,
+        "serial": 902.559,
+        "basic": 661.499,
+        "aware": 660.7345
+      },
+      "basic_minus_aware_us": 0.7644999999999982,
+      "basic_minus_aware_pct": 0.11557084742380536,
+      "serial_minus_basic_us": 241.05999999999995,
+      "serial_minus_aware_us": 241.82449999999994,
+      "gate_wait_us": 0.0
+    },
+    "odd": {
+      "roi_us": {
+        "prefill": 195.8885,
+        "decode": 123.403,
+        "serial": 318.3785,
+        "basic": 204.611,
+        "aware": 212.03
+      },
+      "basic_minus_aware_us": -7.419000000000011,
+      "basic_minus_aware_pct": -3.625904765628442,
+      "serial_minus_basic_us": 113.76749999999998,
+      "serial_minus_aware_us": 106.34849999999997,
+      "gate_wait_us": 23.089
+    },
+    "full": {
+      "roi_us": {
+        "prefill": 499.58,
+        "decode": 661.1525,
+        "serial": 1163.9455,
+        "basic": 674.499,
+        "aware": 674.6815
+      },
+      "basic_minus_aware_us": -0.18250000000000455,
+      "basic_minus_aware_pct": -0.02705711943234972,
+      "serial_minus_basic_us": 489.4465,
+      "serial_minus_aware_us": 489.264,
+      "gate_wait_us": 0.0
+    }
+  },
+  "difference": {
+    "scope": "Positive savings favor the candidate. One observation per arm.",
+    "baseline": "42b53c2db43ec30e00c388bd9db2d18adeae8b689e16f1f05ae94f2f0dbeac70",
+    "candidate": "570292fb63a37b2ded747d015155039d398a288d3ad550e9e2cd3c28dc2f36e5",
+    "baseline_tools": {
+      "ace-opt": "19c368c3419ba1f98267cc7c796aa7909ee5d61a85f4f6c72145b54ab2079149",
+      "gem5.fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+      "se": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+      "gcc": "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88",
+      "mlir-translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+      "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928"
+    },
+    "changed_tools": [],
+    "cases": {
+      "boundary": {
+        "prefill": {
+          "baseline_us": 359.983,
+          "candidate_us": 277.7965,
+          "saved_us": 82.18650000000002,
+          "saved_pct": 22.83066144790171,
+          "wait_change_us": 0.0
+        },
+        "decode": {
+          "baseline_us": 649.813,
+          "candidate_us": 654.1895,
+          "saved_us": -4.3764999999999645,
+          "saved_pct": -0.673501453495077,
+          "wait_change_us": 0.0
+        },
+        "serial": {
+          "baseline_us": 1009.4975,
+          "candidate_us": 932.642,
+          "saved_us": 76.85549999999989,
+          "saved_pct": 7.61324322249435,
+          "wait_change_us": 0.0
+        },
+        "basic": {
+          "baseline_us": 664.2375,
+          "candidate_us": 666.7595,
+          "saved_us": -2.522000000000048,
+          "saved_pct": -0.37968347164983135,
+          "wait_change_us": 0.0
+        },
+        "aware": {
+          "baseline_us": 812.498,
+          "candidate_us": 665.965,
+          "saved_us": 146.53300000000002,
+          "saved_pct": 18.03487516276963,
+          "wait_change_us": -156.539
+        }
+      },
+      "off": {
+        "prefill": {
+          "baseline_us": 289.8345,
+          "candidate_us": 251.6445,
+          "saved_us": 38.19,
+          "saved_pct": 13.176485201037144,
+          "wait_change_us": 0.0
+        },
+        "decode": {
+          "baseline_us": 648.184,
+          "candidate_us": 649.685,
+          "saved_us": -1.5009999999999764,
+          "saved_pct": -0.23157004801105496,
+          "wait_change_us": 0.0
+        },
+        "serial": {
+          "baseline_us": 937.065,
+          "candidate_us": 902.559,
+          "saved_us": 34.506000000000085,
+          "saved_pct": 3.682348609754935,
+          "wait_change_us": 0.0
+        },
+        "basic": {
+          "baseline_us": 659.8435,
+          "candidate_us": 661.499,
+          "saved_us": -1.6555000000000746,
+          "saved_pct": -0.25089282534420276,
+          "wait_change_us": 0.0
+        },
+        "aware": {
+          "baseline_us": 661.905,
+          "candidate_us": 660.7345,
+          "saved_us": 1.1704999999999472,
+          "saved_pct": 0.17683806588557985,
+          "wait_change_us": 0.0
+        }
+      },
+      "odd": {
+        "prefill": {
+          "baseline_us": 245.881,
+          "candidate_us": 195.8885,
+          "saved_us": 49.99250000000001,
+          "saved_pct": 20.331989865016006,
+          "wait_change_us": 0.0
+        },
+        "decode": {
+          "baseline_us": 124.671,
+          "candidate_us": 123.403,
+          "saved_us": 1.2680000000000007,
+          "saved_pct": 1.0170769465232496,
+          "wait_change_us": 0.0
+        },
+        "serial": {
+          "baseline_us": 369.798,
+          "candidate_us": 318.3785,
+          "saved_us": 51.41950000000003,
+          "saved_pct": 13.904753405913505,
+          "wait_change_us": 0.0
+        },
+        "basic": {
+          "baseline_us": 254.41,
+          "candidate_us": 204.611,
+          "saved_us": 49.79900000000001,
+          "saved_pct": 19.574309185959674,
+          "wait_change_us": 0.0
+        },
+        "aware": {
+          "baseline_us": 251.041,
+          "candidate_us": 212.03,
+          "saved_us": 39.010999999999996,
+          "saved_pct": 15.539692719515934,
+          "wait_change_us": -98.94800000000001
+        }
+      },
+      "full": {
+        "prefill": {
+          "baseline_us": 724.506,
+          "candidate_us": 499.58,
+          "saved_us": 224.926,
+          "saved_pct": 31.045429575462453,
+          "wait_change_us": 0.0
+        },
+        "decode": {
+          "baseline_us": 661.275,
+          "candidate_us": 661.1525,
+          "saved_us": 0.12249999999994543,
+          "saved_pct": 0.01852481947751623,
+          "wait_change_us": 0.0
+        },
+        "serial": {
+          "baseline_us": 1385.0935,
+          "candidate_us": 1163.9455,
+          "saved_us": 221.1479999999999,
+          "saved_pct": 15.96628675248277,
+          "wait_change_us": 0.0
+        },
+        "basic": {
+          "baseline_us": 759.5985,
+          "candidate_us": 674.499,
+          "saved_us": 85.09949999999992,
+          "saved_pct": 11.203221175397255,
+          "wait_change_us": 0.0
+        },
+        "aware": {
+          "baseline_us": 1031.0795,
+          "candidate_us": 674.6815,
+          "saved_us": 356.398,
+          "saved_pct": 34.56552089339377,
+          "wait_change_us": -364.579
+        }
+      }
+    }
+  }
+}

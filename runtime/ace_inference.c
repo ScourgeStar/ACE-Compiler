@@ -99,7 +99,7 @@ typedef struct {
     unsigned dec_count, dec_l_begin, dec_l_end;
     ace_decode_batch_t dec_batch;
     uint64_t dec_in_flight;
-    _Alignas(64) volatile uint32_t pim_phase_gate;
+    _Alignas(64) ace_phase_ctrl_t pim_phase_ctrl;
     int pim_gate_active;
     int pre_is_last_layer;
 } session_t;
@@ -680,8 +680,24 @@ static int run_decode_layer_range(session_t *s, const uint32_t *decoders, unsign
                 .scores=s->scores, .prob=s->prob,
                 .program=program->commands, .program_size=program->command_count};
         }
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+        int track_ctrl = !ace_phase_ctrl_is_free(batch->pim_phase_ctrl);
+        uint64_t dec_lt0 = track_ctrl ? ace_hw_cur_tick() : 0ULL;
+        uint64_t dec_w0  = batch->pim_gate_wait_ticks;
+#endif
         for (int op = ACE_Q; op <= ACE_FINISH; ++op)
             ace_advance_decode_batch(batch, op);
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+        if (track_ctrl && !ace_phase_ctrl_is_free(batch->pim_phase_ctrl)) {
+            uint64_t dec_lt1 = ace_hw_cur_tick();
+            uint64_t wall = (dec_lt1 > dec_lt0) ? (dec_lt1 - dec_lt0) : 0ULL;
+            uint64_t w_used = (batch->pim_gate_wait_ticks > dec_w0)
+                                  ? (batch->pim_gate_wait_ticks - dec_w0) : 0ULL;
+            ace_phase_ctrl_on_decode_layer_done(batch->pim_phase_ctrl,
+                                                wall > w_used ? (wall - w_used) : 0ULL,
+                                                dec_lt1);
+        }
+#endif
         REQUIRE(!s->device.pending);
         for (unsigned j = 0; j < count; ++j) {
             REQUIRE(!ace_graph_end_layer(tracker(s, decoders[j]), owner(s, decoders[j], l)));
@@ -939,8 +955,17 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
         .ffn_kernels=ffn_local_m == 16 ? program->tensor_m16 :
                      ffn_local_m == 32 ? program->tensor_m32 : program->tensor_m64,
         .ffn_tp=(int)ffn_tp, .ffn_groups=(int)ffn_groups,
-        .pim_phase_gate=s->pim_gate_active ? &s->pim_phase_gate : NULL
+        .pim_phase_gate=s->pim_gate_active ? &s->pim_phase_ctrl.gate : NULL,
+        .pim_phase_ctrl=s->pim_gate_active ? &s->pim_phase_ctrl : NULL
     };
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+    int track_p = s->pim_gate_active && !ace_phase_ctrl_is_free(&s->pim_phase_ctrl);
+    uint64_t pre_lt0 = 0ULL;
+    if (track_p) {
+        pre_lt0 = ace_hw_cur_tick();
+        ace_phase_ctrl_on_prefill_layer_start(&s->pim_phase_ctrl, pre_lt0);
+    }
+#endif
     cooperative_decode(coop_batch, ACE_Q, ACE_Q);
     dispatch_phase(s, norm_eff_p, ACE_TP_NORM);
     dispatch_phase(s, eff_p, ACE_TP_QKV);
@@ -948,11 +973,20 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
      * A single M group consumes its own heads in the QKV phase. */
     if (groups > 1) dispatch_phase(s, eff_p, ACE_TP_ATTN_O);
     if (s->pim_gate_active && s->pre_is_last_layer)
-        __atomic_store_n(&s->pim_phase_gate, 2u, __ATOMIC_RELEASE);
+        ace_phase_ctrl_free(&s->pim_phase_ctrl);
     cooperative_decode(coop_batch, ACE_K, ACE_O);
     dispatch_phase(s, norm_eff_p, ACE_TP_REDUCE_O);
     dispatch_phase(s, ffn_eff_p, ACE_TP_FFN);
     dispatch_phase(s, norm_eff_p, ACE_TP_REDUCE_DOWN);
+#if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
+    if (track_p && !ace_phase_ctrl_is_free(&s->pim_phase_ctrl)) {
+        uint64_t pre_lt1 = ace_hw_cur_tick();
+        ace_phase_ctrl_on_prefill_layer_done(
+            &s->pim_phase_ctrl,
+            pre_lt1 > pre_lt0 ? (pre_lt1 - pre_lt0) : 0ULL,
+            pre_lt1);
+    }
+#endif
 #else
     unsigned eff_p = 1u;
     ace_model_config_t sub_cfg = *pre_cfg;
@@ -1224,9 +1258,28 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
             groups = 1u + (w->batch->count - 1u) / ACE_DECODE_MICRO_BATCH;
 #endif
             if (ace_pim_phase_aware && ace_phase_eligible(s->queue.items[w->a].prefilled, groups)) {
-                __atomic_store_n(&s->pim_phase_gate, 0u, __ATOMIC_RELEASE);
+                unsigned tp = ACE_TENSOR_PARALLEL;
+                unsigned ffn_tp = ACE_FFN_TENSOR_PARALLEL;
+                unsigned p_groups = s->prefill_threads / tp;
+                unsigned ffn_groups = s->prefill_threads / ffn_tp;
+                unsigned m_pad = (unsigned)w->cfg->chunk_m;
+                if (p_groups > m_pad / 16u) p_groups = m_pad / 16u;
+                if (ffn_groups > m_pad / 16u) ffn_groups = m_pad / 16u;
+                uint64_t kv_sum = 0ULL;
+                for (unsigned j = 0; j < w->batch->count; ++j) {
+                    const ace_queue_item_t *it = s->queue.items + w->decoders[j];
+                    kv_sum += (uint64_t)(it->prefilled + it->produced);
+                }
+                unsigned mb_cnt = (w->batch->count + groups - 1u) / groups;
+                uint64_t mb_kv_sum = (kv_sum + groups - 1u) / groups;
+                ace_phase_ctrl_init(&s->pim_phase_ctrl, w->cfg, w->rows,
+                                    s->queue.items[w->a].prefilled,
+                                    p_groups, ffn_groups,
+                                    pe - p, (de - d) * groups,
+                                    mb_cnt, mb_kv_sum, 0u, 65536u);
                 s->pim_gate_active = 1;
-                w->batch->pim_phase_gate = &s->pim_phase_gate;
+                w->batch->pim_phase_gate = &s->pim_phase_ctrl.gate;
+                w->batch->pim_phase_ctrl = &s->pim_phase_ctrl;
                 ++r->pim_gate_windows;
                 /* Bind the gate to the specific launch in the ordered audit. */
                 r->dispatch_checksum = dispatch_mix(r->dispatch_checksum, 0x41575049u);
@@ -1250,8 +1303,9 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
         /* Also release and join on a graph error. The worker owns a copy
          * of the batch and may still be blocked at a command boundary. */
         if (s->pim_gate_active) {
-            __atomic_store_n(&s->pim_phase_gate, 2u, __ATOMIC_RELEASE);
+            ace_phase_ctrl_free(&s->pim_phase_ctrl);
             w->batch->pim_phase_gate = NULL;
+            w->batch->pim_phase_ctrl = NULL;
             s->pim_gate_active = 0;
         }
 #if ACE_ASYNC_RING
