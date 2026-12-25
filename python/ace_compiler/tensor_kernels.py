@@ -30,7 +30,7 @@ def validate_tensor_grid(cfg: dict, tp: int, ffn_tp: int | None = None) -> None:
         raise ValueError("D, KV and FFN widths per tensor shard must be divisible by 32")
 
 
-def _tensor_funcs(cfg, m, plan, tp, ffn_tp=None, *, group_panels=False):
+def _tensor_funcs(cfg, m, plan, tp, ffn_tp=None, *, group_panels=False, prefer_single_k=False):
     ftp = tp if ffn_tp is None else ffn_tp
     d, f = cfg["hidden_size"], cfg["intermediate_size"]
     kv = cfg["num_key_value_heads"] * cfg["head_dim"]
@@ -42,11 +42,11 @@ def _tensor_funcs(cfg, m, plan, tp, ffn_tp=None, *, group_panels=False):
         funcs.append(_emit_tail_func(
             f"{prefix}_{name}_proj", m, n // deg, d, plan,
             has_bias=cfg["qkv_bias"] and name in _QKV, is_kv_proj=name == "v",
-            group_panels=group_panels))
+            group_panels=group_panels, prefer_single_k=prefer_single_k))
     for name, k, deg in zip(_PARTIALS, (d, f), (tp, ftp)):
         funcs.append(_emit_tail_func(
             f"{prefix}_{name}_proj", m, d, k // deg, plan, panel_k=k,
-            group_panels=group_panels))
+            group_panels=group_panels, prefer_single_k=prefer_single_k))
     return funcs
 
 
@@ -77,11 +77,13 @@ def _tensor_header(qkv_bias):
 
 def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                            tp: int, ffn_tp: int | None = None, *, n_block=None,
-                           group_panels=False) -> list[Path]:
+                           group_panels=False, prefer_single_k=False) -> list[Path]:
     """Build all padded row sizes for one compile-time tensor degree and emit stage_profile.h."""
     validate_tensor_grid(cfg, tp, ffn_tp)
-    if type(group_panels) is not bool:
-        raise ValueError("expected a boolean panel grouping flag")
+    if type(group_panels) is not bool or type(prefer_single_k) is not bool:
+        raise ValueError("expected boolean tensor schedule flags")
+    if prefer_single_k:
+        plan["tensor_prefer_single_k"] = True
     if n_block is not None:
         if type(n_block) is not int or n_block not in (0, 256):
             raise ValueError("expected tensor N-block 0 or 256")
@@ -93,7 +95,8 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
         mlir_variants: dict[int, str] = {}
         for m in _ROWS:
             prefix = f"tensor_m{m}"
-            funcs = _tensor_funcs(cfg, m, plan, tp, ffn_tp, group_panels=group_panels)
+            funcs = _tensor_funcs(cfg, m, plan, tp, ffn_tp, group_panels=group_panels,
+                                  prefer_single_k=prefer_single_k)
             objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, plan, prefix,
                                                  n_block=n_block))
             mlir_variants[m] = (build / f"{prefix}.opt.mlir").read_text(encoding="utf-8")
@@ -116,7 +119,7 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                     raise ValueError("ace-opt did not lower ace.group_panel32")
                 groups[str(m)] = {k: p["panel32_group"] for k, p in kernels.items()}
             plan["tensor_panel32_groups"] = groups
-        if n_block is not None or group_panels:
+        if n_block is not None or group_panels or prefer_single_k:
             # Retain the same IR that produced each linked object for paired builds.
             for m in _ROWS:
                 artifact = build / f"tensor_m{m}.opt.mlir"

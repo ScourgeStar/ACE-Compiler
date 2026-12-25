@@ -221,7 +221,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
 
 
 def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
-                    is_kv_proj=False, panel_k=None, group_panels=False):
+                    is_kv_proj=False, panel_k=None, group_panels=False, prefer_single_k=False):
     mb = m // 16
     nb = 2
     n_panels = n // 32
@@ -243,6 +243,12 @@ def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
             cands = [d for d in range(max_k, max(512, max_k * 3 // 4) - 1, -32) if k % d == 0]
             k_blk = cands[0] if cands else max_k
     if k_blk % 2:
+        k_blk = k
+    # For one 16-row tile there is no reuse of W across row tiles. When the
+    # entire padded A pack fits half the 512 KiB L2, try streaming W once
+    # and keeping C in tiles across the full reduction. This skips the N
+    # strip loop and repeated A packing. This is a candidate, not a hit model.
+    if prefer_single_k and m == 16 and apack_per_k * k <= 256 * 1024:
         k_blk = k
     layout = ""
     if panel_k is not None:

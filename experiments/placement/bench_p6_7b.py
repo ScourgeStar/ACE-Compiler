@@ -55,10 +55,13 @@ MEM_GIB = 4
 MEM_BYTES = MEM_GIB << 30
 
 
-def build_drivers(root, cfg_path, names, *, tensor_n_block=None, tensor_group_panels=False):
+def build_drivers(root, cfg_path, names, *, tensor_n_block=None, tensor_group_panels=False,
+                  tensor_prefer_single_k=False):
     driver_src = Path(__file__).resolve().parent / "qwen7b_tp_driver.c"
     for name in sorted(names):
         kw = dict(BUNDLES[name])
+        if tensor_prefer_single_k:
+            kw["tensor_prefer_single_k"] = tensor_prefer_single_k
         if tensor_group_panels:
             kw["tensor_group_panels"] = tensor_group_panels
         if tensor_n_block is not None:
@@ -69,7 +72,7 @@ def build_drivers(root, cfg_path, names, *, tensor_n_block=None, tensor_group_pa
         elf = b / "qwen7b-tp-gem5"
         inputs = dict(provenance=digest(root / "provenance.json"), config=digest(cfg_path), build=kw)
         files = ["manifest.json", "config.json", "plan.json", elf.name]
-        if tensor_n_block is not None or tensor_group_panels:
+        if tensor_n_block is not None or tensor_group_panels or tensor_prefer_single_k:
             files.extend(["stage_profile.h", *(f"tensor_m{m}{s}" for m in (16, 32, 64)
                                                for s in (".o", ".opt.mlir"))])
         if not cache.reuse(b, inputs, files):
