@@ -51,7 +51,7 @@ class LiveMovementTests(unittest.TestCase):
     def test_strict_metadata(self):
         ir = ep.load_or_compile_mlir_variants(CFG)
         for broken in ({16:ir[16]}, {**ir,16:ir[16].replace("ace.apack_repacks","ace.unknown",1)},
-                       {**ir,16:re.sub(r"ace.k_splits = [0-9]+","ace.k_splits = 99",ir[16],1)}):
+                       {**ir,16:re.sub(r"ace.k_splits = [0-9]+","ace.k_splits = 99",ir[16],count=1)}):
             with self.assertRaises(ValueError):
                 build_compiled_stage_profile(CFG,**OPTIONS,mlir_variants=broken,include_movement=True)
 

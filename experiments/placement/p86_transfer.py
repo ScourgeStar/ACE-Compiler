@@ -61,9 +61,12 @@ def evaluate(root, prediction, gate_report):
     residuals = {}
     for method in ("v2","movement"):
         signed = {k:estimates[k][method]["prefill_us"]-row["prefill_us"] for k,row in obs.items()}
+        groups = {}
+        for k in estimates:
+            groups.setdefault(estimates[k][method]["prefill_us"], []).append(k)
         residuals[method] = dict(signed_error_us=signed,
             mae_us=sum(map(abs,signed.values()))/len(signed),
-            ranking=sorted(obs,key=lambda k:estimates[k][method]["prefill_us"]))
+            ranking_with_ties=[groups[x] for x in sorted(groups)])
     return dict(layer=obs,errors=residuals,observed_ranking=sorted(obs,key=lambda k:obs[k]["prefill_us"]),
                 gate_predicted_cycle_reduction=prediction["gate_predicted_cycle_reduction"],
                 gate_cycle_reduction=gate["cycle_reduction_fraction"])

@@ -14,10 +14,14 @@ SPEC = dict(case="m16_first", valid=16, padded_m=16, pos=0, p_start=0, p_layers=
 PLANS = {"base": (256, False), "n0": (0, False), "single": (256, True)}
 
 
-def measure(root, name):
+def prepare(root, name):
     out = root/name
     nb, full = PLANS[name]
     build(out, "7b", tensor_n_block=nb, tensor_prefer_single_k=full)
+
+
+def measure(root, name):
+    out = root/name
     f, bundle = load(out, True)
     key = cap.identity(out, f, SPEC, "prefill")
     cpu = min(os.sched_getaffinity(0))
@@ -52,9 +56,16 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("root", type=Path)
     ap.add_argument("action", choices=(*PLANS, "collect"))
+    phase = ap.add_mutually_exclusive_group()
+    phase.add_argument("--build-only", action="store_true")
+    phase.add_argument("--capture-only", action="store_true")
     args = ap.parse_args()
     root = args.root.resolve()
     if args.action == "collect":
+        require(not (args.build_only or args.capture_only), "collect does not build or capture")
         b.write(root/"measured.json", collect(root))
     else:
-        measure(root, args.action)
+        if not args.capture_only:
+            prepare(root, args.action)
+        if not args.build_only:
+            measure(root, args.action)
