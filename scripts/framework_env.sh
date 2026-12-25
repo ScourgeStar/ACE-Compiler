@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Local host defaults. Auto-selects env_hpc01.sh on hpc01 or env_13950hx.sh on 13950hx.
 framework_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ -f "$framework_root/scripts/env_hpc01.sh" ]] && [[ -d "/share/hlx/ACE" && ! -d "/home/scourgestar/workspace" ]]; then
+if [[ -f "$framework_root/scripts/env_hep.sh" ]] && [[ -d "/home/hlx/workspace/ACE" && ! -d "/home/scourgestar/workspace" ]]; then
+    source "$framework_root/scripts/env_hep.sh"
+elif [[ -f "$framework_root/scripts/env_hpc01.sh" ]] && [[ -d "/share/hlx/ACE" && ! -d "/home/scourgestar/workspace" ]]; then
     source "$framework_root/scripts/env_hpc01.sh"
 else
     source "$framework_root/scripts/env_13950hx.sh"
