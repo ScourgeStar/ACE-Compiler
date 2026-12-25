@@ -35,14 +35,18 @@ def predict(root):
         stages = new["buckets"][0]["stages"]
         gate = stages["ffn"]["projections"]["gate"]
         short = dict(SPEC, d_layers=0, batch=0, input_kv=[])
-        row = dict(source_profile=old["profile_sha256"], profile=new["profile_sha256"],
-                   gate_work=loop_work(gate["logical_read_bytes"]+gate["logical_write_bytes"],
-                                       projection_movement(gate)))
-        for key, profile in (("v2",old),("movement",new)):
+
+        def timing(profile):
             d = ep.profile_from_compiler_descriptors(profile, short)
-            row[key] = dict(prefill_us=d.prefill_layer_us, ffn_us=d.ffn_us,
-                            fused_qkv_attn_o_us=d.qkv_us+d.attn_o_us)
-        plans[name] = row
+            return dict(prefill_us=d.prefill_layer_us, ffn_us=d.ffn_us,
+                        fused_qkv_attn_o_us=d.qkv_us+d.attn_o_us)
+
+        # Keep byte-for-byte compatibility with the original prediction receipt.
+        plans[name] = dict(source_profile=old["profile_sha256"], profile=new["profile_sha256"],
+                           movement=timing(new),
+                           gate_work=loop_work(gate["logical_read_bytes"]+gate["logical_write_bytes"],
+                                               projection_movement(gate)),
+                           v2=timing(old))
     return dict(scope="Single-panel M16 Prefill. Work estimates are not DRAM counters.",
                 gate_predicted_cycle_reduction=1-plans["single"]["gate_work"]/plans["base"]["gate_work"],
                 plans=plans)
