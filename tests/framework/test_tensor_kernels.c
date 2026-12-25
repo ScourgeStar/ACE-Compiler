@@ -92,8 +92,10 @@ static void check(int m, enum projection op, int rank) {
     free(bias);
 }
 
-int main(void) {
-    for (int m = 16; m <= 64; m *= 2) {
+int main(int argc, char **argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--m16-only"))) return 2;
+    const int last = argc == 2 ? 16 : 64;
+    for (int m = 16; m <= last; m *= 2) {
         ace_scheduler_reset();
         for (int rank = 0; rank < (TP > FTP ? TP : FTP); ++rank) {
             ace_tls_subworker = rank != 0;
