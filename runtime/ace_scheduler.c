@@ -31,10 +31,16 @@ void ace_runtime_record_access_profile(int32_t chunk_id, int64_t flops,
                                        int64_t rd_bytes, int64_t wr_bytes,
                                        int64_t kv_bytes, int32_t ch_mask,
                                        int32_t preemptible, int32_t overlap_ok) {
-    (void)chunk_id; (void)flops; (void)rd_bytes; (void)wr_bytes;
-    (void)kv_bytes; (void)ch_mask; (void)preemptible; (void)overlap_ok;
     if (ace_tls_subworker) return;
     g_sched_ctx.profile_callbacks++;
+    if (flops > 0) g_sched_ctx.observed_flops += (uint64_t)flops;
+    if (rd_bytes > 0) g_sched_ctx.observed_rd_bytes += (uint64_t)rd_bytes;
+    if (wr_bytes > 0) g_sched_ctx.observed_wr_bytes += (uint64_t)wr_bytes;
+    if (kv_bytes > 0) g_sched_ctx.observed_kv_bytes += (uint64_t)kv_bytes;
+    g_sched_ctx.last_chunk_id = chunk_id;
+    g_sched_ctx.last_ch_mask = (uint32_t)ch_mask;
+    if (preemptible) g_sched_ctx.preemptible_callbacks++;
+    if (overlap_ok) g_sched_ctx.overlap_ok_callbacks++;
 }
 
 void ace_runtime_kv_publish(void *kv_ptr, int32_t layer_id, int32_t head_begin,
@@ -48,7 +54,7 @@ void ace_runtime_kv_publish(void *kv_ptr, int32_t layer_id, int32_t head_begin,
     (void)layer_id; (void)tok_begin; (void)tok_count;
 #else
     ace_kv_publish_fence(((uint64_t)(uint32_t)layer_id << 32) |
-                         (uint64_t)(uint32_t)(tok_begin + tok_count));
+                         (uint64_t)(uint64_t)(uint32_t)(tok_begin + tok_count));
 #endif
 }
 

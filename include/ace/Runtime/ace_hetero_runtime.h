@@ -158,6 +158,14 @@ typedef struct ace_scheduler_ctx {
     uint64_t pim_submit_callbacks;
     uint64_t npu_submit_callbacks;
     uint64_t dma_barrier_callbacks;
+    uint64_t observed_flops;
+    uint64_t observed_rd_bytes;
+    uint64_t observed_wr_bytes;
+    uint64_t observed_kv_bytes;
+    int32_t  last_chunk_id;
+    uint32_t last_ch_mask;
+    uint32_t preemptible_callbacks;
+    uint32_t overlap_ok_callbacks;
 } ace_scheduler_ctx_t;
 
 extern ACE_THREAD_LOCAL int ace_tls_subworker;

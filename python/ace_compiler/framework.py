@@ -207,6 +207,7 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
             accel_flags.append(f"-DACE_FFN_TENSOR_PARALLEL={eff_ffn_tp}")
         accel_objs.append(ROOT / "runtime/ace_tensor.c")
         accel_objs.extend(compile_tensor_kernels(cfg, out, ace_opt.resolve(), plan, tensor_parallel, eff_ffn_tp))
+        write(out / "plan.json", plan)
     elif tail_tiles:
         tail_objs = compile_tail_kernels(cfg, out, ace_opt.resolve(), plan)
         accel_flags.append("-DACE_TAIL_KERNELS=1")

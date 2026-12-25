@@ -1,4 +1,4 @@
-"""P8.1-P2 Stage-Level Event-Driven Joint Performance Model for Shared-DDR5 ACE + PIM.
+"""P8.1/P8.2 Stage-Level Event-Driven Joint Performance Model for Shared-DDR5 ACE + PIM.
 
 Replaces the fixed overlap-efficiency extrapolation (which mispredicted 4P28D gating
 savings by 12.770 ms MAE) with a physics-based, compiler-feature-driven event simulator
@@ -9,8 +9,12 @@ modeling:
      during PIM/host contention; Decode PIM bursts and CPU steps inflate via
      alpha_d_pim and alpha_d_cpu), calibrated STRICTLY on shallow 2P2D controls with
      zero fitting to 2P14D, 4P28D, Stage B, or Stage C;
-  4. Exact phase-gating policies (serial, basic, legacy_static, dynamic_v1, dynamic_v2)
-     plus a compiler decision helper recommend_p8_schedule().
+  4. Exact 1-to-1 C-aligned phase-gating policies (serial, basic, legacy_static,
+     dynamic_v1, dynamic_v2) including P8.2 C-vs-Python state-machine parity:
+       - terminal release checks eff_cap = min(stage_cap, dec_cap) matching
+         ace_decode_progress.c:302-306 (`base_total + dt >= t_bud -> ace_phase_ctrl_free`),
+       - final Prefill layer releases after `"o_proj"` (`ACE_TP_ATTN_O`) matching
+         ace_inference.c (`ace_phase_ctrl_free_final`).
 """
 from dataclasses import dataclass
 import json
@@ -21,15 +25,10 @@ from typing import Iterable, Optional
 @dataclass(frozen=True)
 class ModelHardwareParams:
     """Shared-DDR5 contention parameters (calibrated strictly on frozen p8b 2P2D)."""
-    # Fraction of a 100%-DDR-bound Prefill stage's progress rate blocked during active PIM bursts.
     beta_p_rank: float = 0.75
-    # Decode PIM-active latency inflation per unit Prefill DDR intensity (row-buffer conflicts).
     alpha_d_pim: float = 0.16
-    # Decode CPU-side latency inflation (Core-8 uncached ring_y / KV traffic) under Prefill DDR load.
     alpha_d_cpu: float = 0.40
-    # Relative DDR contention strength of Core-8 non-PIM CPU steps vs all-channel PIM bursts.
     i_d_cpu: float = 0.15
-    # Stage DDR intensities (compiler-observable compute/memory structure).
     i_p_qkv: float = 1.00
     i_p_o: float = 0.90
     i_p_ffn: float = 0.92
@@ -37,9 +36,7 @@ class ModelHardwareParams:
     i_p_attn_dram: float = 0.45
     i_p_aux: float = 0.35
     i_p_reduce_o: float = 0.45
-    # Dimensionless O_proj / QKV standalone ratio for splitting fused attn_o_us without magic constants.
     o_proj_qkv_ratio: float = 0.55
-    # Private L2 capacity per core (bytes) for KV working-set spillover check.
     private_l2_bytes: int = 512 * 1024
 
 
@@ -69,6 +66,8 @@ class LayerStageProfile:
     head_dim: int = 128
     p_groups: int = 2
     ffn_groups: int = 1
+    explicit_attn_us: Optional[float] = None
+    explicit_o_proj_us: Optional[float] = None
 
     @property
     def prefill_layer_us(self) -> float:
@@ -83,7 +82,6 @@ def profile_from_standalone(pre_row: dict, dec_row: dict, spec: dict, cfg: dict)
     d_1l = dec_row["decode_us"] / dl if dl > 0 else 0.0
     active_frac = min(1.0, max(0.0, (dec_row["active_us"] / dl) / d_1l)) if d_1l > 0 else 0.0
 
-    # Per-core KV working set during Prefill Attention: 1 KV head * (pos + valid) * dh * 2 tensors * 2B
     avg_len = int(spec["pos"]) + int(spec["valid"])
     kv_ws = int(avg_len * int(cfg["head_dim"]) * 2 * 2)
     padded_m = int(spec["padded_m"])
@@ -119,11 +117,12 @@ def profile_from_standalone(pre_row: dict, dec_row: dict, spec: dict, cfg: dict)
 
 
 def _prefill_stages(prof: LayerStageProfile, hw: ModelHardwareParams):
-    """Return list of (name, standalone_us, ddr_intensity, gate_kind) for 1 Prefill layer.
-    gate_kind: 'aux' (Norm/Reduce), 'hold' (QKV/O/FFN), 'open' (Attn).
-    """
-    o_1l = min(prof.qkv_us * hw.o_proj_qkv_ratio, prof.attn_o_us * 0.45) if prof.attn_o_us > 0 else 0.0
-    attn_1l = max(0.0, prof.attn_o_us - o_1l)
+    if prof.explicit_attn_us is not None and prof.explicit_o_proj_us is not None:
+        attn_1l = max(0.0, prof.explicit_attn_us)
+        o_1l = max(0.0, prof.explicit_o_proj_us)
+    else:
+        o_1l = min(prof.qkv_us * hw.o_proj_qkv_ratio, prof.attn_o_us * 0.45) if prof.attn_o_us > 0 else 0.0
+        attn_1l = max(0.0, prof.attn_o_us - o_1l)
     spill = max(0.0, min(1.0, (prof.kv_workset_bytes - hw.private_l2_bytes) / float(hw.private_l2_bytes)))
     i_attn = hw.i_p_attn_l2 + spill * (hw.i_p_attn_dram - hw.i_p_attn_l2)
     return [
@@ -138,9 +137,6 @@ def _prefill_stages(prof: LayerStageProfile, hw: ModelHardwareParams):
 
 
 def _decode_substeps(prof: LayerStageProfile):
-    """Split 1 Decode layer into 12 alternating CPU/PIM ring substeps matching
-    ace_decode_progress.c (QKV, QK, Softmax+PV, O, Gate+Up, Down).
-    """
     d = prof.decode_layer_us
     rho = prof.pim_active_frac
     cpu = 1.0 - rho
@@ -190,7 +186,6 @@ def _ctrl_v1_budget(rem_p: float, rem_d: float, rem_p_layers: int):
 
 
 def _stage_slack_v2(rem_p_clean: float, rem_attn: float, rem_d: float) -> float:
-    """Exact match to ace_phase_stage_slack() in ace_phase_ctrl.h."""
     overlap_d = max(0.0, rem_d - rem_attn)
     rem_p_cont = rem_p_clean + 0.42 * overlap_d
     d_margin = 1.18 * rem_d
@@ -199,7 +194,7 @@ def _stage_slack_v2(rem_p_clean: float, rem_attn: float, rem_d: float) -> float:
 
 def _simulate_twotier_v2(prof: LayerStageProfile, p_stages_1l, d_steps_1l,
                          hw: ModelHardwareParams) -> dict:
-    """1-to-1 event simulation of Two-Tier Contention-Aware Priority AW-PIM (Controller v2)."""
+    """1-to-1 C-aligned event simulation of Controller v2 (`ace_phase_ctrl.h`)."""
     p_queue = [(l, name, dur, ip, gkind)
                for l in range(prof.p_layers)
                for (name, dur, ip, gkind) in p_stages_1l if dur > 0]
@@ -329,7 +324,8 @@ def _simulate_twotier_v2(prof: LayerStageProfile, p_stages_1l, d_steps_1l,
         if held and is_pim:
             dt = min(p_rem, max(0.0, eff_cap - gate_wait))
             if dt <= 1e-12:
-                if gate_wait >= dec_cap - 1e-9:
+                # Matches ace_decode_progress.c:302-306 (`base_total + dt >= t_bud -> ace_phase_ctrl_free`)
+                if gate_wait >= eff_cap - 1e-9:
                     go_free = True
                 stage_held = False
                 continue
@@ -337,7 +333,7 @@ def _simulate_twotier_v2(prof: LayerStageProfile, p_stages_1l, d_steps_1l,
             p_rem -= dt
             stage_acc[pname] += dt
             gate_wait += dt
-            if gate_wait >= dec_cap - 1e-9:
+            if gate_wait >= eff_cap - 1e-9:
                 go_free = True
                 stage_held = False
         else:
@@ -358,7 +354,8 @@ def _simulate_twotier_v2(prof: LayerStageProfile, p_stages_1l, d_steps_1l,
             elif pname == "o_proj":
                 attn_end_t = t
             pi += 1
-            if pname == "attn" and pl == prof.p_layers - 1:
+            # Matches ace_inference.c: final Prefill layer calls ace_phase_ctrl_free_final after ATTN_O ("o_proj")
+            if pname == "o_proj" and pl == prof.p_layers - 1:
                 go_free = True
                 stage_held = False
             if pi == len(p_queue) or p_queue[pi][0] != pl:
@@ -471,7 +468,7 @@ def simulate_epoch(prof: LayerStageProfile, policy: str,
                for dl in range(prof.d_layers)
                for (name, dur, is_pim) in d_steps_1l if dur > 0]
 
-    gate_active = (policy in ("legacy_static", "dynamic_v1", "dynamic_v2")) and prof.gate_eligible
+    gate_active = (policy in ("legacy_static", "dynamic_v1")) and prof.gate_eligible
     go_free = (not gate_active) or (not p_queue) or (not d_queue)
     open_aux = 1
     layer_bud = float("inf")
@@ -480,17 +477,14 @@ def simulate_epoch(prof: LayerStageProfile, policy: str,
     p_est, d_est = _ctrl_v1_cold_start(prof)
     if policy == "legacy_static" and not go_free:
         open_aux = 0
-    elif policy in ("dynamic_v1", "dynamic_v2") and not go_free:
+    elif policy == "dynamic_v1" and not go_free:
         est_tp = prof.p_layers * p_est
         est_td = prof.d_layers * d_est
         if est_td >= 1.15 * est_tp:
             go_free = True
             layer_bud = total_bud = 0.0
         elif est_tp > est_td:
-            if policy == "dynamic_v1":
-                layer_bud, open_aux, total_bud = _ctrl_v1_budget(est_tp, est_td, prof.p_layers)
-            else:
-                layer_bud, open_aux, total_bud = _ctrl_v2_budget(est_tp, est_td, prof.p_layers)
+            layer_bud, open_aux, total_bud = _ctrl_v1_budget(est_tp, est_td, prof.p_layers)
         else:
             layer_bud = total_bud = 0.0
 
@@ -532,14 +526,14 @@ def simulate_epoch(prof: LayerStageProfile, policy: str,
         eff_tot = min(total_bud, dec_cap)
         if not go_free and gate_active:
             held = False if gkind == "open" else (open_aux == 0 if gkind == "aux" else True)
-            if held and policy in ("dynamic_v1", "dynamic_v2"):
+            if held and policy == "dynamic_v1":
                 if layer_bud <= 0.0 or layer_wait_used >= layer_bud - 1e-9 or total_wait_used >= eff_tot - 1e-9:
                     held = False
         else:
             held = False
 
         if held and is_pim:
-            if policy in ("dynamic_v1", "dynamic_v2"):
+            if policy == "dynamic_v1":
                 dt_bud = min(max(0.0, layer_bud - layer_wait_used), max(0.0, eff_tot - total_wait_used))
             else:
                 dt_bud = float("inf")
@@ -579,13 +573,13 @@ def simulate_epoch(prof: LayerStageProfile, policy: str,
 
         if p_rem <= 1e-9:
             pi += 1
-            if pname == "attn" and pl == prof.p_layers - 1:
+            if pname == "o_proj" and pl == prof.p_layers - 1:
                 go_free = True
             if pi == len(p_queue) or p_queue[pi][0] != pl:
                 p_layers_done += 1
                 p_wall = t - p_layer_t0
                 p_layer_t0 = t
-                if not go_free and policy in ("dynamic_v1", "dynamic_v2"):
+                if not go_free and policy == "dynamic_v1":
                     p_est = p_wall if p_layers_done == 1 else 0.5 * (p_est + p_wall)
                     rem_pl = prof.p_layers - p_layers_done
                     if rem_pl <= 0 or d_layers_done >= prof.d_layers:
@@ -593,10 +587,7 @@ def simulate_epoch(prof: LayerStageProfile, policy: str,
                     else:
                         rem_p = rem_pl * p_est
                         rem_d = (prof.d_layers - d_layers_done) * d_est
-                        if policy == "dynamic_v1":
-                            lb, aux, rt = _ctrl_v1_budget(rem_p, rem_d, rem_pl)
-                        else:
-                            lb, aux, rt = _ctrl_v2_budget(rem_p, rem_d, rem_pl)
+                        lb, aux, rt = _ctrl_v1_budget(rem_p, rem_d, rem_pl)
                         layer_wait_used = 0.0
                         if rt <= 0.0:
                             go_free = True
@@ -622,17 +613,14 @@ def simulate_epoch(prof: LayerStageProfile, policy: str,
                 d_act = max(0.0, d_wall - d_w)
                 d_layer_t0 = t
                 d_layer_wait0 = total_wait_used
-                if not go_free and policy in ("dynamic_v1", "dynamic_v2"):
+                if not go_free and policy == "dynamic_v1":
                     d_est = d_act if d_layers_done == 1 else 0.75 * d_est + 0.25 * d_act
                     if 1 <= p_layers_done < prof.p_layers and d_layers_done < prof.d_layers:
                         el_p = min(p_est, max(0.0, t - p_layer_t0))
                         rem_pl = prof.p_layers - p_layers_done
                         rem_p = rem_pl * p_est - el_p
                         rem_d = (prof.d_layers - d_layers_done) * d_est
-                        if policy == "dynamic_v1":
-                            _, _, rt = _ctrl_v1_budget(rem_p, rem_d, rem_pl)
-                        else:
-                            _, _, rt = _ctrl_v2_budget(rem_p, rem_d, rem_pl)
+                        _, _, rt = _ctrl_v1_budget(rem_p, rem_d, rem_pl)
                         if rt <= 0.0:
                             dec_cap = total_wait_used
                             go_free = True
@@ -658,10 +646,7 @@ def simulate_epoch(prof: LayerStageProfile, policy: str,
 
 def calibrate_2p2d(report_path: Path, aware_policy: str = "legacy_static",
                    cal_cases: Iterable[str] = ("moderate_2p2d", "long_2p2d")) -> tuple[ModelHardwareParams, float]:
-    """Calibrate shared-DDR5 contention parameters STRICTLY on shallow 2P2D controls.
-
-    Zero access to 2P14D, 4P28D, Stage B, or Stage C data.
-    """
+    """Calibrate shared-DDR5 contention parameters STRICTLY on shallow 2P2D controls."""
     data = json.loads(report_path.read_text(encoding="utf-8"))
     cfg = data["config"]
     specs = {s["case"]: s for s in data["specs"]}
@@ -706,11 +691,7 @@ def recommend_p8_schedule(prof: LayerStageProfile,
                           hw: Optional[ModelHardwareParams] = None,
                           policies: tuple[str, ...] = ("serial", "basic", "dynamic_v2"),
                           min_gate_gain_frac: float = 0.005) -> dict:
-    """Compiler scheduling decision helper powered by the stage-level event model.
-
-    Simulates candidate policies and selects the lowest-ROI schedule, preferring
-    un-gated 'basic' unless a gated policy beats 'basic' by at least min_gate_gain_frac.
-    """
+    """Compiler scheduling decision helper powered by the stage-level event model."""
     sims = {p: simulate_epoch(prof, p, hw) for p in policies}
     best_pol = min(policies, key=lambda p: sims[p]["roi_us"])
     if best_pol not in ("serial", "basic") and "basic" in sims:
@@ -726,7 +707,7 @@ def recommend_p8_schedule(prof: LayerStageProfile,
     }
 
 
-def evaluate_archive(report_path: Path, aware_policy: str = "dynamic_v1",
+def evaluate_archive(report_path: Path, aware_policy: str = "dynamic_v2",
                      hw: Optional[ModelHardwareParams] = None) -> dict:
     """Evaluate zero-shot predictions against a complete Stage A/B P8 JSON report."""
     data = json.loads(report_path.read_text(encoding="utf-8"))
@@ -788,7 +769,7 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python3 p8_stage_model.py <report.json> [legacy_static|dynamic_v1|dynamic_v2] [--cal2p2d <base.json>]")
         raise SystemExit(2)
-    pol = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith("--") else "dynamic_v1"
+    pol = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith("--") else "dynamic_v2"
     hw = ModelHardwareParams()
     if "--cal2p2d" in sys.argv:
         cal_path = Path(sys.argv[sys.argv.index("--cal2p2d") + 1])

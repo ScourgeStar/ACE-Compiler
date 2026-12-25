@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 
 from .pipeline import _compile_prefill_variant, _emit_tail_func
+from .stage_profile import build_compiled_stage_profile, emit_stage_profile_header
 
 
 _ROWS = (16, 32, 64)
@@ -73,17 +74,33 @@ def _tensor_header(qkv_bias):
 
 def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                            tp: int, ffn_tp: int | None = None) -> list[Path]:
-    """Build all padded row sizes for one compile-time tensor degree."""
+    """Build all padded row sizes for one compile-time tensor degree and emit stage_profile.h."""
     validate_tensor_grid(cfg, tp, ffn_tp)
+    eff_ftp = tp if ffn_tp is None else ffn_tp
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
         objs = []
+        mlir_variants: dict[int, str] = {}
         for m in _ROWS:
             prefix = f"tensor_m{m}"
             funcs = _tensor_funcs(cfg, m, plan, tp, ffn_tp)
             objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, plan, prefix))
+            mlir_variants[m] = (build / f"{prefix}.opt.mlir").read_text(encoding="utf-8")
+        stage_prof = build_compiled_stage_profile(
+            cfg,
+            tp=tp,
+            ffn_tp=eff_ftp,
+            prefill_threads=max(2 * tp, eff_ftp),
+            prefill_ch_mask=int(plan.get("prefill_channel_mask", 15)),
+            pim_ch_mask=int(plan.get("pim_channel_mask", 15)),
+            decode_micro_batch=int(plan.get("decode_micro_batch", 0) or 0),
+            mlir_variants=mlir_variants,
+        )
+        plan["stage_profile"] = stage_prof
         header = build / "tensor_kernels.h"
         header.write_text(_tensor_header(cfg["qkv_bias"]), encoding="utf-8")
-        for file in (*objs, header):
+        prof_header = build / "stage_profile.h"
+        prof_header.write_text(emit_stage_profile_header(stage_prof), encoding="utf-8")
+        for file in (*objs, header, prof_header):
             file.replace(out / file.name)
         return [out / obj.name for obj in objs]
