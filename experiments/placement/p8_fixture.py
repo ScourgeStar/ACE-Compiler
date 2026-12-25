@@ -47,7 +47,7 @@ def guest_args(case, arm, window):
                           case["d_layers"], ",".join(map(str, lanes)))))
 
 
-def build(out, name, *, tensor_n_block=None):
+def build(out, name, *, tensor_n_block=None, tensor_group_panels=False):
     cfg, mem, window = profile(name)
     specs = design(name)
     out.mkdir(parents=True, exist_ok=False)
@@ -55,7 +55,8 @@ def build(out, name, *, tensor_n_block=None):
                              HERE/"p8_predictions.json"])
     config = exp/"model.json"
     b.write(config, cfg)
-    b.build_drivers(exp, config, [BUNDLE], tensor_n_block=tensor_n_block)
+    b.build_drivers(exp, config, [BUNDLE], tensor_n_block=tensor_n_block,
+                    tensor_group_panels=tensor_group_panels)
     bundle = exp/("bundle_"+BUNDLE)
     elf = bundle/ELF
     require(b.read(bundle/"manifest.json")["source"] == "zero-timing", "unexpected weights")

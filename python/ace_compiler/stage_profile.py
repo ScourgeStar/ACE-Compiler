@@ -176,6 +176,12 @@ def parse_mlir_access_profiles(opt_mlir_text: str) -> dict[str, dict]:
             "preemptible_boundary": bool(_int_attr(p_attrs, "preemptible_boundary")),
             "source": "opt_mlir",
         }
+        if "ace.panel32_group" in body:
+            group = _int_attr(body, "ace.panel32_group")
+            if (group not in (1, 2, 4) or nb != group * 2 or mb * nb > 8
+                    or m != mb * 16 or n % (32 * group) or n_blk % (32 * group)):
+                raise ValueError(f"inconsistent panel32 register grid in @{fname}")
+            parsed[short]["panel32_group"] = group
     expected = {"q", "k", "v", "o", "gate", "up", "down"}
     if set(parsed.keys()) != expected:
         raise ValueError(f"expected projections {sorted(expected)}, got {sorted(parsed.keys())}")

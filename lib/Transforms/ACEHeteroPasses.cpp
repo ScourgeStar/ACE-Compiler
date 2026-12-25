@@ -1145,17 +1145,41 @@ struct ACEPrefillTileBlockingPass
       const int64_t kMainEnd = (s.K / kBlk) * kBlk;
       const int64_t kTail = s.K - kMainEnd;
 
-      // Validate optional pre-packed VNNI-2 weight buffer: memref<nPanels x totalKPairs x nbBlocks x 32 x bf16>
+      // panel32 is an ABI shared with PIM, not a limit on the ACE microtile.
+      // Group only whole adjacent panels. Keep the original view (including
+      // the full-K stride of O/Down shards) and never read B_unused.
+      const bool groupPanels = op->hasAttr("ace.group_panel32");
+      const unsigned panelBlocks = groupPanels ? 2u : nbBlocks;
+      const int64_t panelWidth = 16 * static_cast<int64_t>(panelBlocks);
       bool usePrepackedW = false;
       if (wVnniArg) {
         if (auto wvTy = dyn_cast<MemRefType>(wVnniArg.getType())) {
           if (wvTy.hasStaticShape() && wvTy.getRank() == 4 &&
               wvTy.getElementType().isBF16() &&
-              wvTy.getDimSize(0) == (s.N / nTile) &&
+              wvTy.getDimSize(0) == (s.N / panelWidth) &&
               wvTy.getDimSize(1) == (s.K / 2) &&
-              wvTy.getDimSize(2) == static_cast<int64_t>(nbBlocks) &&
+              wvTy.getDimSize(2) == static_cast<int64_t>(panelBlocks) &&
               wvTy.getDimSize(3) == 32) {
             usePrepackedW = true;
+          }
+        }
+      }
+
+      if (groupPanels) {
+        if (!usePrepackedW || s.N % 32 || mbBlocks * 2 > maxTiles ||
+            mbBlocks * 2 > 8) {
+          op->emitError("ace.group_panel32 needs a complete panel32 weight view and enough accumulator tiles");
+          signalPassFailure();
+          return;
+        }
+        // The tensor path uses 1, 2 or 4 panels. An odd panel count
+        // naturally falls back to the original 32-column kernel.
+        for (unsigned width : {8u, 4u, 2u}) {
+          if (mbBlocks * width <= maxTiles && mbBlocks * width <= 8 &&
+              s.N % (16 * width) == 0) {
+            nbBlocks = width;
+            nTile = 16 * width;
+            break;
           }
         }
       }
@@ -1303,7 +1327,14 @@ struct ACEPrefillTileBlockingPass
           Value nRev = npB.create<arith::SubIOp>(loc, nRevSum, npRaw);
           nBase = npB.create<arith::SelectOp>(loc, isOdd, nRev, npRaw);
         }
-        Value npIdx = npB.create<arith::DivUIOp>(loc, nBase, cNTile);
+        Value panelStep = cNTile;
+        if (panelWidth != nTile)
+          panelStep = npB.create<arith::ConstantIndexOp>(loc, panelWidth);
+        Value npIdx = npB.create<arith::DivUIOp>(loc, nBase, panelStep);
+        SmallVector<Value> panels{npIdx};
+        for (unsigned i = 1; i < nbBlocks / panelBlocks; ++i)
+          panels.push_back(npB.create<arith::AddIOp>(
+              loc, npIdx, npB.create<arith::ConstantIndexOp>(loc, i)));
 
         if (!usePrepackedW) {
           if (thisTilePack && s.transposeB) {
@@ -1438,12 +1469,13 @@ struct ACEPrefillTileBlockingPass
           SmallVector<Value> wVecs;
           wVecs.reserve(nbBlocks);
           for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
-            Value nbC = kB.create<arith::ConstantIndexOp>(loc, nbi);
+            Value nbC = kB.create<arith::ConstantIndexOp>(loc, nbi % panelBlocks);
             vector::LoadOp ld;
             if (usePrepackedW) {
               Value kpGlobal = kB.create<arith::AddIOp>(loc, kPairBase, kp);
               ld = kB.create<vector::LoadOp>(
-                  loc, vec32Bf16Ty, wVnniArg, ValueRange{npIdx, kpGlobal, nbC, c0});
+                  loc, vec32Bf16Ty, wVnniArg,
+                  ValueRange{panels[nbi / panelBlocks], kpGlobal, nbC, c0});
             } else {
               ld = kB.create<vector::LoadOp>(
                   loc, vec32Bf16Ty, wPack, ValueRange{kp, nbC, c0});
@@ -1500,6 +1532,8 @@ struct ACEPrefillTileBlockingPass
           storeLoop->setAttr("ace.shape_n", b.getI64IntegerAttr(s.N));
           storeLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
           storeLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+          if (groupPanels)
+            storeLoop->setAttr("ace.panel32_output", b.getUnitAttr());
           storeLoop->setAttr("ace.layer_id", b.getI32IntegerAttr(layerId));
         };
 
@@ -1549,6 +1583,11 @@ struct ACEPrefillTileBlockingPass
 
       if (auto stage = op->getParentOfType<ace::HeteroStageOp>()) {
         stage->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
+        if (groupPanels) {
+          stage->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+          stage->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+          stage->setAttr("ace.panel32_group", b.getI32IntegerAttr(nbBlocks / panelBlocks));
+        }
         if (useNBlock)
           stage->setAttr("ace.n_block", b.getI64IntegerAttr(nBlk));
         stage->setAttr("ace.on_demand_pack", b.getBoolAttr(enableOnDemandPack));
@@ -1709,7 +1748,10 @@ struct ACEKVLayoutEpilogueFusionPass
       Location loc = storeLoop.getLoc();
       Value mBase = mpLoop.getInductionVar();
       Value nBase = resolveEffectiveNBase(b, loc, npLoop, kbLoop);
-      int64_t nTile = static_cast<int64_t>(nbBlocks) * 16;
+      // Preserve the V epilogue's physical panel pitch when a register
+      // microtile covers multiple panels. One panel occupies M x 32 BF16.
+      const unsigned outBlocks = storeLoop->hasAttr("ace.panel32_output") ? 2u : nbBlocks;
+      int64_t nTile = static_cast<int64_t>(outBlocks) * 16;
 
       Type bf16Ty = b.getBF16Type();
       Type i32Ty = b.getI32Type();
@@ -1744,9 +1786,9 @@ struct ACEKVLayoutEpilogueFusionPass
 
         for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
           Value mbZmmBase = pB.create<arith::ConstantIndexOp>(
-              loc, static_cast<int64_t>(mbi) * 8 * static_cast<int64_t>(nbBlocks));
+              loc, static_cast<int64_t>(mbi) * 8 * static_cast<int64_t>(outBlocks));
           Value pZmmOff = pB.create<arith::MulIOp>(
-              loc, p, pB.create<arith::ConstantIndexOp>(loc, nbBlocks));
+              loc, p, pB.create<arith::ConstantIndexOp>(loc, outBlocks));
           Value zmmRowBase = pB.create<arith::AddIOp>(loc, mbZmmBase, pZmmOff);
 
           for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
@@ -1762,8 +1804,9 @@ struct ACEKVLayoutEpilogueFusionPass
             Value vnniI32 = pB.create<arith::OrIOp>(loc, loI32, hiI32);
             Value vnniBf16 = pB.create<vector::BitCastOp>(loc, vec32Bf16Ty, vnniI32);
 
+            const int64_t zmmOffset = (nbi / outBlocks) * M + nbi % outBlocks;
             Value zmmIdx = pB.create<arith::AddIOp>(
-                loc, zmmRowBase, pB.create<arith::ConstantIndexOp>(loc, nbi));
+                loc, zmmRowBase, pB.create<arith::ConstantIndexOp>(loc, zmmOffset));
             Value elemOff = pB.create<arith::AddIOp>(
                 loc, bankBaseElem, pB.create<arith::MulIOp>(loc, zmmIdx, c32));
             pB.create<vector::StoreOp>(loc, vnniBf16, targetBf16Out, ValueRange{elemOff});

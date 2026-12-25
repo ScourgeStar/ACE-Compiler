@@ -221,7 +221,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
 
 
 def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
-                    is_kv_proj=False, panel_k=None):
+                    is_kv_proj=False, panel_k=None, group_panels=False):
     mb = m // 16
     nb = 2
     n_panels = n // 32
@@ -294,6 +294,9 @@ def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
     if is_kv_proj:
         mat_attrs.insert(0, "ace.kv_proj")
         stg_attrs.insert(0, "ace.kv_proj")
+    if group_panels:
+        # Only the register grid changes. W_vnni keeps the shared physical ABI.
+        mat_attrs.append("ace.group_panel32")
     arg_str = ",\n      ".join(args)
     return (
         f"  func.func @{name}(\n"
