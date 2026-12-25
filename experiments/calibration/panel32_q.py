@@ -1,4 +1,4 @@
-"""Test whether grouping four panel32 views helps an M16 Q shard.
+"""Compare two M16 Q code generation plans on a common input and binary.
 
 Use matching 7B P8 fixtures built by p8_fixture.build with n_block=256.
 Default is SDE only. With --o3 run two single-core ROIs, no PIM work.
@@ -36,9 +36,10 @@ def inputs(out):
         b.tofile(f)
 
 
-def prepare(pair, out):
+def prepare(pair, out, single_k):
     bundles, shapes, receipts = [], [], []
-    for name, width in (("base", 2), ("grouped", 8)):
+    second = ("single", 2) if single_k else ("grouped", 8)
+    for name, width in (("base", 2), second):
         f, bundle = fx.load(pair/name, check_sources=True)
         plan, receipt = read(bundle/"plan.json"), read(bundle/"receipt.json")
         require(f["profile"] == "7b" and plan["tensor_n_block"] == 256, "wrong fixture")
@@ -51,8 +52,14 @@ def prepare(pair, out):
         receipts.append(receipt)
     require(receipts[0]["inputs"]["provenance"] == receipts[1]["inputs"]["provenance"],
             "different build inputs")
-    for key in ("k_block", "n_block", "k_splits", "n_blocks", "flops"):
-        require(shapes[0][key] == shapes[1][key], "different "+key)
+    before, after = shapes
+    require(before["flops"] == after["flops"], "different work")
+    if single_k:
+        require(before["k_splits"] > 1 and after["k_splits"] == 1
+                and after["apack_repacks"] == 1, "expected single K reduction")
+    else:
+        for key in ("k_block", "n_block", "k_splits", "n_blocks"):
+            require(before[key] == after[key], "different "+key)
     obj = "tensor_m16.o"
     # Rename only generated functions. Scheduler callbacks stay shared.
     names = ["tensor_m16_"+x+"_proj" for x in ("q", "k", "v", "o", "gate", "up", "down")]
@@ -82,6 +89,7 @@ def simulate(out, name, expected):
     require(stat["matrix_ops"] == M*N*K//512 and stat["ticks"] == end-start,
             "wrong work or ROI")
     raw = counters(case/"stats.txt")
+    stat["l2_misses"] = raw["board.cache_hierarchy.l2cache.overallMisses::total"]
     stat["committed_reads"] = raw["board.processor.cores.core.commitStats0.committedInstType::MemRead"]
     stat["dram_bytes"] = sum(t["dram_read_B"]+t["dram_write_B"] for t in stat["traffic"])
     return stat
@@ -92,13 +100,16 @@ def main():
     parser.add_argument("pair", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--o3", action="store_true")
+    parser.add_argument("--single-k", action="store_true",
+                        help="compare base/ against single/ instead of grouped/")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True)
     inputs(out)
     expected = digest(out/"reference")
-    rows = prepare(args.pair.resolve(), out)
+    rows = prepare(args.pair.resolve(), out, args.single_k)
     result = dict(scope="7B M16 Q, one TP4 shard, one O3 core, bias and A packing inside ROI, no PIM",
+                  contrast="single-k" if args.single_k else "group-panels",
                   input_sha256=digest(out/"q.input"), output_sha256=expected, variants=rows)
     for name, row in rows.items():
         subprocess.run([os.environ["ACE_SDE"], "-future-ag", "--", out/"sde", name, name+".sde"],

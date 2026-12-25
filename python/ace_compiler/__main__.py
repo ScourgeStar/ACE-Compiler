@@ -23,6 +23,10 @@ def main():
     compile_model.add_argument("--timing-only", action="store_true",
                                help="compile from config without exporting weights, requires --fast-zero-weights")
     compile_model.add_argument("--ace-opt", type=Path, default=OPT)
+    compile_model.add_argument("--tensor-group-panels", action="store_true",
+                               help="try wider ACE tiles over adjacent shared 32-column weight panels")
+    compile_model.add_argument("--tensor-prefer-single-k", action="store_true",
+                               help="try one reduction if the local M16 padded activation pack fits 256 KiB")
     compile_model.add_argument("--deployment", type=Path, help="bind a JSON plan created by recommend")
     compile_model.add_argument("--decode-micro-batch", type=int, default=0,
                                help="issue ready independent decoders in groups per dedicated dispatch")
@@ -67,6 +71,9 @@ def main():
                                help="compile shared-W_vnni M=16 and M=32 dynamic tail Prefill kernels")
     execute = actions.add_parser("run", help="execute a new request list on a compiled model")
     timed = actions.add_parser("replay", help="replay nanosecond arrivals and cancellations")
+    timed.add_argument("--scheduler-policy", default="cadence",
+                       choices=("cadence", "r-grid", "compiler-profile", "compiler-permuted"))
+    timed.add_argument("--scheduler-perm-shift", type=int, choices=(1, 2, 3), default=2)
     for command in (timed, propose):
         fallback = 0 if command == timed else None
         command.add_argument("--tpot-slo-ns", type=int, default=fallback,
@@ -228,7 +235,9 @@ def main():
                              fast_runtime=a.fast_runtime, tail_tiles=a.tail_tiles,
                              group_size=gs, layer_skew=a.layer_skew, tensor_parallel=a.tensor_parallel,
                              ffn_tensor_parallel=a.ffn_tensor_parallel, pim_lm_head=a.pim_lm_head,
-                             decode_micro_batch=a.decode_micro_batch)
+                             decode_micro_batch=a.decode_micro_batch,
+                             tensor_group_panels=a.tensor_group_panels,
+                             tensor_prefer_single_k=a.tensor_prefer_single_k)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             if a.pim_lm_head and (a.placement != "shared" or not a.fast_runtime or cfg["vocab_size"] % 32):
@@ -299,6 +308,8 @@ def main():
             else:
                 from .replay import replay
                 response = replay(a.bundle, a.requests, a.out,
+                                  scheduler_policy=a.scheduler_policy,
+                                  scheduler_perm_shift=a.scheduler_perm_shift,
                                   tpot_slo_ns=a.tpot_slo_ns, ttft_slo_ns=a.ttft_slo_ns,
                                   slice_coarse=a.slice_coarse, **options)
         print(json.dumps(response, ensure_ascii=False, allow_nan=False, indent=2))
