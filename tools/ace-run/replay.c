@@ -52,6 +52,17 @@ static int compare_cancel(const void *x, const void *y) {
 static int read_trace(FILE *in, const ace_program_t *p, trace_t *t) {
     uint32_t h[7];
     uint64_t window;
+    uint32_t min_slice = p->prefill_slice_layers;
+    if (ace_scheduler_policy != ACE_SCHED_CADENCE) {
+        if (!p->stage_profile || !ace_tpot_slo_ns || !min_slice) {
+            fprintf(stderr, "ace-run: compiler replay requires a stage profile, positive "
+                    "--tpot-slo-ns and --prefill-slice-layers\n");
+            return -1;
+        }
+        /* The compiler selector can choose K=2 even with a wider initial
+         * slice. Only the final slice of each chunk can be shorter. */
+        if (min_slice > 2u) min_slice = 2u;
+    }
     if (fread(h, sizeof(h), 1, in) != 1 || fread(&window, sizeof(window), 1, in) != 1 ||
         h[0] != 0x41434554 || h[1] != 1 || !h[2] || h[2] > h[3] || h[3] > 65536 ||
         !h[4] || h[4] % 2 || h[4] > INT32_MAX || h[4]-1 > p->max_positions ||
@@ -61,7 +72,7 @@ static int read_trace(FILE *in, const ace_program_t *p, trace_t *t) {
                               .decode_batch=h[6], .window_bytes=window};
     t->count = h[3];
     t->emit_ranges = p->prefill_slice_layers != 0;
-    size_t slices = t->emit_ranges ? 1 + (p->cfg.num_layers-1)/p->prefill_slice_layers : 1;
+    size_t slices = t->emit_ranges ? 1 + (p->cfg.num_layers-1)/min_slice : 1;
     t->rows = calloc(t->count, sizeof(*t->rows));
     t->by_id = calloc(t->count, sizeof(*t->by_id));
     t->by_cancel = calloc(t->count, sizeof(*t->by_cancel));
@@ -195,7 +206,7 @@ static int run_trace(ace_stream_t *stream, const ace_program_t *p, trace_t *t) {
                 }
             }
             uint32_t k_eff = 0u;
-            if (ace_scheduler_policy != ACE_SCHED_CADENCE && p->stage_profile != NULL) {
+            if (ace_scheduler_policy != ACE_SCHED_CADENCE) {
                 uint32_t v_rows = 0u, p_off = 0u, rem_p = 0u, b_cnt = 0u;
                 uint64_t kv_tot = 0ULL;
                 if (ace_stream_inspect_next_shape(stream, &v_rows, &p_off, &rem_p, &b_cnt, &kv_tot) != 0)
