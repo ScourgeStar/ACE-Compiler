@@ -2152,14 +2152,62 @@ struct ACEAccessProfileEmissionPass
                            : static_cast<int32_t>((1u << ddrChannels) - 1u);
 
       const int64_t flops = 2 * M * N * K;
-      const int64_t mTile = std::min<int64_t>(M, 64);
-      const int64_t workingSet = mTile * kBlk * 2 + mTile * N * 4 + 32 * kBlk * 2;
-      int64_t dramReadBytes = N * K * 2 + M * K * 2;
-      if (workingSet > static_cast<int64_t>(l2Bytes) && N > 32) {
-        dramReadBytes = N * K * 2 + (N / 32) * M * K * 2;
+      const int64_t mbBlocks = stage->hasAttr("ace.tile_m_blocks")
+                                   ? stage->getAttrOfType<IntegerAttr>("ace.tile_m_blocks").getInt()
+                                   : std::max<int64_t>(1, std::min<int64_t>(M, 64) / 16);
+      const int64_t nbBlocks = stage->hasAttr("ace.tile_n_blocks")
+                                   ? stage->getAttrOfType<IntegerAttr>("ace.tile_n_blocks").getInt()
+                                   : 2;
+      const int64_t mTile = mbBlocks * 16;
+      const int64_t nTile = nbBlocks * 16;
+      const bool antiAliasPad = !stage->hasAttr("ace.anti_alias_pad") ||
+                                stage->getAttrOfType<BoolAttr>("ace.anti_alias_pad").getValue();
+      const bool mbPow2 = (mbBlocks > 0) && ((mbBlocks & (mbBlocks - 1)) == 0);
+      const int64_t aPackCols = (antiAliasPad && mbPow2) ? (mbBlocks + 1) : mbBlocks;
+      const int64_t aPackBytes = (kBlk / 2) * aPackCols * 32 * 2;
+
+      const bool useNBlk = stage->hasAttr("ace.n_block");
+      const int64_t effN = useNBlk
+                               ? std::min<int64_t>(N, stage->getAttrOfType<IntegerAttr>("ace.n_block").getInt())
+                               : N;
+      const int64_t nBlocks = std::max<int64_t>(1, (N + effN - 1) / effN);
+      const int64_t kSplits = std::max<int64_t>(1, (K + kBlk - 1) / kBlk);
+      const int64_t aPackRepacks = useNBlk ? nBlocks : 1;
+
+      const bool hasBias = static_cast<bool>(findTaggedFuncArg(func, "ace.bias"));
+      const bool hasResidual = static_cast<bool>(findTaggedFuncArg(func, "ace.residual"));
+      const int64_t logicalReadBytes = N * K * 2 + M * K * 2 +
+                                       (hasBias ? (N * 4) : 0) +
+                                       (hasResidual ? (M * N * 4) : 0);
+      const int64_t logicalWriteBytes = (kvFused || bf16LinearFused) ? (M * N * 2) : (M * N * 4);
+
+      const int64_t cSubBytes = mTile * effN * 4;
+      const int64_t wPanelBytes = nTile * kBlk * 2;
+      const int64_t workingSet = aPackBytes + cSubBytes + wPanelBytes;
+
+      int64_t dramReadBytes = logicalReadBytes;
+      int64_t dramWriteBytes = logicalWriteBytes;
+      if (kSplits > 1 && workingSet > static_cast<int64_t>(l2Bytes)) {
+        // Output-stationary C sub-block spills private L2 across K-splits: reload/write FP32 partial C.
+        dramReadBytes += (kSplits - 1) * (M * N * 4);
+        dramWriteBytes += (kSplits - 1) * (M * N * 4);
       }
-      const int64_t dramWriteBytes = (kvFused || bf16LinearFused) ? (M * N * 2) : (M * N * 4);
+      if (aPackRepacks > 1 && (M * K * 2 + cSubBytes + aPackBytes) > static_cast<int64_t>(l2Bytes)) {
+        // Partial A eviction across outer N-blocks when A + C_blk + aPack exceeds private L2.
+        const int64_t aSpillPerBlock =
+            std::min<int64_t>(M * K * 2, (M * K * 2 + cSubBytes + aPackBytes) - static_cast<int64_t>(l2Bytes));
+        dramReadBytes += (aPackRepacks - 1) * aSpillPerBlock;
+      }
       const int64_t kvPubBytes = isKvProj ? (M * N * 2) : 0;
+
+      OpBuilder attrB(stage.getContext());
+      stage->setAttr("ace.logical_read_bytes", attrB.getI64IntegerAttr(logicalReadBytes));
+      stage->setAttr("ace.logical_write_bytes", attrB.getI64IntegerAttr(logicalWriteBytes));
+      stage->setAttr("ace.l2_working_set_bytes", attrB.getI64IntegerAttr(workingSet));
+      stage->setAttr("ace.apack_bytes", attrB.getI64IntegerAttr(aPackBytes));
+      stage->setAttr("ace.apack_repacks", attrB.getI64IntegerAttr(aPackRepacks));
+      stage->setAttr("ace.n_blocks", attrB.getI64IntegerAttr(nBlocks));
+      stage->setAttr("ace.k_splits", attrB.getI64IntegerAttr(kSplits));
 
       const bool isDecode = (stage.getStageKind() == 1);
       const double estAce = stage->hasAttr("ace.est_ace_ns")

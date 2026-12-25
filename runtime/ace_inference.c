@@ -27,6 +27,8 @@ uint64_t ace_tpot_slo_ns = 0;
 uint64_t ace_ttft_slo_ns = 0;
 uint32_t ace_slice_coarse = 0;
 int ace_pim_phase_aware = 0;
+enum ace_scheduler_policy ace_scheduler_policy = ACE_SCHED_CADENCE;
+uint32_t ace_scheduler_perm_shift = 2u;
 
 #define NONE ACE_QUEUE_NONE
 #define MAX_PREFILL_THREADS 8u
@@ -1841,6 +1843,56 @@ int ace_stream_cancel(ace_stream_t *st, uint32_t id) {
 int ace_stream_set_slice_layers(ace_stream_t *st, uint32_t slice_layers) {
     if (!st) return -1;
     return ace_queue_update_slice_layers(&st->s.queue, slice_layers);
+}
+
+int ace_stream_inspect_next_shape(const ace_stream_t *st,
+                                  uint32_t *valid_rows,
+                                  uint32_t *pos_offset,
+                                  uint32_t *rem_p_layers,
+                                  uint32_t *batch_size,
+                                  uint64_t *kv_sum) {
+    if (!st) return -1;
+    const ace_queue_t *q = &st->s.queue;
+    uint32_t v_rows = 0u, p_off = 0u, rem_p = 0u, b_cnt = 0u;
+    uint64_t kv_tot = 0ULL;
+
+    uint32_t pidx = q->prefill_index;
+    if (pidx == ACE_QUEUE_NONE) {
+        for (uint32_t sl = 0u; sl < q->slot_count; ++sl) {
+            uint32_t idx = q->owners[sl];
+            if (idx != ACE_QUEUE_NONE && q->items[idx].state == ACE_QUEUE_PREFILL) {
+                pidx = idx;
+                break;
+            }
+        }
+    }
+    if (pidx != ACE_QUEUE_NONE && pidx < q->count) {
+        const ace_queue_item_t *pit = &q->items[pidx];
+        uint32_t plen = q->requests[pidx].prompt_len;
+        if (pit->prefilled < plen) {
+            uint32_t rem_tok = plen - pit->prefilled;
+            v_rows = rem_tok < q->chunk ? rem_tok : q->chunk;
+            p_off  = pit->prefilled;
+            uint32_t nl = q->layers ? q->layers : (uint32_t)st->s.l;
+            rem_p  = (pit->next_layer < nl) ? (nl - pit->next_layer) : 0u;
+        }
+    }
+
+    for (uint32_t step = 0u; step < q->slot_count && b_cnt < q->decode_capacity; ++step) {
+        uint32_t sl = (q->decode_cursor + step) % (q->slot_count ? q->slot_count : 1u);
+        uint32_t idx = q->owners[sl];
+        if (idx != ACE_QUEUE_NONE && q->items[idx].state == ACE_QUEUE_DECODE) {
+            ++b_cnt;
+            kv_tot += (uint64_t)q->items[idx].prefilled + (uint64_t)q->items[idx].produced;
+        }
+    }
+
+    if (valid_rows)   *valid_rows   = v_rows;
+    if (pos_offset)   *pos_offset   = p_off;
+    if (rem_p_layers) *rem_p_layers = rem_p;
+    if (batch_size)   *batch_size   = b_cnt;
+    if (kv_sum)       *kv_sum       = kv_tot;
+    return 0;
 }
 
 int ace_stream_step(ace_stream_t *st, ace_step_t *step) {

@@ -1,23 +1,88 @@
-"""Extract and emit stage-level byte, FLOP, and L2-blocking descriptors from ace-opt MLIR.
+"""Extract and emit stage-level compiler plans from ace-opt MLIR (`opt.mlir`).
 
-Bridges MLIR `"ace.access_profile"` / `"ace.hetero_stage"` attributes emitted during
-`tensor_m{16,32,64}` compilation to:
-  1. `plan.json["stage_profile"]` (structured compiler descriptor dictionary),
-  2. `stage_profile.h` (`ace_compiled_model_profile_t` C11/C++20 initializer),
-  3. `permute_stage_profile()` (total-byte-preserving stage rotation for B3 causal ablation).
+P8.3 Truth & Provenance Architecture:
+  1. Single Source of Truth: When `mlir_variants` (`opt.mlir` per local M in {16, 32, 64})
+     is supplied, `ace.access_profile` (`dram_read_bytes`, `dram_write_bytes`, `flops`,
+     `kv_publish_bytes`) and `ace.hetero_stage` tile attributes (`ace.logical_read_bytes`,
+     `ace.logical_write_bytes`, `ace.l2_working_set_bytes`, `ace.apack_bytes`,
+     `ace.apack_repacks`, `ace.n_block`, `ace.n_blocks`, `ace.k_block`, `ace.k_splits`)
+     directly determine the aggregated stage descriptors and emitted C header (`stage_profile.h`).
+     No analytic formula silently overwrites MLIR-emitted bytes.
+  2. Strict Per-Bucket Verification: `verified_local_ms` records the exact subset of
+     `{16, 32, 64}` parsed from `opt.mlir`; `mlir_verified` is `True` IF AND ONLY IF all
+     required local M kernels (`[16, 32, 64]` for tensor-parallel bundles, `[64]` for `tp=1`)
+     were verified from MLIR.
+  3. Three-Layer Memory Semantics: Explicitly separates
+       (a) `logical_read_bytes` / `logical_write_bytes` (algorithmic tensor operands),
+       (b) `l2_working_set_bytes` / `apack_bytes` / `apack_repacks` (tile working set & on-chip packing),
+       (c) `dram_read_bytes` / `dram_write_bytes` (estimated off-chip DDR traffic).
+  4. Information-Redundancy Classification (`FIELD_PROVENANCE_TABLE`): Separates public
+     runtime state `x`, static grid contract `z_grid`, and compiler pass lowering plan `z_pass`.
 """
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import re
 from typing import Optional
 
 STAGE_ORDER = ("qkv", "attn_kv", "o_proj", "ffn")
 BUCKET_ROWS = (16, 32, 64)
 
+FIELD_PROVENANCE_TABLE = [
+    {
+        "field": "padded_m, valid_rows, pos_offset, batch_size, input_kv, kv_sum, kv_max",
+        "unit": "rows / tokens / requests",
+        "source": "public_state_x (runtime queue snapshot)",
+        "derivable_from_public_shape": True,
+        "notes": "Directly visible to any runtime policy R(x) before selecting slice depth K.",
+    },
+    {
+        "field": "weight_bytes_unique, decode.weight_bytes_per_layer, decode.kv_bytes_per_token_per_layer",
+        "unit": "bytes",
+        "source": "public_state_x (model config D, I, H_q, H_kv, d_h)",
+        "derivable_from_public_shape": True,
+        "notes": "Pure model dimension algebra; identical across all compiler lowering plans.",
+    },
+    {
+        "field": "tp_attn, tp_ffn, attn_groups, ffn_groups, local_m_attn, local_m_ffn, m16_fused_qkv_attn_o",
+        "unit": "shards / row-groups / rows / bool",
+        "source": "static_grid_contract_z_grid (compile-time TP/FFN_TP & execution_grid)",
+        "derivable_from_public_shape": "within_fixed_deployment_yes_across_deployments_no",
+        "notes": (
+            "Determines 1x vs 2x QKV/O weight reads across row groups and whether Attention+FFN "
+            "use different local_m kernels (e.g. padded_m=64 -> local_m_attn=32, local_m_ffn=64). "
+            "Fixed once binary is compiled; learnable by a 3-entry M-bucket runtime table after warmup."
+        ),
+    },
+    {
+        "field": "k_block, k_splits, n_block, n_blocks, use_n_block, apack_bytes, apack_repacks",
+        "unit": "elements / loop-blocks / bytes / count",
+        "source": "compiler_plan_z_pass (ace-opt ACEPrefillTileBlockingPass)",
+        "derivable_from_public_shape": False,
+        "notes": (
+            "Determined by compiler L2 tile-blocking & anti-aliasing pass options (--k-block, --n-block, "
+            "--anti-alias-pad). Cannot be derived from tensor shapes alone across compiler plans, "
+            "though constant per M-bucket inside a single frozen binary."
+        ),
+    },
+    {
+        "field": "l2_working_set_bytes, dram_read_bytes, dram_write_bytes, kv_publish_bytes",
+        "unit": "bytes (per 1 Transformer layer across active workers)",
+        "source": "compiler_plan_z_pass (ace-opt ACEAccessProfileEmissionPass `ace.access_profile`)",
+        "derivable_from_public_shape": False,
+        "notes": (
+            "Static compiler-modeled L2 active footprint (aPack + C_sub + W_panel) and estimated "
+            "off-chip DDR traffic (including L2 partial-C or A spill when workingSet > l2_bytes). "
+            "Distinct from gem5 hardware DRAM counters (which are runtime outcome y)."
+        ),
+    },
+]
+
 
 def compute_candidate3b_k_block(m: int, k: int, *, is_kv_proj: bool = False) -> int:
-    """Exact mirror of Candidate-3B L2-capacity-aware K-blocking in pipeline._emit_tail_func."""
+    """Mirror of Candidate-3B L2-capacity-aware K-blocking in pipeline._emit_tail_func."""
     mb = m // 16
     a_cols = (mb + 1) if (mb & (mb - 1)) == 0 else mb
     apack_per_k = 32 * a_cols
@@ -37,9 +102,11 @@ def compute_candidate3b_k_block(m: int, k: int, *, is_kv_proj: bool = False) -> 
     return k_blk
 
 
-def _int_attr(text: str, key: str) -> int:
+def _int_attr(text: str, key: str, default: Optional[int] = None) -> int:
     m = re.search(r"\b" + re.escape(key) + r"\s*=\s*(true|false|-?\d+)\b", text)
     if not m:
+        if default is not None:
+            return default
         raise ValueError(f"missing MLIR attribute {key}")
     tok = m.group(1)
     if tok in ("true", "false"):
@@ -61,24 +128,53 @@ def parse_mlir_access_profiles(opt_mlir_text: str) -> dict[str, dict]:
         m = _int_attr(body, "ace.shape_m")
         n = _int_attr(body, "ace.shape_n")
         k = _int_attr(body, "ace.shape_k")
-        k_blk_m = re.search(r"\bace\.k_block\s*=\s*(\d+)\b", body)
-        k_blk = int(k_blk_m.group(1)) if k_blk_m else k
+        k_blk = _int_attr(body, "ace.k_block", k)
+        has_n_blk = re.search(r"\bace\.n_block\s*=\s*(\d+)\b", body) is not None
+        n_blk = _int_attr(body, "ace.n_block", n) if has_n_blk else n
+        k_splits = _int_attr(body, "ace.k_splits", max(1, (k + k_blk - 1) // k_blk))
+        n_blocks = _int_attr(body, "ace.n_blocks", max(1, (n + n_blk - 1) // n_blk))
+        mb = _int_attr(body, "ace.tile_m_blocks", max(1, m // 16))
+        nb = _int_attr(body, "ace.tile_n_blocks", 2)
+        anti_pad = bool(_int_attr(body, "ace.anti_alias_pad", 1))
+        a_cols = (mb + 1) if (anti_pad and (mb & (mb - 1)) == 0) else mb
+        default_apack = (k_blk // 2) * a_cols * 32 * 2
+        apack_bytes = _int_attr(body, "ace.apack_bytes", default_apack)
+        apack_repacks = _int_attr(body, "ace.apack_repacks", n_blocks if has_n_blk else 1)
+        default_ws = apack_bytes + (mb * 16) * min(n, n_blk) * 4 + (nb * 16) * k_blk * 2
+        l2_ws = _int_attr(body, "ace.l2_working_set_bytes", default_ws)
+
+        rd_bytes = _int_attr(p_attrs, "dram_read_bytes")
+        wr_bytes = _int_attr(p_attrs, "dram_write_bytes")
+        log_rd = _int_attr(body, "ace.logical_read_bytes", 2 * m * k + 2 * k * n)
+        log_wr = _int_attr(body, "ace.logical_write_bytes", wr_bytes)
+
         short = fname.rsplit("_", 2)[-2] if fname.endswith("_proj") else fname
         parsed[short] = {
             "func": fname,
             "shape_m": m,
             "shape_n": n,
             "shape_k": k,
+            "tile_m_blocks": mb,
+            "tile_n_blocks": nb,
             "k_block": k_blk,
-            "k_splits": max(1, (k + k_blk - 1) // k_blk),
+            "k_splits": k_splits,
+            "use_n_block": has_n_blk,
+            "n_block": min(n, n_blk),
+            "n_blocks": n_blocks,
+            "apack_bytes": apack_bytes,
+            "apack_repacks": apack_repacks,
+            "l2_working_set_bytes": l2_ws,
+            "logical_read_bytes": log_rd,
+            "logical_write_bytes": log_wr,
             "chunk_id": _int_attr(p_attrs, "chunk_id"),
             "ddr_channel_mask": _int_attr(p_attrs, "ddr_channel_mask"),
-            "dram_read_bytes": _int_attr(p_attrs, "dram_read_bytes"),
-            "dram_write_bytes": _int_attr(p_attrs, "dram_write_bytes"),
+            "dram_read_bytes": rd_bytes,
+            "dram_write_bytes": wr_bytes,
             "flops": _int_attr(p_attrs, "flops"),
             "kv_publish_bytes": _int_attr(p_attrs, "kv_publish_bytes"),
             "overlap_beneficial": bool(_int_attr(p_attrs, "overlap_beneficial")),
             "preemptible_boundary": bool(_int_attr(p_attrs, "preemptible_boundary")),
+            "source": "opt_mlir",
         }
     expected = {"q", "k", "v", "o", "gate", "up", "down"}
     if set(parsed.keys()) != expected:
@@ -89,32 +185,60 @@ def parse_mlir_access_profiles(opt_mlir_text: str) -> dict[str, dict]:
 def _analytic_worker_proj(local_m: int, n: int, k: int, *,
                           has_bias: bool = False,
                           has_residual: bool = False,
-                          is_kv_proj: bool = False) -> dict:
-    """Exact single-worker projection bytes & FLOPs under Candidate-3B K-blocking."""
+                          is_kv_proj: bool = False,
+                          n_block_opt: int = 256,
+                          l2_bytes: int = 512 * 1024) -> dict:
+    """Fallback analytic model matching ACEAccessProfileEmissionPass ONLY when opt.mlir is absent."""
     k_blk = compute_candidate3b_k_block(local_m, k, is_kv_proj=is_kv_proj)
     k_splits = max(1, (k + k_blk - 1) // k_blk)
-    # BF16 activation A [local_m, k] + VNNI2 BF16 weights [k, n]
-    rd_bytes = 2 * local_m * k + 2 * k * n
-    if has_bias:
-        rd_bytes += 4 * n
-    if has_residual:
-        rd_bytes += 4 * local_m * n
-    # When k_splits > 1, partial FP32 C [local_m, n] is reloaded (k_splits - 1) times
-    if k_splits > 1:
-        rd_bytes += (k_splits - 1) * 4 * local_m * n
-    wr_bytes = k_splits * 4 * local_m * n
+    mb = max(1, local_m // 16)
+    nb = 2
+    a_cols = (mb + 1) if (mb & (mb - 1)) == 0 else mb
+    apack_bytes = (k_blk // 2) * a_cols * 32 * 2
+
+    use_n_blk = (not is_kv_proj) and (k_blk < k) and (n_block_opt > 0) and (n > n_block_opt)
+    eff_n = min(n, max(32, (n_block_opt // 32) * 32)) if use_n_blk else n
+    n_blocks = max(1, (n + eff_n - 1) // eff_n)
+    apack_repacks = n_blocks if use_n_blk else 1
+
+    log_rd = 2 * local_m * k + 2 * k * n + (4 * n if has_bias else 0) + (4 * local_m * n if has_residual else 0)
     kv_pub = 2 * local_m * n if is_kv_proj else 0
-    wr_bytes += kv_pub
+    log_wr = kv_pub if is_kv_proj else 4 * local_m * n
+
+    c_sub_bytes = (mb * 16) * eff_n * 4
+    w_panel_bytes = (nb * 16) * k_blk * 2
+    l2_ws = apack_bytes + c_sub_bytes + w_panel_bytes
+
+    rd_bytes = log_rd
+    wr_bytes = log_wr
+    if k_splits > 1 and l2_ws > l2_bytes:
+        rd_bytes += (k_splits - 1) * 4 * local_m * n
+        wr_bytes += (k_splits - 1) * 4 * local_m * n
+    if apack_repacks > 1 and (2 * local_m * k + c_sub_bytes + apack_bytes) > l2_bytes:
+        a_spill = min(2 * local_m * k, (2 * local_m * k + c_sub_bytes + apack_bytes) - l2_bytes)
+        rd_bytes += (apack_repacks - 1) * a_spill
+
     return {
         "shape_m": local_m,
         "shape_n": n,
         "shape_k": k,
+        "tile_m_blocks": mb,
+        "tile_n_blocks": nb,
         "k_block": k_blk,
         "k_splits": k_splits,
+        "use_n_block": use_n_blk,
+        "n_block": eff_n,
+        "n_blocks": n_blocks,
+        "apack_bytes": apack_bytes,
+        "apack_repacks": apack_repacks,
+        "l2_working_set_bytes": l2_ws,
+        "logical_read_bytes": log_rd,
+        "logical_write_bytes": log_wr,
         "dram_read_bytes": rd_bytes,
         "dram_write_bytes": wr_bytes,
         "flops": 2 * local_m * n * k,
         "kv_publish_bytes": kv_pub,
+        "source": "config_analytic_fallback",
     }
 
 
@@ -128,8 +252,10 @@ def build_compiled_stage_profile(
     pim_ch_mask: int = 15,
     decode_micro_batch: int = 0,
     mlir_variants: Optional[dict[int, str]] = None,
+    n_block_opt: int = 256,
+    l2_bytes: int = 512 * 1024,
 ) -> dict:
-    """Build exact 3-bucket (`M in {16, 32, 64}`) stage profile from config + optional MLIR."""
+    """Build 3-bucket (`M in {16, 32, 64}`) stage profile using `opt.mlir` as single byte truth."""
     eff_ftp = tp if ffn_tp is None else ffn_tp
     if tp == 1:
         eff_ftp = 1
@@ -145,9 +271,18 @@ def build_compiled_stage_profile(
     qkv_bias = bool(cfg.get("qkv_bias", False))
 
     parsed_by_local_m: dict[int, dict[str, dict]] = {}
+    mlir_sha256_by_local_m: dict[str, str] = {}
     if mlir_variants:
-        for loc_m, text in mlir_variants.items():
-            parsed_by_local_m[int(loc_m)] = parse_mlir_access_profiles(text)
+        for loc_m, text in sorted(mlir_variants.items()):
+            im = int(loc_m)
+            if im not in BUCKET_ROWS:
+                raise ValueError(f"unexpected local_m {im}; expected subset of {BUCKET_ROWS}")
+            parsed_by_local_m[im] = parse_mlir_access_profiles(text)
+            mlir_sha256_by_local_m[str(im)] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    required_local_ms = list(BUCKET_ROWS) if tp > 1 else [64]
+    verified_local_ms = sorted(parsed_by_local_m.keys())
+    full_mlir_verified = all(m in parsed_by_local_m for m in required_local_ms)
 
     buckets = []
     for padded_m in BUCKET_ROWS:
@@ -161,29 +296,31 @@ def build_compiled_stage_profile(
         loc_m_ffn = padded_m // ffn_groups
         attn_workers = attn_groups * tp
         ffn_workers = ffn_groups * eff_ftp
+        bucket_mlir_verified = (loc_m_attn in parsed_by_local_m) and (loc_m_ffn in parsed_by_local_m)
 
         def worker_desc(proj: str, loc_m: int, n_loc: int, k_loc: int,
                         bias: bool = False, res: bool = False, kv_p: bool = False) -> dict:
-            analytic = _analytic_worker_proj(
-                loc_m, n_loc, k_loc, has_bias=bias, has_residual=res, is_kv_proj=kv_p
-            )
+            expected_flops = 2 * loc_m * n_loc * k_loc
             if loc_m in parsed_by_local_m:
-                mp = parsed_by_local_m[loc_m][proj]
+                mp = copy.deepcopy(parsed_by_local_m[loc_m][proj])
                 if (mp["shape_m"], mp["shape_n"], mp["shape_k"]) != (loc_m, n_loc, k_loc):
                     raise ValueError(
                         f"MLIR shape mismatch for {proj}@m{loc_m}: "
                         f"got {(mp['shape_m'], mp['shape_n'], mp['shape_k'])}, "
                         f"expected {(loc_m, n_loc, k_loc)}"
                     )
-                if mp["flops"] != analytic["flops"]:
+                if mp["flops"] != expected_flops:
                     raise ValueError(
-                        f"MLIR FLOP mismatch for {proj}@m{loc_m}: {mp['flops']} != {analytic['flops']}"
+                        f"MLIR FLOP mismatch for {proj}@m{loc_m}: {mp['flops']} != {expected_flops}"
                     )
-                analytic["k_block"] = mp["k_block"]
-                analytic["k_splits"] = mp["k_splits"]
-                analytic["mlir_dram_read_bytes"] = mp["dram_read_bytes"]
-                analytic["mlir_dram_write_bytes"] = mp["dram_write_bytes"]
-            return analytic
+                if mp["dram_read_bytes"] <= 0 or mp["dram_write_bytes"] <= 0:
+                    raise ValueError(f"non-positive MLIR byte count in {proj}@m{loc_m}")
+                # CRITICAL: Return MLIR-emitted values directly as the single source of truth!
+                return mp
+            return _analytic_worker_proj(
+                loc_m, n_loc, k_loc, has_bias=bias, has_residual=res,
+                is_kv_proj=kv_p, n_block_opt=n_block_opt, l2_bytes=l2_bytes,
+            )
 
         q_w = worker_desc("q", loc_m_attn, d // tp, d, bias=qkv_bias)
         k_w = worker_desc("k", loc_m_attn, kv // tp, d, bias=qkv_bias)
@@ -194,66 +331,102 @@ def build_compiled_stage_profile(
         dn_w = worker_desc("down", loc_m_ffn, d, inter // eff_ftp, res=(eff_ftp == 1))
 
         qkv_stage = {
+            "source": q_w["source"],
+            "local_m": loc_m_attn,
+            "logical_read_bytes": attn_workers * (q_w["logical_read_bytes"] + k_w["logical_read_bytes"] + v_w["logical_read_bytes"]),
+            "logical_write_bytes": attn_workers * (q_w["logical_write_bytes"] + k_w["logical_write_bytes"] + v_w["logical_write_bytes"]),
             "dram_read_bytes": attn_workers * (q_w["dram_read_bytes"] + k_w["dram_read_bytes"] + v_w["dram_read_bytes"]),
             "dram_write_bytes": attn_workers * (q_w["dram_write_bytes"] + k_w["dram_write_bytes"] + v_w["dram_write_bytes"]),
+            "l2_working_set_bytes": max(q_w["l2_working_set_bytes"], k_w["l2_working_set_bytes"], v_w["l2_working_set_bytes"]),
+            "apack_repacks": q_w["apack_repacks"] + k_w["apack_repacks"] + v_w["apack_repacks"],
             "flops": attn_workers * (q_w["flops"] + k_w["flops"] + v_w["flops"]),
             "kv_publish_bytes": attn_workers * v_w["kv_publish_bytes"],
             "k_block": min(q_w["k_block"], k_w["k_block"], v_w["k_block"]),
             "k_splits": max(q_w["k_splits"], k_w["k_splits"], v_w["k_splits"]),
+            "n_block": min(q_w["n_block"], k_w["n_block"], v_w["n_block"]),
+            "n_blocks": q_w["n_blocks"] + k_w["n_blocks"] + v_w["n_blocks"],
             "workers": attn_workers,
             "row_groups": attn_groups,
             "weight_bytes_unique": 2 * d * (d + 2 * kv),
             "weight_bytes_sharded_reads": attn_groups * 2 * d * (d + 2 * kv),
+            "projections": {"q": q_w, "k": k_w, "v": v_w},
         }
-        # Baseline static local-chunk KV read/write across workers (pos_offset=0 baseline;
-        # dynamic prefix pos_offset KV working set is added via kv_workset_bytes_per_core).
+        # Runtime non-GEMM Attention + RoPE + K-pack + prefix staging (not an ace-opt GEMM kernel)
         attn_kv_stage = {
+            "source": "runtime_non_gemm_contract",
+            "local_m": loc_m_attn,
+            "logical_read_bytes": padded_m * (2 * d + 4 * kv),
+            "logical_write_bytes": padded_m * (6 * d + 2 * kv),
             "dram_read_bytes": padded_m * (2 * d + 4 * kv),
             "dram_write_bytes": padded_m * (6 * d + 2 * kv),
+            "l2_working_set_bytes": loc_m_attn * (kv // tp) * 4,
+            "apack_repacks": 0,
             "flops": 4 * padded_m * padded_m * hq * dh,
             "kv_publish_bytes": 2 * padded_m * kv,
             "k_block": padded_m,
             "k_splits": 1,
+            "n_block": dh,
+            "n_blocks": 1,
             "workers": attn_workers,
             "row_groups": attn_groups,
             "weight_bytes_unique": 0,
             "weight_bytes_sharded_reads": 0,
         }
-        # Include cross-shard TP partial FP32 reduction traffic when tp > 1
         o_reduce_rd = (tp * padded_m * d * 4 + padded_m * d * 4) if tp > 1 else 0
         o_reduce_wr = (padded_m * d * (4 + 2)) if tp > 1 else 0
         o_stage = {
+            "source": o_w["source"],
+            "local_m": loc_m_attn,
+            "logical_read_bytes": attn_workers * o_w["logical_read_bytes"] + o_reduce_rd,
+            "logical_write_bytes": attn_workers * o_w["logical_write_bytes"] + o_reduce_wr,
             "dram_read_bytes": attn_workers * o_w["dram_read_bytes"] + o_reduce_rd,
             "dram_write_bytes": attn_workers * o_w["dram_write_bytes"] + o_reduce_wr,
+            "l2_working_set_bytes": o_w["l2_working_set_bytes"],
+            "apack_repacks": o_w["apack_repacks"],
             "flops": attn_workers * o_w["flops"],
             "kv_publish_bytes": 0,
             "k_block": o_w["k_block"],
             "k_splits": o_w["k_splits"],
+            "n_block": o_w["n_block"],
+            "n_blocks": o_w["n_blocks"],
             "workers": attn_workers,
             "row_groups": attn_groups,
             "weight_bytes_unique": 2 * d * d,
             "weight_bytes_sharded_reads": attn_groups * 2 * d * d,
+            "projections": {"o": o_w},
         }
         dn_reduce_rd = (eff_ftp * padded_m * d * 4 + padded_m * d * 4) if eff_ftp > 1 else 0
         dn_reduce_wr = (padded_m * d * 4) if eff_ftp > 1 else 0
         ffn_stage = {
+            "source": g_w["source"],
+            "local_m": loc_m_ffn,
+            "logical_read_bytes": ffn_workers * (g_w["logical_read_bytes"] + u_w["logical_read_bytes"] + dn_w["logical_read_bytes"]) + dn_reduce_rd,
+            "logical_write_bytes": ffn_workers * (g_w["logical_write_bytes"] + u_w["logical_write_bytes"] + dn_w["logical_write_bytes"]) + dn_reduce_wr,
             "dram_read_bytes": ffn_workers * (g_w["dram_read_bytes"] + u_w["dram_read_bytes"] + dn_w["dram_read_bytes"]) + dn_reduce_rd,
             "dram_write_bytes": ffn_workers * (g_w["dram_write_bytes"] + u_w["dram_write_bytes"] + dn_w["dram_write_bytes"]) + dn_reduce_wr,
+            "l2_working_set_bytes": max(g_w["l2_working_set_bytes"], u_w["l2_working_set_bytes"], dn_w["l2_working_set_bytes"]),
+            "apack_repacks": g_w["apack_repacks"] + u_w["apack_repacks"] + dn_w["apack_repacks"],
             "flops": ffn_workers * (g_w["flops"] + u_w["flops"] + dn_w["flops"]),
             "kv_publish_bytes": 0,
             "k_block": min(g_w["k_block"], u_w["k_block"], dn_w["k_block"]),
             "k_splits": max(g_w["k_splits"], u_w["k_splits"], dn_w["k_splits"]),
+            "n_block": min(g_w["n_block"], u_w["n_block"], dn_w["n_block"]),
+            "n_blocks": g_w["n_blocks"] + u_w["n_blocks"] + dn_w["n_blocks"],
             "workers": ffn_workers,
             "row_groups": ffn_groups,
             "weight_bytes_unique": 6 * d * inter,
             "weight_bytes_sharded_reads": ffn_groups * 6 * d * inter,
+            "projections": {"gate": g_w, "up": u_w, "down": dn_w},
         }
         buckets.append({
             "padded_m": padded_m,
+            "bucket_mlir_verified": bucket_mlir_verified,
             "tp_attn": tp,
             "tp_ffn": eff_ftp,
             "attn_groups": attn_groups,
             "ffn_groups": ffn_groups,
+            "local_m_attn": loc_m_attn,
+            "local_m_ffn": loc_m_ffn,
             "m16_fused_qkv_attn_o": bool(tp > 1 and attn_groups == 1),
             "stages": {
                 "qkv": qkv_stage,
@@ -270,9 +443,19 @@ def build_compiled_stage_profile(
         "kv_cmds_per_req": 2 * hkv,
         "decode_micro_batch": max(0, int(decode_micro_batch)),
     }
-    return {
-        "version": 1,
-        "mlir_verified": bool(parsed_by_local_m),
+    kv_semantics = {
+        "shared_single_copy_weights": bool(prefill_ch_mask == 15 and pim_ch_mask == 15),
+        "v_proj_bf16_epilogue_fused": True,
+        "k_proj_requires_fp32_rope_then_avx_pack": True,
+        "staged_prefix_to_pim_cache_memcpy_on_publish": True,
+        "true_zero_copy_kv": False,
+    }
+    prof = {
+        "version": 2,
+        "mlir_verified": full_mlir_verified,
+        "required_local_ms": required_local_ms,
+        "verified_local_ms": verified_local_ms,
+        "mlir_sha256_by_local_m": mlir_sha256_by_local_m,
         "stage_order": list(STAGE_ORDER),
         "permuted_shift": 0,
         "hidden_size": d,
@@ -283,9 +466,15 @@ def build_compiled_stage_profile(
         "num_layers": layers,
         "prefill_ch_mask": int(prefill_ch_mask),
         "pim_ch_mask": int(pim_ch_mask),
+        "l2_capacity_bytes": int(l2_bytes),
+        "kv_publication_semantics": kv_semantics,
+        "field_provenance": FIELD_PROVENANCE_TABLE,
         "buckets": buckets,
         "decode": decode_desc,
     }
+    canonical = json.dumps(prof, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    prof["profile_sha256"] = hashlib.sha256(canonical).hexdigest()
+    return prof
 
 
 def permute_stage_profile(profile: dict, shift: int = 1) -> dict:
@@ -294,6 +483,7 @@ def permute_stage_profile(profile: dict, shift: int = 1) -> dict:
     if s_mod == 0:
         return copy.deepcopy(profile)
     out = copy.deepcopy(profile)
+    out.pop("profile_sha256", None)
     out["permuted_shift"] = (int(profile.get("permuted_shift", 0)) + s_mod) % len(STAGE_ORDER)
     for b_src, b_dst in zip(profile["buckets"], out["buckets"]):
         orig_rd = sum(b_src["stages"][k]["dram_read_bytes"] for k in STAGE_ORDER)
@@ -308,15 +498,28 @@ def permute_stage_profile(profile: dict, shift: int = 1) -> dict:
                 sum(rotated[k]["dram_write_bytes"] for k in STAGE_ORDER) != orig_wr or
                 sum(rotated[k]["flops"] for k in STAGE_ORDER) != orig_fl):
             raise AssertionError("stage permutation violated layer byte/FLOP conservation")
+    canonical = json.dumps(out, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    out["profile_sha256"] = hashlib.sha256(canonical).hexdigest()
     return out
 
 
 def emit_stage_profile_header(profile: dict, symbol: str = "ace_compiled_stage_profile") -> str:
     """Emit a C11/C++20 static const `ace_compiled_model_profile_t` header (`stage_profile.h`)."""
+    vmask = 0
+    for loc_m in profile.get("verified_local_ms", []):
+        if loc_m == 16:
+            vmask |= 1
+        elif loc_m == 32:
+            vmask |= 2
+        elif loc_m == 64:
+            vmask |= 4
     lines = [
         "#ifndef ACE_GENERATED_STAGE_PROFILE_H",
         "#define ACE_GENERATED_STAGE_PROFILE_H",
         '#include "ace/Runtime/ace_stage_profile.h"',
+        f'#define ACE_STAGE_PROFILE_SHA256 "{profile.get("profile_sha256", "")}"',
+        f"#define ACE_STAGE_PROFILE_MLIR_VERIFIED {1 if profile.get('mlir_verified') else 0}u",
+        f"#define ACE_STAGE_PROFILE_VERIFIED_MASK {vmask}u",
         f"static const ace_compiled_model_profile_t {symbol} = {{",
         f"    {int(profile['version'])}u,",
         f"    {int(profile['hidden_size'])}u,",
@@ -342,7 +545,10 @@ def emit_stage_profile_header(profile: dict, symbol: str = "ace_compiled_stage_p
                 f"                {{{int(st['dram_read_bytes'])}ULL, {int(st['dram_write_bytes'])}ULL, "
                 f"{int(st['flops'])}ULL, {int(st['kv_publish_bytes'])}ULL, "
                 f"{int(st['k_block'])}u, {int(st['k_splits'])}u, "
-                f"{int(st['workers'])}u, {int(st['row_groups'])}u}}, /* {sname} */"
+                f"{int(st['workers'])}u, {int(st['row_groups'])}u, "
+                f"{int(st['logical_read_bytes'])}ULL, {int(st['logical_write_bytes'])}ULL, "
+                f"{int(st['l2_working_set_bytes'])}ULL, {int(st['n_block'])}u, "
+                f"{int(st['n_blocks'])}u, {int(st['apack_repacks'])}u}}, /* {sname} */"
             )
         lines.extend(["            }", "        },"])
     dec = profile["decode"]

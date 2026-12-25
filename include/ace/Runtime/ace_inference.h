@@ -14,6 +14,8 @@ extern "C" {
 
 struct ace_result;
 
+struct ace_compiled_model_profile;
+
 /* Static AOT model and placement, independent of incoming requests. */
 typedef struct {
     ace_model_config_t cfg;
@@ -35,6 +37,7 @@ typedef struct {
 #ifdef ACE_TENSOR_PARALLEL
     const ace_tensor_kernels_t *tensor_m16, *tensor_m32, *tensor_m64;
 #endif
+    const struct ace_compiled_model_profile *stage_profile;
 } ace_program_t;
 
 /* Keep all prompt arrays alive until ace_execute returns. */
@@ -85,6 +88,13 @@ extern uint64_t ace_ttft_slo_ns;
 extern uint32_t ace_slice_coarse;
 /* Optional P7 Attention-Window Phase-Aware PIM dispatch (0 = off, 1 = auto AW-PIM). */
 extern int ace_pim_phase_aware;
+enum ace_scheduler_policy {
+    ACE_SCHED_CADENCE           = 0,
+    ACE_SCHED_COMPILER_PROFILE  = 1,
+    ACE_SCHED_COMPILER_PERMUTED = 2
+};
+extern enum ace_scheduler_policy ace_scheduler_policy;
+extern uint32_t ace_scheduler_perm_shift;
 
 /* One caller at a time (global MLIR callbacks and one MMIO device).
  * Start with a zeroed result. The caller owns output until destroy. */
@@ -114,6 +124,12 @@ int ace_stream_offer(ace_stream_t *stream, const ace_queue_request_t *r,
                      const uint32_t *prompt, uint32_t *slot);
 int ace_stream_cancel(ace_stream_t *stream, uint32_t id);
 int ace_stream_set_slice_layers(ace_stream_t *stream, uint32_t slice_layers);
+int ace_stream_inspect_next_shape(const ace_stream_t *stream,
+                                  uint32_t *valid_rows,
+                                  uint32_t *pos_offset,
+                                  uint32_t *rem_p_layers,
+                                  uint32_t *batch_size,
+                                  uint64_t *kv_sum);
 /* 1 for one complete epoch, 0 with an empty step when idle, -1 on failure.
  * Returned IDs are external request IDs, with zero for absent Prefill.
  * Step pointers remain valid until the next step or destroy. Finish checks

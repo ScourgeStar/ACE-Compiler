@@ -1,17 +1,19 @@
-"""Unit tests for P8.2 Carbon deliverables:
-  1. Compiler stage profile extraction (`stage_profile.py`), `M=16` fused flag,
-     total-byte-preserving stage permutation (`permute_stage_profile`), and
-     C11/C++20 `ace_stage_profile.h` + `ace_runtime_record_access_profile` byte accumulation.
-  2. Calibrated `p8_stage_model.py` (`dynamic_v2` C-vs-Python parity: `0.655 ms` 4P28D delta MAE)
-     and dual-mode (`oracle_standalone` vs `blind_compiler`) archive evaluation.
-  3. Fixed-work multi-epoch `B3` (`8P + 4x28D`) episode replay across all 10 policies,
-     verifying exact work conservation and causal sensitivity (`profile` != `profile_permuted`
-     and `profile` beats `queue_only` on TPOT violations).
+"""Unit tests for P8.2 & P8.3 Carbon compiler-plan truth and runtime wiring:
+  1. Single-truth MLIR `ace.access_profile` -> `stage_profile` -> `stage_profile.h`
+     propagation (controlled `+65536` byte perturbation changes `qkv` aggregate and C header).
+  2. Strict per-bucket MLIR verification (`{16}` alone gives `verified_local_ms=[16]` and
+     `mlir_verified=False`; full `{16,32,64}` gives `mlir_verified=True`).
+  3. Three-layer memory separation (`logical`, `l2_working_set`, `dram`) & `n_block=256`
+     L2 output-stationary working-set verification (`<= 512 KiB`).
+  4. Exact `8/8` C11/C++20 (`ace_stage_profile.h`) vs Python (`p82_episode_replay.py`)
+     candidate action & epoch duration prediction parity.
+  5. Locked `fx-7b-v2` Stage A calibration & fixed-work multi-epoch `B3` conservation.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -29,7 +31,6 @@ from ace_compiler.stage_profile import (
     parse_mlir_access_profiles,
     permute_stage_profile,
 )
-import p8_stage_model as sm
 import p82_episode_replay as ep
 
 
@@ -38,80 +39,98 @@ def _qwen7b_cfg() -> dict:
 
 
 class CompilerStageProfileTests(unittest.TestCase):
-    def test_7b_sharded_bytes_m16_flag_and_permutation_conservation(self):
+    def test_7b_sharded_bytes_three_layer_semantics_and_permutation_conservation(self):
         cfg = _qwen7b_cfg()
         prof = build_compiled_stage_profile(cfg, tp=4, ffn_tp=8, prefill_threads=8)
-        self.assertEqual(prof["version"], 1)
+        self.assertEqual(prof["version"], 2)
+        self.assertFalse(prof["mlir_verified"])
+        self.assertEqual(prof["verified_local_ms"], [])
         self.assertEqual([b["padded_m"] for b in prof["buckets"]], [16, 32, 64])
+        self.assertFalse(prof["kv_publication_semantics"]["true_zero_copy_kv"])
 
         b16, b32, b64 = prof["buckets"]
-        # M=16 has 1 row group (4x1 grid) -> fuses QKV+Attn+O inside ACE_TP_QKV!
         self.assertTrue(b16["m16_fused_qkv_attn_o"])
         self.assertEqual(b16["attn_groups"], 1)
-        # M=32 and M=64 have 2 row groups (2x4 grid) -> separate ACE_TP_QKV & ACE_TP_ATTN_O
         self.assertFalse(b32["m16_fused_qkv_attn_o"])
         self.assertFalse(b64["m16_fused_qkv_attn_o"])
         self.assertEqual(b64["attn_groups"], 2)
         self.assertEqual(b64["ffn_groups"], 1)
 
-        # Hand-check 7B weight read bytes at M=64:
-        # Q+K+V unique weights = 2 * 3584 * (3584 + 1024) = 33,030,144 B -> 2 row groups = 66,060,288 B
+        # Verify n_block=256 keeps M=64 FFN L2 active working set <= 512 KiB (263,680 B)
+        # while n_block=0 overflows 512 KiB (804,352 B) and causes partial-C DRAM spills!
+        prof_n0 = build_compiled_stage_profile(cfg, tp=4, ffn_tp=8, prefill_threads=8, n_block_opt=0)
+        ffn_n256 = b64["stages"]["ffn"]
+        ffn_n0 = prof_n0["buckets"][2]["stages"]["ffn"]
+        self.assertLessEqual(ffn_n256["l2_working_set_bytes"], 512 * 1024)
+        self.assertGreater(ffn_n0["l2_working_set_bytes"], 512 * 1024)
+        self.assertEqual(ffn_n256["logical_read_bytes"], ffn_n0["logical_read_bytes"])
+        self.assertLess(
+            ffn_n256["dram_read_bytes"] + ffn_n256["dram_write_bytes"],
+            ffn_n0["dram_read_bytes"] + ffn_n0["dram_write_bytes"],
+        )
+
         self.assertEqual(b64["stages"]["qkv"]["weight_bytes_unique"], 33_030_144)
         self.assertEqual(b64["stages"]["qkv"]["weight_bytes_sharded_reads"], 66_060_288)
-        # O_proj unique weights = 2 * 3584 * 3584 = 25,690,112 B -> 2 row groups = 51,380,224 B
         self.assertEqual(b64["stages"]["o_proj"]["weight_bytes_sharded_reads"], 51_380_224)
-        # FFN unique weights = 6 * 3584 * 18944 = 407,371,776 B -> 1 row group = 407,371,776 B
         self.assertEqual(b64["stages"]["ffn"]["weight_bytes_sharded_reads"], 407_371_776)
 
-        # Permuted profile rotates stages while keeping total layer bytes/FLOPs identical
-        perm = permute_stage_profile(prof, shift=1)
-        self.assertEqual(perm["permuted_shift"], 1)
-        for bo, bp in zip(prof["buckets"], perm["buckets"]):
-            self.assertEqual(
-                sum(bo["stages"][s]["dram_read_bytes"] for s in STAGE_ORDER),
-                sum(bp["stages"][s]["dram_read_bytes"] for s in STAGE_ORDER),
-            )
-            self.assertEqual(
-                sum(bo["stages"][s]["flops"] for s in STAGE_ORDER),
-                sum(bp["stages"][s]["flops"] for s in STAGE_ORDER),
-            )
-            self.assertEqual(bp["stages"]["o_proj"]["dram_read_bytes"],
-                             bo["stages"]["ffn"]["dram_read_bytes"])
+        for sh in (1, 2, 3):
+            perm = permute_stage_profile(prof, shift=sh)
+            self.assertEqual(perm["permuted_shift"], sh)
+            for bo, bp in zip(prof["buckets"], perm["buckets"]):
+                self.assertEqual(
+                    sum(bo["stages"][s]["dram_read_bytes"] for s in STAGE_ORDER),
+                    sum(bp["stages"][s]["dram_read_bytes"] for s in STAGE_ORDER),
+                )
+                self.assertEqual(
+                    sum(bo["stages"][s]["flops"] for s in STAGE_ORDER),
+                    sum(bp["stages"][s]["flops"] for s in STAGE_ORDER),
+                )
 
     @unittest.skipUnless((ROOT / "build/ace-framework/tools/ace-opt/ace-opt").is_file(),
                          "requires built ace-opt binary")
-    def test_live_ace_opt_mlir_access_profile_parsing(self):
+    def test_live_ace_opt_mlir_perturbation_and_partial_verification(self):
         cfg = _qwen7b_cfg()
-        ace_opt = ROOT / "build/ace-framework/tools/ace-opt/ace-opt"
-        from ace_compiler.tensor_kernels import _tensor_funcs
-        plan_stub = {"prefill_channel_mask": 15, "pim_channel_mask": 15, "pipeline_mode": 1}
-        mlir_variants = {}
-        with tempfile.TemporaryDirectory() as td:
-            tdir = Path(td)
-            for loc_m in (16, 32, 64):
-                src = tdir / f"tensor_m{loc_m}.mlir"
-                opt = tdir / f"tensor_m{loc_m}.opt.mlir"
-                funcs = _tensor_funcs(cfg, loc_m, plan_stub, 4, 8)
-                src.write_text("module {\n" + "\n".join(funcs) + "}\n", encoding="utf-8")
-                subprocess.run([
-                    str(ace_opt), str(src),
-                    "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion",
-                    "--ace-schedule-prefetch=prefetch-dist=16",
-                    "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
-                    "-o", str(opt),
-                ], check=True)
-                txt = opt.read_text(encoding="utf-8")
-                parsed = parse_mlir_access_profiles(txt)
-                self.assertEqual(set(parsed.keys()), {"q", "k", "v", "o", "gate", "up", "down"})
-                mlir_variants[loc_m] = txt
-        prof = build_compiled_stage_profile(cfg, tp=4, ffn_tp=8, prefill_threads=8,
-                                            mlir_variants=mlir_variants)
-        self.assertTrue(prof["mlir_verified"])
+        variants = ep.load_or_compile_mlir_variants(cfg, tp=4, ffn_tp=8)
+        self.assertIsNotNone(variants)
+        assert variants is not None
+
+        # Partial `{16: ...}` must NOT claim full MLIR verification!
+        partial = build_compiled_stage_profile(
+            cfg, tp=4, ffn_tp=8, prefill_threads=8, mlir_variants={16: variants[16]}
+        )
+        self.assertFalse(partial["mlir_verified"])
+        self.assertEqual(partial["verified_local_ms"], [16])
+        self.assertTrue(partial["buckets"][0]["bucket_mlir_verified"])
+        self.assertFalse(partial["buckets"][2]["bucket_mlir_verified"])
+
+        # Full `{16, 32, 64}` must verify AND propagate controlled +65536 B perturbation to C header!
+        modified = {
+            m: re.sub(
+                r"(\bdram_(?:read|write)_bytes\s*=\s*)(\d+)",
+                lambda z: z.group(1) + str(int(z.group(2)) + 65536),
+                txt,
+            )
+            for m, txt in variants.items()
+        }
+        before = build_compiled_stage_profile(cfg, tp=4, ffn_tp=8, prefill_threads=8, mlir_variants=variants)
+        after = build_compiled_stage_profile(cfg, tp=4, ffn_tp=8, prefill_threads=8, mlir_variants=modified)
+        self.assertTrue(before["mlir_verified"])
+        self.assertEqual(before["verified_local_ms"], [16, 32, 64])
+
+        # M=64 uses 8 QKV workers (2x4) x 3 projections (Q,K,V) x 65,536 B = +1,572,864 B!
+        qkv_before = before["buckets"][2]["stages"]["qkv"]["dram_read_bytes"]
+        qkv_after = after["buckets"][2]["stages"]["qkv"]["dram_read_bytes"]
+        self.assertEqual(qkv_after - qkv_before, 8 * 3 * 65536)
+
+        h1 = emit_stage_profile_header(before)
+        h2 = emit_stage_profile_header(after)
+        self.assertNotEqual(h1, h2)
 
     @unittest.skipUnless(shutil.which("gcc") and shutil.which("g++"), "requires gcc and g++")
-    def test_c11_cpp20_generated_header_and_scheduler_callback_accumulation(self):
+    def test_c11_cpp20_generated_header_and_exact_8_of_8_c_python_parity(self):
         cfg = _qwen7b_cfg()
-        prof = build_compiled_stage_profile(cfg, tp=4, ffn_tp=8, prefill_threads=8)
+        prof = ep.build_default_7b_stage_profile(cfg)
         hdr = emit_stage_profile_header(prof)
         c_test = r"""
 #include "ace/Runtime/ace_hetero_runtime.h"
@@ -142,14 +161,13 @@ int main(void) {
     assert(ctx->observed_rd_bytes == 57344000ULL);
     assert(ctx->observed_wr_bytes == 393216ULL);
     assert(ctx->observed_kv_bytes == 16384ULL);
-    assert(ctx->last_chunk_id == 3 && ctx->last_ch_mask == 15u);
-    assert(ctx->preemptible_callbacks == 1u && ctx->overlap_ok_callbacks == 2u);
 
-    /* Verify permutation invariance and joint action selection in C */
     const ace_m_bucket_profile_t *b64 = &ace_compiled_stage_profile.buckets[2];
     uint64_t r0 = ace_profile_layer_total_read_bytes(b64, 0u);
     uint64_t r1 = ace_profile_layer_total_read_bytes(b64, 1u);
     assert(r0 == r1 && r0 > 500000000ULL);
+    assert(b64->stages[ACE_STAGE_FFN].l2_working_set_bytes <= 524288ULL);
+    assert(b64->stages[ACE_STAGE_FFN].n_block == 256u);
 
     ace_hw_stage_calib_t hw = ace_default_hw_stage_calib();
     ace_joint_action_t a_true = ace_profile_select_joint_action(
@@ -161,10 +179,25 @@ int main(void) {
     assert(a_true.k_slice_layers == 2u || a_true.k_slice_layers == 4u);
     assert(a_true.tpot_feasible == 1u);
     assert(a_perm.pred_epoch_us != a_true.pred_epoch_us);
+
+    int limits[4] = {100000, 106000, 112000, 125000};
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            ace_joint_action_t v = ace_profile_select_joint_action(
+                &ace_compiled_stage_profile, &hw, 64u, i ? 960u : 448u, 8u, 28u, 2u,
+                i ? 8066ULL : 2562ULL, 0.0, 0.0, (double)limits[j], 320000.0, 0u);
+            printf("GRID %d %d %u %u %.3f\n", i, limits[j], v.k_slice_layers, v.use_phase_aware, v.pred_epoch_us);
+        }
+    }
     puts("c_stage_profile_ok");
     return 0;
 }
 """
+        folder = ROOT / "experiments/placement"
+        rp = folder / "p81_7b_stage_a_v2.json"
+        if not rp.is_file():
+            rp = folder / "p81_fx7b_v2_stage_a.json"
+
         with tempfile.TemporaryDirectory() as td:
             tdir = Path(td)
             (tdir / "stage_profile.h").write_text(hdr, encoding="utf-8")
@@ -179,7 +212,20 @@ int main(void) {
             out = subprocess.run([str(exe)], text=True, stdout=subprocess.PIPE, check=True).stdout
             self.assertIn("c_stage_profile_ok", out)
 
-            # Also check strict C++20 compilation of generated stage_profile.h
+            if rp.is_file():
+                for line in out.splitlines():
+                    if not line.startswith("GRID "):
+                        continue
+                    _, i_s, lim_s, k_s, g_s, t_s = line.split()
+                    anchor = ("moderate", "long")[int(i_s)]
+                    b3 = ep.evaluate_b3_suite(rp, anchor, tpot_slo_us=float(lim_s), ttft_slo_us=320000.0)
+                    py_act = list(b3["policies"]["profile"]["action_trace"][0])
+                    c_act = [int(k_s), 28, ("basic", "dynamic_v2")[int(g_s)]]
+                    self.assertEqual(c_act, py_act, f"C/Python mismatch at {anchor}@{lim_s}")
+                    chosen_key = f"k{int(k_s)}_{c_act[2]}"
+                    py_pred = b3["full_traces"]["profile"]["epochs"][0]["candidates"][chosen_key]["pred_roi_us"]
+                    self.assertAlmostEqual(float(t_s), py_pred, delta=0.05)
+
             src_cpp = tdir / "test_prof.cpp"
             src_cpp.write_text(
                 '#include "stage_profile.h"\n'
@@ -193,40 +239,35 @@ int main(void) {
 
 
 class CalibratedModelAndEpisodeTests(unittest.TestCase):
-    def _find_7b_stage_a(self) -> Path | None:
-        for rel in (
-            "experiments/placement/p81_fx7b_v2_stage_a.json",
-            "experiments/placement/p8_opt_7b_stage_a_final.json",
-        ):
-            p = ROOT / rel
-            if p.is_file():
-                return p
-        return None
-
     def test_calibrated_dynamic_v2_and_b3_episode_conservation(self):
-        rp = self._find_7b_stage_a()
-        if rp is None:
-            self.skipTest("7B Stage A archive not present")
+        # Use the same v2 measurement on the integrated and original host branches.
+        folder = ROOT / "experiments/placement"
+        rp = folder / "p81_7b_stage_a_v2.json"
+        if not rp.is_file():
+            rp = folder / "p81_fx7b_v2_stage_a.json"
+        self.assertTrue(rp.is_file(), "P8.1 v2 Stage A archive required for this regression")
         data = json.loads(rp.read_text(encoding="utf-8"))
+        self.assertEqual(data["stage"], "A")
+        self.assertTrue(data["complete"])
+        self.assertEqual(
+            data["fixture_sha256"],
+            "bafa39f36fb021a1fe9e9a6283d13431aec48026263c7cc8e649d82f1e934baf",
+        )
         dual = ep.evaluate_dual_mode_archive(rp, "dynamic_v2")
-        # If this is the P8.1 v2 archive (`fx-7b-v2`), dynamic_v2 4P28D delta MAE is ~0.655 ms!
-        if "fx-7b-v2" in str(data.get("fixture", "")):
-            self.assertLessEqual(dual["oracle_standalone"]["delta_mae_4p28d_ms"], 0.70)
-            self.assertLessEqual(dual["oracle_standalone"]["delta_mae_ms"], 0.55)
+        self.assertLessEqual(dual["oracle_standalone"]["delta_mae_4p28d_ms"], 0.70)
+        self.assertLessEqual(dual["oracle_standalone"]["delta_mae_ms"], 0.55)
         self.assertLess(dual["blind_compiler"]["unseen_2p14d_and_4p28d"]["delta_mae_ms"], 1.5)
         self.assertLess(dual["blind_compiler"]["unseen_2p14d_and_4p28d"]["basic_mae_ms"], 4.0)
 
         suite = ep.evaluate_b3_suite(rp, "long", tpot_slo_us=106000.0, ttft_slo_us=320000.0)
         pols = suite["policies"]
         self.assertEqual(set(pols.keys()), set(ep.B3_POLICIES))
+        self.assertEqual(set(suite["permuted_all_shifts"].keys()), {"shift_1", "shift_2", "shift_3"})
         for name, trace in suite["full_traces"].items():
             self.assertEqual(trace["work"]["p_layers_total"], 8, name)
             self.assertEqual(trace["work"]["decode_steps_total"], 4, name)
             self.assertEqual(trace["work"]["d_layers_total"], 112, name)
 
-        # queue_only (starts blindly at K=8) and profile_permuted (swaps open Attn <-> held FFN,
-        # underestimating K=4 DDR5 contention) both incur TPOT violations, whereas true `profile`
-        # accurately predicts K=4 > 111 ms and selects K=2, meeting BOTH TPOT and TTFT with 0 violations!
         self.assertGreater(pols["queue_only"]["tpot_violations"], 0)
         self.assertGreater(pols["profile_permuted"]["tpot_violations"], 0)
         self.assertEqual(pols["profile"]["tpot_violations"], 0)

@@ -2,6 +2,7 @@
  * Both arrival and cancellation deadlines are relative to the first poll. */
 #define _POSIX_C_SOURCE 200809L
 #include "ace/Runtime/ace_inference.h"
+#include "ace/Runtime/ace_stage_profile.h"
 #include "cadence.h"
 
 #include <errno.h>
@@ -193,9 +194,31 @@ static int run_trace(ace_stream_t *stream, const ace_program_t *p, trace_t *t) {
                     if (w > pre_wait_ns) pre_wait_ns = w;
                 }
             }
-            uint32_t k_eff = ace_cadence_width(&cadence, p->cfg.num_layers,
-                p->prefill_slice_layers, ace_slice_coarse, n_dec, max_itl_ns, pre_wait_ns,
-                ace_tpot_slo_ns, ace_ttft_slo_ns);
+            uint32_t k_eff = 0u;
+            if (ace_scheduler_policy != ACE_SCHED_CADENCE && p->stage_profile != NULL) {
+                uint32_t v_rows = 0u, p_off = 0u, rem_p = 0u, b_cnt = 0u;
+                uint64_t kv_tot = 0ULL;
+                if (ace_stream_inspect_next_shape(stream, &v_rows, &p_off, &rem_p, &b_cnt, &kv_tot) != 0)
+                    return -1;
+                if (rem_p > 0u) {
+                    ace_hw_stage_calib_t hw_cal = ace_default_hw_stage_calib();
+                    uint32_t pshift = (ace_scheduler_policy == ACE_SCHED_COMPILER_PERMUTED)
+                                          ? ace_scheduler_perm_shift : 0u;
+                    ace_joint_action_t act = ace_profile_select_k_fixed_gate(
+                        p->stage_profile, &hw_cal, v_rows, p_off, rem_p,
+                        b_cnt ? (uint32_t)p->cfg.num_layers : 0u, b_cnt, kv_tot,
+                        (double)max_itl_ns / 1000.0, (double)pre_wait_ns / 1000.0,
+                        (double)ace_tpot_slo_ns / 1000.0, (double)ace_ttft_slo_ns / 1000.0,
+                        pshift);
+                    k_eff = act.k_slice_layers ? act.k_slice_layers : p->prefill_slice_layers;
+                } else {
+                    k_eff = p->prefill_slice_layers;
+                }
+            } else {
+                k_eff = ace_cadence_width(&cadence, p->cfg.num_layers,
+                    p->prefill_slice_layers, ace_slice_coarse, n_dec, max_itl_ns, pre_wait_ns,
+                    ace_tpot_slo_ns, ace_ttft_slo_ns);
+            }
             if (ace_stream_set_slice_layers(stream, k_eff) != 0) return -1;
         }
         ace_step_t step;

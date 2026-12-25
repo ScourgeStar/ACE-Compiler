@@ -2,6 +2,12 @@
 #include "model_kernels.h"
 #ifdef ACE_TENSOR_PARALLEL
 #include "tensor_kernels.h"
+#if !defined(ACE_HOST_REFERENCE) && defined(__has_include)
+#if __has_include("stage_profile.h")
+#include "stage_profile.h"
+#define ACE_HAS_COMPILED_STAGE_PROFILE 1
+#endif
+#endif
 #endif
 #ifdef ACE_TAIL_KERNELS
 #include "tail_kernels.h"
@@ -222,6 +228,20 @@ int main(int argc, char **argv) {
             if (errno || *end || argv[argi + 1][0] == '-' || v > UINT32_MAX) return EXIT_FAILURE;
             ace_slice_coarse = (uint32_t)v;
             argi += 2;
+        } else if (!strcmp(argv[argi], "--scheduler-policy") && argi + 1 < argc) {
+            const char *sp = argv[argi + 1];
+            if (!strcmp(sp, "cadence")) ace_scheduler_policy = ACE_SCHED_CADENCE;
+            else if (!strcmp(sp, "compiler-profile")) ace_scheduler_policy = ACE_SCHED_COMPILER_PROFILE;
+            else if (!strcmp(sp, "compiler-permuted")) ace_scheduler_policy = ACE_SCHED_COMPILER_PERMUTED;
+            else return EXIT_FAILURE;
+            argi += 2;
+        } else if (!strcmp(argv[argi], "--scheduler-perm-shift") && argi + 1 < argc) {
+            char *end;
+            errno = 0;
+            unsigned long sh = strtoul(argv[argi + 1], &end, 10);
+            if (errno || *end || sh < 1UL || sh > 3UL) return EXIT_FAILURE;
+            ace_scheduler_perm_shift = (uint32_t)sh;
+            argi += 2;
         } else if (!strcmp(argv[argi], "--pim-phase-aware") || !strcmp(argv[argi], "--pim-phase-basic")) {
             /* Equal-length control for gem5 SE argv layout. */
             if (phase_requested) return EXIT_FAILURE;
@@ -268,6 +288,9 @@ int main(int argc, char **argv) {
         .adaptive_min_kv_dedicated=ace_adaptive_min_kv_dedicated,
         .commands=ace_program_commands, .command_count=ACE_PLAN_DECODE_COMMANDS_PER_LAYER,
         .graph=&ace_program_graph, .prefill_slice_layers=slice_layers
+#ifdef ACE_HAS_COMPILED_STAGE_PROFILE
+        , .stage_profile=&ace_compiled_stage_profile
+#endif
     };
     if (program.cfg.num_layers <= 0 || slice_layers > (uint32_t)program.cfg.num_layers)
         return EXIT_FAILURE;
