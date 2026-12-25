@@ -10,7 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { D = TEST_D, F = TEST_F, KV = TEST_KV, TP = TEST_TP, BIAS = TEST_BIAS };
+#ifndef TEST_FFN_TP
+#define TEST_FFN_TP TEST_TP
+#endif
+enum { D = TEST_D, F = TEST_F, KV = TEST_KV, TP = TEST_TP, FTP = TEST_FFN_TP, BIAS = TEST_BIAS };
 enum projection { Q, K, V, O, GATE, UP, DOWN };
 
 static int selected(int r, int k) {
@@ -24,7 +27,8 @@ static void check(int m, enum projection op, int rank) {
     const int widths[] = {D, KV, KV, D, F, F, D};
     int full_k = op == DOWN ? F : D, full_n = widths[op];
     int split_k = op == O || op == DOWN;
-    int k = split_k ? full_k / TP : full_k, n = split_k ? full_n : full_n / TP;
+    int degree = op >= GATE ? FTP : TP;
+    int k = split_k ? full_k / degree : full_k, n = split_k ? full_n : full_n / degree;
     int k0 = split_k ? rank * k : 0, n0 = split_k ? 0 : rank * n;
     uint16_t *a = calloc(m * k, sizeof(*a)), *v = malloc(m * n * sizeof(*v));
     uint16_t *w = calloc((size_t)full_k * full_n, sizeof(*w));
@@ -91,14 +95,15 @@ static void check(int m, enum projection op, int rank) {
 int main(void) {
     for (int m = 16; m <= 64; m *= 2) {
         ace_scheduler_reset();
-        for (int rank = 0; rank < TP; ++rank) {
+        for (int rank = 0; rank < (TP > FTP ? TP : FTP); ++rank) {
             ace_tls_subworker = rank != 0;
             for (int op = Q; op <= DOWN; ++op)
-                check(m, op, rank);
+                if (rank < (op >= GATE ? FTP : TP)) check(m, op, rank);
         }
         const ace_scheduler_ctx_t *s = ace_scheduler_global();
         assert(s->plan_callbacks == 7 && s->profile_callbacks == 7 && s->kv_publish_callbacks == 1);
-        printf("D=%d F=%d TP=%d M=%d all seven projections exact on every shard\n", D, F, TP, m);
+        printf("D=%d F=%d TP=%d FFN=%d M=%d all seven projections exact on every shard\n",
+               D, F, TP, FTP, m);
         fflush(stdout);
     }
     return 0;

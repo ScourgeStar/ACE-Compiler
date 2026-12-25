@@ -109,7 +109,7 @@ def memory_layout(cfg, slots, capacity, placement=None, *, fast_runtime=False, d
 def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_bytes=None,
           benefits=None, fast_runtime=False, tail_tiles=False, group_size=1, layer_skew=None,
           skip_weights=False, tensor_parallel=1, ffn_tensor_parallel=None, deployment=None,
-          pim_lm_head=False, decode_micro_batch=0):
+          pim_lm_head=False, decode_micro_batch=0, tensor_n_block=None):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
     if deployment is not None:
@@ -132,6 +132,9 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         fast_runtime = tail_tiles = True
     eff_ffn_tp = tensor_parallel if ffn_tensor_parallel is None else ffn_tensor_parallel
     tensor = hybrid_tensor_plan(cfg, tensor_parallel, eff_ffn_tp if tensor_parallel > 1 else ffn_tensor_parallel)
+    if tensor_n_block is not None:
+        require(tensor and deployment is None and type(tensor_n_block) is int
+                and tensor_n_block in (0, 256), "explicit tensor N-block requires 0 or 256 and a tensor build")
     require(not (skip_weights and model), "timing-only builds require a config without a checkpoint")
     require(type(decode_micro_batch) is int and 0 <= decode_micro_batch <= 64
             and (not decode_micro_batch or (fast_runtime and placement == "shared")),
@@ -206,7 +209,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         if eff_ffn_tp != tensor_parallel:
             accel_flags.append(f"-DACE_FFN_TENSOR_PARALLEL={eff_ffn_tp}")
         accel_objs.append(ROOT / "runtime/ace_tensor.c")
-        accel_objs.extend(compile_tensor_kernels(cfg, out, ace_opt.resolve(), plan, tensor_parallel, eff_ffn_tp))
+        accel_objs.extend(compile_tensor_kernels(cfg, out, ace_opt.resolve(), plan, tensor_parallel,
+                                                 eff_ffn_tp, n_block=tensor_n_block))
         write(out / "plan.json", plan)
     elif tail_tiles:
         tail_objs = compile_tail_kernels(cfg, out, ace_opt.resolve(), plan)

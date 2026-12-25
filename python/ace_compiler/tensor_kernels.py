@@ -73,9 +73,13 @@ def _tensor_header(qkv_bias):
 
 
 def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
-                           tp: int, ffn_tp: int | None = None) -> list[Path]:
+                           tp: int, ffn_tp: int | None = None, *, n_block=None) -> list[Path]:
     """Build all padded row sizes for one compile-time tensor degree and emit stage_profile.h."""
     validate_tensor_grid(cfg, tp, ffn_tp)
+    if n_block is not None:
+        if type(n_block) is not int or n_block not in (0, 256):
+            raise ValueError("expected tensor N-block 0 or 256")
+        plan["tensor_n_block"] = n_block
     eff_ftp = tp if ffn_tp is None else ffn_tp
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
@@ -84,7 +88,8 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
         for m in _ROWS:
             prefix = f"tensor_m{m}"
             funcs = _tensor_funcs(cfg, m, plan, tp, ffn_tp)
-            objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, plan, prefix))
+            objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, plan, prefix,
+                                                 n_block=n_block))
             mlir_variants[m] = (build / f"{prefix}.opt.mlir").read_text(encoding="utf-8")
         stage_prof = build_compiled_stage_profile(
             cfg,
@@ -97,6 +102,11 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
             mlir_variants=mlir_variants,
         )
         plan["stage_profile"] = stage_prof
+        if n_block is not None:
+            # Retain the same IR that produced each linked object for paired builds.
+            for m in _ROWS:
+                artifact = build / f"tensor_m{m}.opt.mlir"
+                artifact.replace(out / artifact.name)
         header = build / "tensor_kernels.h"
         header.write_text(_tensor_header(cfg["qkv_bias"]), encoding="utf-8")
         prof_header = build / "stage_profile.h"

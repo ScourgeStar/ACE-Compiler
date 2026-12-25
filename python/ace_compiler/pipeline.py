@@ -343,7 +343,7 @@ def _tail_header(cfg, tail_ms):
     return "\n".join(lines)
 
 
-def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix):
+def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix, *, n_block=None):
     """Lower one seven-projection Prefill variant using the bundle's schedule."""
     mlir = build / f"{stem}.mlir"
     opt = build / f"{stem}.opt.mlir"
@@ -353,7 +353,9 @@ def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix):
     mlir.write_text("module {\n" + "\n".join(funcs) + "}\n", encoding="utf-8")
     subprocess.run([
         ace_opt, mlir,
-        "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion",
+        ("--ace-prefill-tile-blocking" if n_block is None
+         else f"--ace-prefill-tile-blocking=n-block={n_block}"),
+        "--ace-kv-layout-fusion",
         "--ace-schedule-prefetch=prefetch-dist=16",
         "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
         "-o", opt], check=True)
