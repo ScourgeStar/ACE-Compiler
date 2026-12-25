@@ -29,6 +29,23 @@ def measure(root, name):
     cap.record(out/"prefill", key, cpu, elf, f["files"][elf.relative_to(out).as_posix()])
 
 
+def private_misses(path):
+    """Sum over the eight Prefill cores in the first (work) ROI only."""
+    values = {}
+    with path.open() as stream:
+        for line in stream:
+            if line.startswith("---------- Begin Simulation Statistics"):
+                break
+        for line in stream:
+            if line.startswith("---------- End Simulation Statistics"):
+                break
+            if line.startswith("board.cache_hierarchy.l2caches") and ".overallMisses::total " in line:
+                name, count, *_ = line.split()
+                require(name not in values, "duplicate private cache counter")
+                values[name] = int(count)
+    return sum(values[f"board.cache_hierarchy.l2caches{i}.overallMisses::total"] for i in range(8))
+
+
 def collect(root):
     results = {}
     for name, (nb, full) in PLANS.items():
@@ -43,6 +60,7 @@ def collect(root):
         receipt = cap.receipt(folder, cap.identity(out, f, SPEC, "prefill"))
         row = p8_verify.verify(folder, SPEC, "prefill", f["cfg"], f["window"], f["mem_gib"])
         row.update(guest=b.digest(bundle/ELF), provenance=inputs["inputs"]["provenance"],
+                   prefill_l2_misses=private_misses(folder/"stats.txt"),
                    receipt_sha256=b.digest(folder/"receipt.json"), raw_sha256=receipt["sha256"],
                    host_dram_mib=sum(row["dram_read_bytes"]+row["dram_write_bytes"])/2**20)
         if results:

@@ -36,7 +36,6 @@ def predict(root):
         gate = stages["ffn"]["projections"]["gate"]
         short = dict(SPEC, d_layers=0, batch=0, input_kv=[])
         row = dict(source_profile=old["profile_sha256"], profile=new["profile_sha256"],
-                   movement={k:s["movement"] for k,s in stages.items()},
                    gate_work=loop_work(gate["logical_read_bytes"]+gate["logical_write_bytes"],
                                        projection_movement(gate)))
         for key, profile in (("v2",old),("movement",new)):
@@ -58,6 +57,10 @@ def evaluate(root, prediction, gate_report):
         _, bundle = fx.load(root/k)
         require(gate["variants"][k]["obj_sha256"] == digest(bundle/"tensor_m16.o"),
                 "unmatched Gate object")
+    work = {}
+    for k, _, prof in profiles(root):
+        stages = prof["buckets"][0]["stages"]
+        work[k] = {name:s["movement"] for name,s in stages.items()}
     residuals = {}
     for method in ("v2","movement"):
         signed = {k:estimates[k][method]["prefill_us"]-row["prefill_us"] for k,row in obs.items()}
@@ -67,7 +70,7 @@ def evaluate(root, prediction, gate_report):
         residuals[method] = dict(signed_error_us=signed,
             mae_us=sum(map(abs,signed.values()))/len(signed),
             ranking_with_ties=[groups[x] for x in sorted(groups)])
-    return dict(layer=obs,errors=residuals,observed_ranking=sorted(obs,key=lambda k:obs[k]["prefill_us"]),
+    return dict(layer=obs,loop_counts=work,errors=residuals,observed_ranking=sorted(obs,key=lambda k:obs[k]["prefill_us"]),
                 gate_predicted_cycle_reduction=prediction["gate_predicted_cycle_reduction"],
                 gate_cycle_reduction=gate["cycle_reduction_fraction"])
 
