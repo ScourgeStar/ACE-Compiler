@@ -273,10 +273,11 @@ def profile_from_compiler_descriptors(
     dh = int(stage_profile["head_dim"])
     padded_m = int(b["padded_m"])
 
-    qkv_bytes = st["qkv"]["dram_read_bytes"] + st["qkv"]["dram_write_bytes"]
-    o_bytes = st["o_proj"]["dram_read_bytes"] + st["o_proj"]["dram_write_bytes"]
-    ffn_bytes = st["ffn"]["dram_read_bytes"] + st["ffn"]["dram_write_bytes"]
-    attn_extra_bytes = st["attn_kv"]["dram_read_bytes"] + st["attn_kv"]["dram_write_bytes"]
+    from ace_compiler.movement import time_work
+    qkv_bytes = time_work(st["qkv"])
+    o_bytes = time_work(st["o_proj"])
+    ffn_bytes = time_work(st["ffn"])
+    attn_extra_bytes = time_work(st["attn_kv"])
 
     qkv_1l = qkv_bytes / calib.qkv_bw_bytes_per_us
     o_1l = o_bytes / calib.o_bw_bytes_per_us

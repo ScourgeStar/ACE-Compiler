@@ -114,7 +114,41 @@ def _int_attr(text: str, key: str, default: Optional[int] = None) -> int:
     return int(tok)
 
 
-def parse_mlir_access_profiles(opt_mlir_text: str) -> dict[str, dict]:
+def projection_movement(p: dict) -> dict:
+    """Count one worker's BF16 packing and FP32 partial-sum accesses before caching.
+
+    The packed writes exclude unused padding. Weight streams count concurrent
+    panel32 views, so their number does not imply extra off-chip weight reads.
+    """
+    for key in ("shape_m", "shape_n", "shape_k", "apack_repacks", "k_splits", "tile_n_blocks"):
+        if type(p.get(key)) is not int or p[key] <= 0:
+            raise ValueError(f"movement requires a positive integer {key}")
+    m, n, k = p["shape_m"], p["shape_n"], p["shape_k"]
+    repacks, splits, nb = p["apack_repacks"], p["k_splits"], p["tile_n_blocks"]
+    if nb not in (2, 4, 8) or n % (16 * nb) or k % 2:
+        raise ValueError("movement requires complete panel32 groups and BF16 pairs")
+    a_bytes = 2 * m * k
+    return {
+        "a_scan_bytes": a_bytes * repacks,
+        "a_extra_bytes": a_bytes * (repacks - 1),
+        "partial_c_bytes": 8 * m * n * (splits - 1),
+        "weight_streams": nb // 2,
+        "packed_store_bytes": a_bytes * repacks,
+    }
+
+
+def _stage_movement(stage: dict) -> dict:
+    """Sum projection costs across workers. The non-GEMM attention stage has none."""
+    totals = {"a_extra_bytes": 0, "partial_c_bytes": 0, "extra_stream_weight_bytes": 0}
+    for p in stage.get("projections", {}).values():
+        cost = projection_movement(p)
+        totals["a_extra_bytes"] += cost["a_extra_bytes"]
+        totals["partial_c_bytes"] += cost["partial_c_bytes"]
+        totals["extra_stream_weight_bytes"] += (cost["weight_streams"] - 1) * 2 * p["shape_k"] * p["shape_n"]
+    return {key: value * stage["workers"] for key, value in totals.items()}
+
+
+def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = False) -> dict[str, dict]:
     """Parse per-projection `ace.access_profile` and tile-blocking attributes from `opt.mlir`."""
     funcs = re.findall(r"func\.func\s+@(\w+)\s*\((.*?)\n  \}", opt_mlir_text, re.S)
     if not funcs:
@@ -128,27 +162,37 @@ def parse_mlir_access_profiles(opt_mlir_text: str) -> dict[str, dict]:
         m = _int_attr(body, "ace.shape_m")
         n = _int_attr(body, "ace.shape_n")
         k = _int_attr(body, "ace.shape_k")
-        k_blk = _int_attr(body, "ace.k_block", k)
+        k_blk = _int_attr(body, "ace.k_block", None if require_movement else k)
         has_n_blk = re.search(r"\bace\.n_block\s*=\s*(\d+)\b", body) is not None
         n_blk = _int_attr(body, "ace.n_block", n) if has_n_blk else n
-        k_splits = _int_attr(body, "ace.k_splits", max(1, (k + k_blk - 1) // k_blk))
-        n_blocks = _int_attr(body, "ace.n_blocks", max(1, (n + n_blk - 1) // n_blk))
-        mb = _int_attr(body, "ace.tile_m_blocks", max(1, m // 16))
-        nb = _int_attr(body, "ace.tile_n_blocks", 2)
+        if require_movement and (not 0 < k_blk <= k or k_blk % 2 or not 0 < n_blk <= n):
+            raise ValueError(f"invalid block size in @{fname}")
+        k_splits = _int_attr(body, "ace.k_splits", None if require_movement else max(1, (k + k_blk - 1) // k_blk))
+        n_blocks = _int_attr(body, "ace.n_blocks", None if require_movement else max(1, (n + n_blk - 1) // n_blk))
+        mb = _int_attr(body, "ace.tile_m_blocks", None if require_movement else max(1, m // 16))
+        nb = _int_attr(body, "ace.tile_n_blocks", None if require_movement else 2)
         anti_pad = bool(_int_attr(body, "ace.anti_alias_pad", 1))
         a_cols = (mb + 1) if (anti_pad and (mb & (mb - 1)) == 0) else mb
         default_apack = (k_blk // 2) * a_cols * 32 * 2
         apack_bytes = _int_attr(body, "ace.apack_bytes", default_apack)
-        apack_repacks = _int_attr(body, "ace.apack_repacks", n_blocks if has_n_blk else 1)
+        apack_repacks = _int_attr(body, "ace.apack_repacks", None if require_movement else (n_blocks if has_n_blk else 1))
         default_ws = apack_bytes + (mb * 16) * min(n, n_blk) * 4 + (nb * 16) * k_blk * 2
         l2_ws = _int_attr(body, "ace.l2_working_set_bytes", default_ws)
 
         rd_bytes = _int_attr(p_attrs, "dram_read_bytes")
         wr_bytes = _int_attr(p_attrs, "dram_write_bytes")
-        log_rd = _int_attr(body, "ace.logical_read_bytes", 2 * m * k + 2 * k * n)
-        log_wr = _int_attr(body, "ace.logical_write_bytes", wr_bytes)
+        log_rd = _int_attr(body, "ace.logical_read_bytes", None if require_movement else 2 * m * k + 2 * k * n)
+        log_wr = _int_attr(body, "ace.logical_write_bytes", None if require_movement else wr_bytes)
 
         short = fname.rsplit("_", 2)[-2] if fname.endswith("_proj") else fname
+        if require_movement:
+            if short in parsed:
+                raise ValueError(f"duplicate projection {short} in opt.mlir")
+            if (min(m, n, k, mb, log_rd, log_wr) <= 0 or m != 16 * mb or nb not in (2, 4, 8) or mb * nb > 8
+                    or n % (16 * nb) or n_blk % (16 * nb) or k % 2
+                    or k_splits != (k + k_blk - 1) // k_blk
+                    or n_blocks != (n + n_blk - 1) // n_blk or apack_repacks != n_blocks):
+                raise ValueError(f"inconsistent MLIR movement counts or grid in @{fname}")
         parsed[short] = {
             "func": fname,
             "shape_m": m,
@@ -260,8 +304,13 @@ def build_compiled_stage_profile(
     mlir_variants: Optional[dict[int, str]] = None,
     n_block_opt: int = 256,
     l2_bytes: int = 512 * 1024,
+    include_movement: bool = False,
 ) -> dict:
-    """Build 3-bucket (`M in {16, 32, 64}`) stage profile using `opt.mlir` as single byte truth."""
+    """Build a three-bucket stage profile.
+
+    Opt-in movement features require all three local M variants, including for
+    tp=1. They describe loop accesses independently of the DDR traffic model.
+    """
     eff_ftp = tp if ffn_tp is None else ffn_tp
     if tp == 1:
         eff_ftp = 1
@@ -283,12 +332,17 @@ def build_compiled_stage_profile(
             im = int(loc_m)
             if im not in BUCKET_ROWS:
                 raise ValueError(f"unexpected local_m {im}; expected subset of {BUCKET_ROWS}")
-            parsed_by_local_m[im] = parse_mlir_access_profiles(text)
+            parsed = parse_mlir_access_profiles(text, require_movement=include_movement)
+            if include_movement and any(p["shape_m"] != im for p in parsed.values()):
+                raise ValueError(f"MLIR shape_m mismatch for movement variant M={im}")
+            parsed_by_local_m[im] = parsed
             mlir_sha256_by_local_m[str(im)] = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
-    required_local_ms = list(BUCKET_ROWS) if tp > 1 else [64]
+    required_local_ms = list(BUCKET_ROWS) if tp > 1 or include_movement else [64]
     verified_local_ms = sorted(parsed_by_local_m.keys())
     full_mlir_verified = all(m in parsed_by_local_m for m in required_local_ms)
+    if include_movement and not full_mlir_verified:
+        raise ValueError(f"include_movement requires complete opt.mlir variants for M={BUCKET_ROWS}")
 
     buckets = []
     for padded_m in BUCKET_ROWS:
@@ -303,6 +357,8 @@ def build_compiled_stage_profile(
         attn_workers = attn_groups * tp
         ffn_workers = ffn_groups * eff_ftp
         bucket_mlir_verified = (loc_m_attn in parsed_by_local_m) and (loc_m_ffn in parsed_by_local_m)
+        if include_movement and not bucket_mlir_verified:
+            raise ValueError(f"missing local opt.mlir for movement in M={padded_m} bucket")
 
         def worker_desc(proj: str, loc_m: int, n_loc: int, k_loc: int,
                         bias: bool = False, res: bool = False, kv_p: bool = False) -> dict:
@@ -424,6 +480,9 @@ def build_compiled_stage_profile(
             "weight_bytes_sharded_reads": ffn_groups * 6 * d * inter,
             "projections": {"gate": g_w, "up": u_w, "down": dn_w},
         }
+        if include_movement:
+            for stage in (qkv_stage, attn_kv_stage, o_stage, ffn_stage):
+                stage["movement"] = _stage_movement(stage)
         buckets.append({
             "padded_m": padded_m,
             "bucket_mlir_verified": bucket_mlir_verified,
