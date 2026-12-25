@@ -1,0 +1,127 @@
+"""Unit and live SDE verification for P8.7 odd-stride aPack and per-projection auto-plan."""
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "python"))
+
+from ace_compiler.auto_plan import choose_n_block, odd_apack_cols, plan_tensor_projections
+from ace_compiler.framework import OPT, build, digest, read, write
+from ace_compiler.replay import replay
+from ace_compiler.stage_profile import parse_mlir_access_profiles
+from ace_compiler.tensor_kernels import compile_tensor_kernels
+from ace_compiler.weights import normalize_config
+
+QWEN7B = normalize_config(json.loads((ROOT / "models/qwen2.5-7b.json").read_text()))
+PLAN = dict(prefill_channel_mask=15, pim_channel_mask=15, pipeline_mode=1)
+
+
+class AutoPlanAlgebraTests(unittest.TestCase):
+    def test_odd_cache_set_stride_across_all_row_tiles(self):
+        for mb, expected_cols, expected_pad in ((1, 1, False), (2, 3, True), (4, 5, True)):
+            cols, pad = odd_apack_cols(mb)
+            self.assertEqual((cols, pad), (expected_cols, expected_pad))
+            # Must be coprime with 2^10 = 1024 sets so consecutive K-pairs visit all L1D/L2 sets
+            self.assertEqual(math.gcd(cols, 1024), 1)
+
+    def test_repack_vs_partial_c_analytic_boundary(self):
+        # Candidate-3B K_b=3008 on 7B M16 Gate (n=2368, k=3584): repack cost >> partial-C -> n_block=0
+        nb0, meta0 = choose_n_block(16, 2368, 3584, 3008, 1)
+        self.assertEqual(nb0, 0)
+        self.assertGreater(meta0["repack_extra_bytes"], meta0["partial_c_saved_bytes"])
+        # Candidate-3B K_b=1152 on 7B M64 Gate (n=2368, k=3584): repack cost >> partial-C -> n_block=0
+        nb64, meta64 = choose_n_block(64, 2368, 3584, 1152, 5)
+        self.assertEqual(nb64, 0)
+        self.assertGreater(meta64["repack_extra_bytes"], meta64["partial_c_saved_bytes"])
+        # Tiny K_b=128 (k_splits=28) on wide N: partial-C dominates -> outer N=256 strip enabled!
+        nb_tiny, meta_tiny = choose_n_block(16, 2368, 3584, 128, 1)
+        self.assertEqual(nb_tiny, 256)
+        self.assertGreater(meta_tiny["partial_c_saved_bytes"], meta_tiny["repack_extra_bytes"])
+
+    def test_three_ablation_modes_separate_n_and_k_choices(self):
+        p_n0 = plan_tensor_projections(QWEN7B, 4, 8, mode="n0_odd")["by_local_m"]["16"]
+        p_qkv = plan_tensor_projections(QWEN7B, 4, 8, mode="qkv_single_odd")["by_local_m"]["16"]
+        p_all = plan_tensor_projections(QWEN7B, 4, 8, mode="all_single_odd")["by_local_m"]["16"]
+        self.assertEqual(p_n0["q"]["k_block"], 3008)
+        self.assertEqual(p_n0["gate"]["k_block"], 3008)
+        self.assertEqual(p_qkv["q"]["k_block"], 3584)
+        self.assertEqual(p_qkv["gate"]["k_block"], 3008)
+        self.assertEqual(p_all["q"]["k_block"], 3584)
+        self.assertEqual(p_all["gate"]["k_block"], 3584)
+        for p in (p_n0, p_qkv, p_all):
+            for entry in p.values():
+                self.assertEqual(entry["n_block"], 0)
+                self.assertEqual(entry["a_pack_cols"], 1)
+                self.assertFalse(entry["anti_alias_pad"])
+
+
+@unittest.skipUnless(OPT.exists(), "requires ace-opt")
+class LiveAutoPlanCodegenTests(unittest.TestCase):
+    def test_mlir_lowers_compact_112kib_apack_and_per_proj_k_splits(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            compile_tensor_kernels(dict(QWEN7B), out, OPT, dict(PLAN), 4, 8,
+                                   auto_plan="qkv_single_odd")
+            p16 = parse_mlir_access_profiles((out / "tensor_m16.opt.mlir").read_text(),
+                                             require_movement=True)
+            # Q: single-K (3584) with aPackCols=1 -> 114,688 B (112 KiB, 2x smaller than legacy 224 KiB!)
+            self.assertEqual(p16["q"]["k_block"], 3584)
+            self.assertEqual(p16["q"]["k_splits"], 1)
+            self.assertEqual(p16["q"]["apack_bytes"], 114688)
+            self.assertEqual(p16["q"]["apack_repacks"], 1)
+            # Gate: split-K (3008) with aPackCols=1 -> 96,256 B (2x smaller than legacy 192,512 B!), n_blocks=1
+            self.assertEqual(p16["gate"]["k_block"], 3008)
+            self.assertEqual(p16["gate"]["k_splits"], 2)
+            self.assertEqual(p16["gate"]["apack_bytes"], 96256)
+            self.assertEqual(p16["gate"]["apack_repacks"], 1)
+            self.assertFalse(p16["gate"]["use_n_block"])
+
+    def test_mutual_exclusion_with_manual_flags(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                build(ROOT / "models/qwen2.5-7b.json", None, Path(td) / "bad",
+                      placement="shared", fast_runtime=True, tail_tiles=True, skip_weights=True,
+                      tensor_parallel=4, ffn_tensor_parallel=8,
+                      tensor_n_block=256, tensor_auto_plan=True)
+
+    @unittest.skipUnless(os.getenv("ACE_TEST_FRAMEWORK") == "1" and os.getenv("ACE_SDE"),
+                         "requires x86 ACE toolchain and Intel SDE")
+    def test_sde_exact_projections_and_replay_parity(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = read(ROOT / "experiments/placement/p6_grid_config.json")
+            cfg.update(model_name="P87-AutoPlan-GQA", hidden_size=512, intermediate_size=1024,
+                       num_attention_heads=8, num_key_value_heads=4, head_dim=64,
+                       num_hidden_layers=4, tie_word_embeddings=False)
+            write(root / "config.json", cfg)
+            reqs = [
+                dict(id=1, prompt=[2, 3, 4], arrival_ns=0, max_new_tokens=5),
+                dict(id=2, prompt=[i % 64 for i in range(83)], arrival_ns=0, max_new_tokens=2),
+            ]
+            write(root / "requests.json", reqs)
+            ref_tokens = None
+            for tag, kw in (("legacy_n0", dict(tensor_n_block=0)),
+                            ("auto_qkv", dict(tensor_auto_plan="qkv_single_odd")),
+                            ("auto_default", dict(tensor_auto_plan=True))):
+                bdir = root / f"bundle_{tag}"
+                build(root / "config.json", None, bdir, placement="shared", fast_runtime=True,
+                      tail_tiles=True, tensor_parallel=4, ffn_tensor_parallel=8, **kw)
+                rep = replay(bdir, root / "requests.json", root / f"run_{tag}",
+                             engine="sde", slots=2, policy="cross", prefill_threads=8,
+                             decode_thread=True, prefill_slice_layers=2, pim_phase_aware=True,
+                             scheduler_policy="r-grid", tpot_slo_ns=106_000_000)
+                toks = [r["token_ids"] for r in rep["requests"]]
+                if ref_tokens is None:
+                    ref_tokens = toks
+                else:
+                    self.assertEqual(toks, ref_tokens, f"SDE token mismatch for {tag}")
+
+
+if __name__ == "__main__":
+    unittest.main()

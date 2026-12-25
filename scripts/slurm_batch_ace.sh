@@ -24,7 +24,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-if [[ ! -f "${REPO_ROOT}/scripts/framework_env.sh" ]]; then
+if [[ -n "${ACE_REPO_ROOT:-}" && -f "${ACE_REPO_ROOT}/scripts/framework_env.sh" ]]; then
+    REPO_ROOT="${ACE_REPO_ROOT}"
+elif [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/framework_env.sh" ]]; then
+    REPO_ROOT="${SLURM_SUBMIT_DIR}"
+elif [[ ! -f "${REPO_ROOT}/scripts/framework_env.sh" ]]; then
     REPO_ROOT="/home/hlx/workspace/ACE/ACE-Compiler"
 fi
 

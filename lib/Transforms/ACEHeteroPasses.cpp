@@ -1213,14 +1213,20 @@ struct ACEPrefillTileBlockingPass
       const bool useNBlock = usePrepackedW && !hasFusedFinalEpilogue &&
                              (kBlk < s.K) && (nBlk > 0) && (s.N > nBlk);
 
-      // Cache-set anti-aliasing padding: shift power-of-2 block strides (+1 ZMM = +64B)
-      // so consecutive K-pairs do not alias the same 8-way L1D/L2 4KiB cache sets!
+      // Cache-set anti-aliasing padding: shift even power-of-2 block strides (+1 ZMM = +64B)
+      // so consecutive K-pairs visit all 2^s L1D/L2 cache sets (gcd(cols, 2^s) == 1).
+      // Per-op `ace.anti_alias_pad` overrides the pass flag (e.g. false for mbBlocks==1,
+      // which is already odd=1; legacy builds omit the op attr to preserve exact IR hashes).
+      const bool opAntiAliasPad =
+          op->hasAttr("ace.anti_alias_pad")
+              ? op->getAttrOfType<BoolAttr>("ace.anti_alias_pad").getValue()
+              : static_cast<bool>(enableAntiAliasPad);
       const int64_t aPackCols =
-          (enableAntiAliasPad && isPowerOfTwo(mbBlocks))
+          (opAntiAliasPad && isPowerOfTwo(mbBlocks))
               ? static_cast<int64_t>(mbBlocks + 1)
               : static_cast<int64_t>(mbBlocks);
       const int64_t wPackCols =
-          (enableAntiAliasPad && isPowerOfTwo(nbBlocks))
+          (opAntiAliasPad && isPowerOfTwo(nbBlocks))
               ? static_cast<int64_t>(nbBlocks + 1)
               : static_cast<int64_t>(nbBlocks);
 
@@ -1593,7 +1599,7 @@ struct ACEPrefillTileBlockingPass
         stage->setAttr("ace.on_demand_pack", b.getBoolAttr(enableOnDemandPack));
         stage->setAttr("ace.tile_transpose_pack",
                        b.getBoolAttr(enableTileTransposePack && ((kBlk % 32) == 0)));
-        stage->setAttr("ace.anti_alias_pad", b.getBoolAttr(enableAntiAliasPad));
+        stage->setAttr("ace.anti_alias_pad", b.getBoolAttr(opAntiAliasPad));
         stage->setAttr("ace.snake_order", b.getBoolAttr(useSnake));
         if (hasBias || hasResidual)
           stage->setAttr("ace.bias_residual_preseeded", b.getBoolAttr(true));

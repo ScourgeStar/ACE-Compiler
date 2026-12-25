@@ -221,7 +221,8 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
 
 
 def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
-                    is_kv_proj=False, panel_k=None, group_panels=False, prefer_single_k=False):
+                    is_kv_proj=False, panel_k=None, group_panels=False, prefer_single_k=False,
+                    k_block_override=None, n_block_override=None, anti_alias_pad_override=None):
     mb = m // 16
     nb = 2
     n_panels = n // 32
@@ -250,6 +251,8 @@ def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
     # strip loop and repeated A packing. This is a candidate, not a hit model.
     if prefer_single_k and m == 16 and apack_per_k * k <= 256 * 1024:
         k_blk = k
+    if k_block_override is not None:
+        k_blk = int(k_block_override)
     layout = ""
     if panel_k is not None:
         # K-split weights are a view into the same VNNI2 buffer as Decode.
@@ -303,6 +306,10 @@ def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
     if group_panels:
         # Only the register grid changes. W_vnni keeps the shared physical ABI.
         mat_attrs.append("ace.group_panel32")
+    if n_block_override is not None:
+        mat_attrs.append(f"ace.n_block = {int(n_block_override)} : i64")
+    if anti_alias_pad_override is not None:
+        mat_attrs.append(f"ace.anti_alias_pad = {'true' if anti_alias_pad_override else 'false'}")
     arg_str = ",\n      ".join(args)
     return (
         f"  func.func @{name}(\n"

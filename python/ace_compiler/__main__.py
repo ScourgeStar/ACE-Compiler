@@ -31,6 +31,8 @@ def main():
                                help="try wider ACE tiles over adjacent shared 32-column weight panels")
     compile_model.add_argument("--tensor-prefer-single-k", action="store_true",
                                help="try one reduction if the local M16 padded activation pack fits 256 KiB")
+    compile_model.add_argument("--tensor-auto-plan", action="store_true",
+                               help="automatically select per-projection odd-stride aPack, N-block and K-block")
     compile_model.add_argument("--deployment", type=Path, help="bind a JSON plan created by recommend")
     compile_model.add_argument("--decode-micro-batch", type=int, default=0,
                                help="issue ready independent decoders in groups per dedicated dispatch")
