@@ -91,7 +91,8 @@ extern int ace_pim_phase_aware;
 enum ace_scheduler_policy {
     ACE_SCHED_CADENCE           = 0,
     ACE_SCHED_COMPILER_PROFILE  = 1,
-    ACE_SCHED_COMPILER_PERMUTED = 2
+    ACE_SCHED_COMPILER_PERMUTED = 2,
+    ACE_SCHED_R_GRID            = 3
 };
 extern enum ace_scheduler_policy ace_scheduler_policy;
 extern uint32_t ace_scheduler_perm_shift;

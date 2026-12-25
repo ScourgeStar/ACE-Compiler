@@ -233,6 +233,7 @@ int main(int argc, char **argv) {
             if (!strcmp(sp, "cadence")) ace_scheduler_policy = ACE_SCHED_CADENCE;
             else if (!strcmp(sp, "compiler-profile")) ace_scheduler_policy = ACE_SCHED_COMPILER_PROFILE;
             else if (!strcmp(sp, "compiler-permuted")) ace_scheduler_policy = ACE_SCHED_COMPILER_PERMUTED;
+            else if (!strcmp(sp, "r-grid")) ace_scheduler_policy = ACE_SCHED_R_GRID;
             else return EXIT_FAILURE;
             argi += 2;
         } else if (!strcmp(argv[argi], "--scheduler-perm-shift") && argi + 1 < argc) {

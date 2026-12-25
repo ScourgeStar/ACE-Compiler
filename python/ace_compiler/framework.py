@@ -303,7 +303,7 @@ def open_bundle(bundle):
 
 def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2,
                   placement=None, fast_runtime=False, prefill_slice_layers=0,
-                  tensor_parallel=1, prefill_threads=1):
+                  tensor_parallel=1, prefill_threads=1, min_slice_override=0):
     require(1 <= len(requests) <= 65536 and type(slots) is int and slots > 0,
             "invalid number of requests or slots")
     require(type(decode_batch) is int and decode_batch > 0 and abi in (1, 2),
@@ -345,7 +345,8 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
         host += 16 * max(d, f) * 6
     if prefill_slice_layers:
         layout["prefill_slice_layers"] = prefill_slice_layers
-    slices = 1 + (l-1)//(prefill_slice_layers or l)
+    eff_slice = min_slice_override if min_slice_override > 0 else (prefill_slice_layers or l)
+    slices = 1 + (l-1)//eff_slice
     host += sum(512 + 4*len(r["prompt"]) + 48*slices*((len(r["prompt"])+63)//64)
                 + 64*r["max_new_tokens"] for r in requests)
     if capture:
@@ -467,6 +468,10 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
         args[0:0] = ["--ttft-slo-ns", str(int(layout["ttft_slo_ns"]))]
     if layout.get("slice_coarse"):
         args[0:0] = ["--slice-coarse", str(int(layout["slice_coarse"]))]
+    if layout.get("scheduler_policy") and layout["scheduler_policy"] != "cadence":
+        if layout["scheduler_policy"] == "compiler-permuted" and layout.get("scheduler_perm_shift"):
+            args[0:0] = ["--scheduler-perm-shift", str(int(layout["scheduler_perm_shift"]))]
+        args[0:0] = ["--scheduler-policy", str(layout["scheduler_policy"])]
     if layout.get("attention_order"):
         args[0:0] = ["--attention-order", layout["attention_order"]]
     if engine == "host":

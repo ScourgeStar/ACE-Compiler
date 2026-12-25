@@ -262,10 +262,15 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
            pim_dual_row_buffer=False, pim_cacheable_io=False, num_cores=1,
            private_l2=False, prefill_threads=1, decode_thread=False,
            fast_zero_weights=False, prefill_slice_layers=0, attention_order="fused",
-           tpot_slo_ns=0, ttft_slo_ns=0, slice_coarse=0, pim_phase_aware=None):
+           tpot_slo_ns=0, ttft_slo_ns=0, slice_coarse=0, pim_phase_aware=None,
+           scheduler_policy="cadence", scheduler_perm_shift=2):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
     require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial", "adaptive"),
             "invalid execution mode")
+    require(scheduler_policy in ("cadence", "r-grid", "compiler-profile", "compiler-permuted"),
+            "invalid scheduler_policy")
+    require(type(scheduler_perm_shift) is int and scheduler_perm_shift in (1, 2, 3),
+            "scheduler_perm_shift must be 1, 2 or 3")
     require(not pim_detail or engine == "gem5", "detailed PIM timing requires gem5")
     require(type(max_ticks) is int and 0 < max_ticks < 2**64, "invalid simulation tick limit")
     bundle, out = Path(bundle).resolve(), Path(out).resolve()
@@ -284,9 +289,23 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     require(manifest.get("stream_version") == 1, "rebuild the bundle for timed replay")
     requests = read_arrivals(requests_path, cfg, tokenizer)
     fast_rt = bool(manifest.get("fast_runtime"))
+    min_slice_ov = 0
+    if scheduler_policy != "cadence":
+        sp_meta = plan.get("stage_profile")
+        require(engine != "host" and policy == "cross" and tpot_slo_ns > 0 and prefill_slice_layers > 0
+                and isinstance(sp_meta, dict) and sp_meta.get("mlir_verified") is True,
+                "model-guided replay requires sde/gem5 cross mode, verified stage_profile, "
+                "positive tpot_slo_ns and prefill_slice_layers > 0")
+        b64 = sp_meta["buckets"][2]
+        exp_threads = max(int(b64["attn_groups"]) * int(b64["tp_attn"]),
+                          int(b64["ffn_groups"]) * int(b64["tp_ffn"]))
+        require(prefill_threads == exp_threads,
+                f"scheduler_policy={scheduler_policy} requires prefill_threads={exp_threads} matching stage_profile")
+        min_slice_ov = min(prefill_slice_layers, 2)
     layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"],
                            plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers,
-                           tensor_parallel=tp, prefill_threads=prefill_threads)
+                           tensor_parallel=tp, prefill_threads=prefill_threads,
+                           min_slice_override=min_slice_ov)
     apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
     apply_head_layout(layout, cfg, manifest, memory_gib)
     if "decode_micro_batch" in plan:
@@ -307,6 +326,10 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
         layout["ttft_slo_ns"] = int(ttft_slo_ns)
     if slice_coarse > 0:
         layout["slice_coarse"] = int(slice_coarse)
+    if scheduler_policy != "cadence":
+        layout["scheduler_policy"] = scheduler_policy
+        if scheduler_policy == "compiler-permuted":
+            layout["scheduler_perm_shift"] = int(scheduler_perm_shift)
     if engine == "gem5":
         require(manifest["doorbell_va"] == WIDE_DOORBELL, "rebuild with wide MMIO for replay")
         require(requests[-1]["arrival_ns"]*1000 < max_ticks, "arrival exceeds gem5 ROI tick limit")

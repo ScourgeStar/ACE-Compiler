@@ -34,6 +34,8 @@ typedef struct {
     size_t nevents, ndecodes, max_events, max_decodes;
     int emit_ranges;
     uint64_t elapsed;
+    uint64_t sched_decisions;
+    uint64_t sched_k_hist[4]; /* [0]=k<=2, [1]=k<=4, [2]=k<=8, [3]=k>8 */
 } trace_t;
 
 static int compare_id(const void *x, const void *y) {
@@ -70,6 +72,10 @@ static int read_trace(FILE *in, const ace_program_t *p, trace_t *t) {
         window > ACE_MAX_OPERAND_BYTES || p->cfg.chunk_m <= 0) return -1;
     t->options = (ace_batch_t){.slots=h[2], .capacity=h[4], .serial=h[5],
                               .decode_batch=h[6], .window_bytes=window};
+    if (ace_scheduler_policy != ACE_SCHED_CADENCE && t->options.serial != 0) {
+        fprintf(stderr, "ace-run: scheduler policy requires cross mode\n");
+        return -1;
+    }
     t->count = h[3];
     t->emit_ranges = p->prefill_slice_layers != 0;
     size_t slices = t->emit_ranges ? 1 + (p->cfg.num_layers-1)/min_slice : 1;
@@ -167,6 +173,13 @@ static int run_trace(ace_stream_t *stream, const ace_program_t *p, trace_t *t) {
     uint64_t origin = ticks(), now = origin;
     ace_cadence_t cadence = {0};
     if (origin == UINT64_MAX) return -1;
+    if (ace_scheduler_policy != ACE_SCHED_CADENCE && p->stage_profile != NULL) {
+        uint32_t exp_threads = ace_profile_expected_prefill_threads(p->stage_profile);
+        if (ace_prefill_threads != exp_threads) {
+            fprintf(stderr, "ace-run: scheduler policy requires --prefill-threads %u\n", exp_threads);
+            return -1;
+        }
+    }
     while (remaining) {
         uint64_t start = (now-origin)/TICKS_PER_NS;
         while (cancel < t->count && t->by_cancel[cancel]->cancel <= start) {
@@ -212,16 +225,22 @@ static int run_trace(ace_stream_t *stream, const ace_program_t *p, trace_t *t) {
                 if (ace_stream_inspect_next_shape(stream, &v_rows, &p_off, &rem_p, &b_cnt, &kv_tot) != 0)
                     return -1;
                 if (rem_p > 0u) {
-                    ace_hw_stage_calib_t hw_cal = ace_default_hw_stage_calib();
+                    uint32_t is_rgrid = (ace_scheduler_policy == ACE_SCHED_R_GRID) ? 1u : 0u;
+                    ace_hw_stage_calib_t hw_cal = is_rgrid
+                        ? ace_default_r_grid_calib()
+                        : ace_default_hw_stage_calib();
                     uint32_t pshift = (ace_scheduler_policy == ACE_SCHED_COMPILER_PERMUTED)
                                           ? ace_scheduler_perm_shift : 0u;
-                    ace_joint_action_t act = ace_profile_select_k_fixed_gate(
+                    ace_joint_action_t act = ace_profile_select_k_runtime(
                         p->stage_profile, &hw_cal, v_rows, p_off, rem_p,
                         b_cnt ? (uint32_t)p->cfg.num_layers : 0u, b_cnt, kv_tot,
                         (double)max_itl_ns / 1000.0, (double)pre_wait_ns / 1000.0,
                         (double)ace_tpot_slo_ns / 1000.0, (double)ace_ttft_slo_ns / 1000.0,
-                        pshift);
+                        pshift, (uint32_t)(ace_pim_phase_aware != 0), is_rgrid);
                     k_eff = act.k_slice_layers ? act.k_slice_layers : p->prefill_slice_layers;
+                    ++t->sched_decisions;
+                    uint32_t hbin = k_eff <= 2u ? 0u : (k_eff <= 4u ? 1u : (k_eff <= 8u ? 2u : 3u));
+                    ++t->sched_k_hist[hbin];
                 } else {
                     k_eff = p->prefill_slice_layers;
                 }
@@ -320,11 +339,15 @@ int ace_replay(const ace_program_t *program, const char *weights,
            ",\"graph_events\":%" PRIu64 ",\"arena_bytes\":%zu,\"commands\":%" PRIu64
            ",\"plan_callbacks\":%" PRIu64 ",\"publications\":%" PRIu64
            ",\"prefill_layers\":%zu,\"elapsed_ns\":%" PRIu64
-           ",\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64 "}\n",
+           ",\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64
+           ",\"sched_policy\":%u,\"sched_decisions\":%" PRIu64
+           ",\"sched_k_hist\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]}\n",
            s.epochs, s.chunks, s.decode_steps,
            s.paired_steps, s.paired_in_flight_ticks, s.graph_events, s.arena_bytes,
            s.commands, s.plan_callbacks, s.publications, s.prefill_layers, t.elapsed,
-           s.dispatch_windows, s.dispatch_checksum);
+           s.dispatch_windows, s.dispatch_checksum,
+           (unsigned)ace_scheduler_policy, t.sched_decisions,
+           t.sched_k_hist[0], t.sched_k_hist[1], t.sched_k_hist[2], t.sched_k_hist[3]);
     if (!fflush(stdout) && !ferror(stdout)) rc = EXIT_SUCCESS;
 done:
     if (rc) fprintf(stderr, "ace-run: replay failed for %s\n", input);

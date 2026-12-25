@@ -144,6 +144,22 @@ static inline ace_hw_stage_calib_t ace_default_hw_stage_calib(void) {
     return c;
 }
 
+/* Default 2P2D-only hardware calibration fitted on compulsory ABI logical bytes (`R_grid`). */
+static inline ace_hw_stage_calib_t ace_default_r_grid_calib(void) {
+    ace_hw_stage_calib_t c = ace_default_hw_stage_calib();
+    c.ffn_bw_bytes_per_us = 34716.4320269362;
+    return c;
+}
+
+static inline uint32_t ace_profile_expected_prefill_threads(
+        const ace_compiled_model_profile_t *prof) {
+    const ace_m_bucket_profile_t *b64 = &prof->buckets[2];
+    uint32_t attn_w = b64->attn_groups * b64->tp_attn;
+    uint32_t ffn_w  = b64->ffn_groups * b64->tp_ffn;
+    uint32_t req    = attn_w > ffn_w ? attn_w : ffn_w;
+    return req ? req : 1u;
+}
+
 static inline double ace_prof_min_f(double a, double b) { return a < b ? a : b; }
 static inline double ace_prof_max_f(double a, double b) { return a > b ? a : b; }
 
@@ -290,7 +306,7 @@ static inline void ace_prof_ctrl_v2_on_stage_enter(
 
 /* Exact 1-to-1 C port of `profile_from_compiler_descriptors()` + `simulate_epoch()`
  * (`"basic"` when `use_phase_aware == 0u`, `"dynamic_v2"` when `use_phase_aware != 0u`). */
-static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us(
+static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us_ex(
         const ace_compiled_model_profile_t *prof,
         const ace_hw_stage_calib_t *hw,
         uint32_t valid_rows,
@@ -300,7 +316,8 @@ static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us(
         uint32_t batch_size,
         uint64_t kv_sum,
         uint32_t use_phase_aware,
-        uint32_t perm_shift) {
+        uint32_t perm_shift,
+        uint32_t use_logical_bytes_only) {
     ace_joint_epoch_pred_t out;
     out.prefill_clean_us = 0.0;
     out.decode_clean_us  = 0.0;
@@ -325,10 +342,18 @@ static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us(
     double pad_m = (double)b->padded_m;
     double l2_cap = hw->private_l2_bytes > 1.0 ? hw->private_l2_bytes : 524288.0;
 
-    double qkv_bytes  = (double)(s_qkv->dram_read_bytes + s_qkv->dram_write_bytes);
-    double o_bytes    = (double)(s_o->dram_read_bytes + s_o->dram_write_bytes);
-    double ffn_bytes  = (double)(s_ffn->dram_read_bytes + s_ffn->dram_write_bytes);
-    double attn_bytes = (double)(s_attn->dram_read_bytes + s_attn->dram_write_bytes);
+    double qkv_bytes  = use_logical_bytes_only
+                            ? (double)(s_qkv->logical_read_bytes + s_qkv->logical_write_bytes)
+                            : (double)(s_qkv->dram_read_bytes + s_qkv->dram_write_bytes);
+    double o_bytes    = use_logical_bytes_only
+                            ? (double)(s_o->logical_read_bytes + s_o->logical_write_bytes)
+                            : (double)(s_o->dram_read_bytes + s_o->dram_write_bytes);
+    double ffn_bytes  = use_logical_bytes_only
+                            ? (double)(s_ffn->logical_read_bytes + s_ffn->logical_write_bytes)
+                            : (double)(s_ffn->dram_read_bytes + s_ffn->dram_write_bytes);
+    double attn_bytes = use_logical_bytes_only
+                            ? (double)(s_attn->logical_read_bytes + s_attn->logical_write_bytes)
+                            : (double)(s_attn->dram_read_bytes + s_attn->dram_write_bytes);
 
     double qkv_1l = (p_layers > 0u) ? (qkv_bytes / hw->qkv_bw_bytes_per_us) : 0.0;
     double o_1l   = (p_layers > 0u) ? (o_bytes / hw->o_bw_bytes_per_us) : 0.0;
@@ -619,6 +644,108 @@ static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us(
     out.gate_wait_us    = gate_wait;
     out.roi_us          = ace_prof_max_f(t_p_done, t_d_done);
     return out;
+}
+
+static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us(
+        const ace_compiled_model_profile_t *prof,
+        const ace_hw_stage_calib_t *hw,
+        uint32_t valid_rows,
+        uint32_t pos_offset,
+        uint32_t p_layers,
+        uint32_t d_layers,
+        uint32_t batch_size,
+        uint64_t kv_sum,
+        uint32_t use_phase_aware,
+        uint32_t perm_shift) {
+    return ace_profile_predict_joint_epoch_us_ex(
+        prof, hw, valid_rows, pos_offset, p_layers, d_layers, batch_size, kv_sum,
+        use_phase_aware, perm_shift, 0u);
+}
+
+/* Runtime-aware fixed-gate slice selector obeying live `--pim-phase-aware` switch & logical/MLIR mode. */
+static inline ace_joint_action_t ace_profile_select_k_runtime(
+        const ace_compiled_model_profile_t *prof,
+        const ace_hw_stage_calib_t *hw,
+        uint32_t valid_rows,
+        uint32_t pos_offset,
+        uint32_t rem_p_layers,
+        uint32_t d_layers,
+        uint32_t batch_size,
+        uint64_t kv_sum,
+        double max_itl_age_us,
+        double pre_wait_us,
+        double tpot_slo_us,
+        double ttft_slo_us,
+        uint32_t perm_shift,
+        uint32_t runtime_phase_aware_enabled,
+        uint32_t use_logical_bytes_only) {
+    static const uint32_t k_raw[3] = {2u, 4u, 8u};
+    ace_joint_action_t best;
+    best.k_slice_layers  = rem_p_layers < 2u ? rem_p_layers : 2u;
+    best.use_phase_aware = 0u;
+    best.pred_epoch_us   = 1e18;
+    best.pred_decode_us  = 1e18;
+    best.tpot_feasible   = 0u;
+
+    if (rem_p_layers == 0u) {
+        ace_joint_epoch_pred_t pr = ace_profile_predict_joint_epoch_us_ex(
+            prof, hw, 0u, 0u, 0u, d_layers, batch_size, kv_sum, 0u, perm_shift, use_logical_bytes_only);
+        best.k_slice_layers = 0u;
+        best.pred_epoch_us  = pr.roi_us;
+        best.pred_decode_us = pr.decode_cont_us;
+        best.tpot_feasible  = (d_layers == 0u || tpot_slo_us <= 0.0 ||
+                               (max_itl_age_us + pr.roi_us <= tpot_slo_us)) ? 1u : 0u;
+        return best;
+    }
+
+    uint32_t uniq_k[3];
+    uint32_t n_k = 0u;
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        uint32_t k = k_raw[i] < rem_p_layers ? k_raw[i] : rem_p_layers;
+        if (k == 0u) continue;
+        int dup = 0;
+        for (uint32_t j = 0u; j < n_k; ++j) {
+            if (uniq_k[j] == k) dup = 1;
+        }
+        if (!dup) uniq_k[n_k++] = k;
+    }
+
+    uint32_t aware = (runtime_phase_aware_enabled != 0u && d_layers > 0u && pos_offset >= 128u) ? 1u : 0u;
+    int best_tier = -1;
+    double best_score = 1e18;
+
+    for (uint32_t ki = 0u; ki < n_k; ++ki) {
+        uint32_t k = uniq_k[ki];
+        uint32_t slices_left = (rem_p_layers + k - 1u) / k;
+        ace_joint_epoch_pred_t pr = ace_profile_predict_joint_epoch_us_ex(
+            prof, hw, valid_rows, pos_offset, k, d_layers, batch_size, kv_sum,
+            aware, perm_shift, use_logical_bytes_only);
+        double roi    = pr.roi_us;
+        double dec_us = (d_layers > 0u) ? pr.decode_cont_us : 0.0;
+        double pred_ttft_us = pre_wait_us + (double)slices_left * roi;
+
+        int tpot_ok = (d_layers == 0u) || (tpot_slo_us <= 0.0) ||
+                      ((max_itl_age_us + roi) <= tpot_slo_us);
+        int ttft_ok = (ttft_slo_us <= 0.0) || (pred_ttft_us <= ttft_slo_us);
+        int tier = (tpot_ok && ttft_ok) ? 2 : (tpot_ok ? 1 : 0);
+
+        double over_tpot = (d_layers > 0u && tpot_slo_us > 0.0 && (max_itl_age_us + roi) > tpot_slo_us)
+                               ? ((max_itl_age_us + roi - tpot_slo_us) * 5.0) : 0.0;
+        double over_ttft = (ttft_slo_us > 0.0 && pred_ttft_us > ttft_slo_us)
+                               ? ((pred_ttft_us - ttft_slo_us) * 2.0) : 0.0;
+        double score = roi / (double)k + 0.22 * dec_us + over_tpot + over_ttft;
+
+        if (tier > best_tier || (tier == best_tier && score < best_score)) {
+            best_tier            = tier;
+            best_score           = score;
+            best.k_slice_layers  = k;
+            best.use_phase_aware = aware;
+            best.pred_epoch_us   = roi;
+            best.pred_decode_us  = dec_us;
+            best.tpot_feasible   = tpot_ok ? 1u : 0u;
+        }
+    }
+    return best;
 }
 
 /* Unified candidate scorer (1-to-1 match with `_select_profile_action` in Python). */
