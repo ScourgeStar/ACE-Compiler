@@ -23,6 +23,8 @@ def main():
     compile_model.add_argument("--timing-only", action="store_true",
                                help="compile from config without exporting weights, requires --fast-zero-weights")
     compile_model.add_argument("--ace-opt", type=Path, default=OPT)
+    compile_model.add_argument("--tensor-movement-timing", action="store_true",
+                               help="opt in to the 7B TP4/FFN8 panel32 loop-work time model")
     compile_model.add_argument("--tensor-group-panels", action="store_true",
                                help="try wider ACE tiles over adjacent shared 32-column weight panels")
     compile_model.add_argument("--tensor-prefer-single-k", action="store_true",
@@ -237,7 +239,8 @@ def main():
                              ffn_tensor_parallel=a.ffn_tensor_parallel, pim_lm_head=a.pim_lm_head,
                              decode_micro_batch=a.decode_micro_batch,
                              tensor_group_panels=a.tensor_group_panels,
-                             tensor_prefer_single_k=a.tensor_prefer_single_k)
+                             tensor_prefer_single_k=a.tensor_prefer_single_k,
+                             tensor_movement_timing=a.tensor_movement_timing)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             if a.pim_lm_head and (a.placement != "shared" or not a.fast_runtime or cfg["vocab_size"] % 32):

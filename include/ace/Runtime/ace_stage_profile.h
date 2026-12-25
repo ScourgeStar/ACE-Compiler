@@ -49,6 +49,8 @@ typedef struct ace_stage_byte_desc {
     uint32_t n_block;
     uint32_t n_blocks;
     uint32_t apack_repacks;
+    /* v3: calibrated execution work, never a DRAM counter or a PIM transfer. */
+    double time_work;
 } ace_stage_byte_desc_t;
 
 typedef struct ace_m_bucket_profile {
@@ -304,6 +306,16 @@ static inline void ace_prof_ctrl_v2_on_stage_enter(
     }
 }
 
+static inline double ace_stage_time_work(const ace_compiled_model_profile_t *prof,
+                                        const ace_stage_byte_desc_t *s,
+                                        uint32_t logical_only) {
+    if (logical_only)
+        return (double)(s->logical_read_bytes + s->logical_write_bytes);
+    if (prof->version == 3u)
+        return s->time_work;
+    return (double)(s->dram_read_bytes + s->dram_write_bytes);
+}
+
 /* Exact 1-to-1 C port of `profile_from_compiler_descriptors()` + `simulate_epoch()`
  * (`"basic"` when `use_phase_aware == 0u`, `"dynamic_v2"` when `use_phase_aware != 0u`). */
 static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us_ex(
@@ -342,18 +354,10 @@ static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us_ex(
     double pad_m = (double)b->padded_m;
     double l2_cap = hw->private_l2_bytes > 1.0 ? hw->private_l2_bytes : 524288.0;
 
-    double qkv_bytes  = use_logical_bytes_only
-                            ? (double)(s_qkv->logical_read_bytes + s_qkv->logical_write_bytes)
-                            : (double)(s_qkv->dram_read_bytes + s_qkv->dram_write_bytes);
-    double o_bytes    = use_logical_bytes_only
-                            ? (double)(s_o->logical_read_bytes + s_o->logical_write_bytes)
-                            : (double)(s_o->dram_read_bytes + s_o->dram_write_bytes);
-    double ffn_bytes  = use_logical_bytes_only
-                            ? (double)(s_ffn->logical_read_bytes + s_ffn->logical_write_bytes)
-                            : (double)(s_ffn->dram_read_bytes + s_ffn->dram_write_bytes);
-    double attn_bytes = use_logical_bytes_only
-                            ? (double)(s_attn->logical_read_bytes + s_attn->logical_write_bytes)
-                            : (double)(s_attn->dram_read_bytes + s_attn->dram_write_bytes);
+    double qkv_bytes  = ace_stage_time_work(prof, s_qkv, use_logical_bytes_only);
+    double o_bytes    = ace_stage_time_work(prof, s_o, use_logical_bytes_only);
+    double ffn_bytes  = ace_stage_time_work(prof, s_ffn, use_logical_bytes_only);
+    double attn_bytes = ace_stage_time_work(prof, s_attn, use_logical_bytes_only);
 
     double qkv_1l = (p_layers > 0u) ? (qkv_bytes / hw->qkv_bw_bytes_per_us) : 0.0;
     double o_1l   = (p_layers > 0u) ? (o_bytes / hw->o_bw_bytes_per_us) : 0.0;

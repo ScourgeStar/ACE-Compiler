@@ -110,7 +110,7 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
           benefits=None, fast_runtime=False, tail_tiles=False, group_size=1, layer_skew=None,
           skip_weights=False, tensor_parallel=1, ffn_tensor_parallel=None, deployment=None,
           pim_lm_head=False, decode_micro_batch=0, tensor_n_block=None, tensor_group_panels=False,
-          tensor_prefer_single_k=False):
+          tensor_prefer_single_k=False, tensor_movement_timing=False):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
     if deployment is not None:
@@ -133,6 +133,12 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         fast_runtime = tail_tiles = True
     eff_ffn_tp = tensor_parallel if ffn_tensor_parallel is None else ffn_tensor_parallel
     tensor = hybrid_tensor_plan(cfg, tensor_parallel, eff_ffn_tp if tensor_parallel > 1 else ffn_tensor_parallel)
+    require(type(tensor_movement_timing) is bool and (not tensor_movement_timing or
+            (tensor and deployment is None and placement == "shared" and not tensor_group_panels
+             and (tensor_parallel, eff_ffn_tp) == (4, 8)
+             and (cfg["hidden_size"], cfg["intermediate_size"], cfg["num_attention_heads"],
+                  cfg["num_key_value_heads"], cfg["head_dim"]) == (3584, 18944, 28, 4, 128))),
+            "movement timing requires an explicit shared 7B TP4/FFN8 build without panel grouping")
     require(type(tensor_group_panels) is bool and type(tensor_prefer_single_k) is bool
             and (not (tensor_group_panels or tensor_prefer_single_k) or
                  (tensor and deployment is None)),
@@ -217,7 +223,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         accel_objs.extend(compile_tensor_kernels(cfg, out, ace_opt.resolve(), plan, tensor_parallel,
                                                  eff_ffn_tp, n_block=tensor_n_block,
                                                  group_panels=tensor_group_panels,
-                                                 prefer_single_k=tensor_prefer_single_k))
+                                                 prefer_single_k=tensor_prefer_single_k,
+                                                 movement_timing=tensor_movement_timing))
         write(out / "plan.json", plan)
     elif tail_tiles:
         tail_objs = compile_tail_kernels(cfg, out, ace_opt.resolve(), plan)

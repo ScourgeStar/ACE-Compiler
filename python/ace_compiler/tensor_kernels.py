@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 
 from .pipeline import _compile_prefill_variant, _emit_tail_func
+from .movement import movement_profile
 from .stage_profile import (build_compiled_stage_profile, emit_stage_profile_header,
                             parse_mlir_access_profiles)
 
@@ -77,10 +78,10 @@ def _tensor_header(qkv_bias):
 
 def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                            tp: int, ffn_tp: int | None = None, *, n_block=None,
-                           group_panels=False, prefer_single_k=False) -> list[Path]:
+                           group_panels=False, prefer_single_k=False, movement_timing=False) -> list[Path]:
     """Build all padded row sizes for one compile-time tensor degree and emit stage_profile.h."""
     validate_tensor_grid(cfg, tp, ffn_tp)
-    if type(group_panels) is not bool or type(prefer_single_k) is not bool:
+    if not all(type(x) is bool for x in (group_panels, prefer_single_k, movement_timing)):
         raise ValueError("expected boolean tensor schedule flags")
     if prefer_single_k:
         plan["tensor_prefer_single_k"] = True
@@ -109,7 +110,10 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
             pim_ch_mask=int(plan.get("pim_channel_mask", 15)),
             decode_micro_batch=int(plan.get("decode_micro_batch", 0) or 0),
             mlir_variants=mlir_variants,
+            include_movement=movement_timing,
         )
+        if movement_timing:
+            stage_prof = movement_profile(stage_prof)
         plan["stage_profile"] = stage_prof
         if group_panels:
             groups = {}
@@ -119,7 +123,7 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                     raise ValueError("ace-opt did not lower ace.group_panel32")
                 groups[str(m)] = {k: p["panel32_group"] for k, p in kernels.items()}
             plan["tensor_panel32_groups"] = groups
-        if n_block is not None or group_panels or prefer_single_k:
+        if n_block is not None or group_panels or prefer_single_k or movement_timing:
             # Retain the same IR that produced each linked object for paired builds.
             for m in _ROWS:
                 artifact = build / f"tensor_m{m}.opt.mlir"

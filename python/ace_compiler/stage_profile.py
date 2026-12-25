@@ -606,6 +606,7 @@ def emit_stage_profile_header(profile: dict, symbol: str = "ace_compiled_stage_p
         ])
         for sname in STAGE_ORDER:
             st = b["stages"][sname]
+            work = float(st["time_work"]) if profile["version"] == 3 else 0.0
             lines.append(
                 f"                {{{int(st['dram_read_bytes'])}ULL, {int(st['dram_write_bytes'])}ULL, "
                 f"{int(st['flops'])}ULL, {int(st['kv_publish_bytes'])}ULL, "
@@ -613,7 +614,7 @@ def emit_stage_profile_header(profile: dict, symbol: str = "ace_compiled_stage_p
                 f"{int(st['workers'])}u, {int(st['row_groups'])}u, "
                 f"{int(st['logical_read_bytes'])}ULL, {int(st['logical_write_bytes'])}ULL, "
                 f"{int(st['l2_working_set_bytes'])}ULL, {int(st['n_block'])}u, "
-                f"{int(st['n_blocks'])}u, {int(st['apack_repacks'])}u}}, /* {sname} */"
+                f"{int(st['n_blocks'])}u, {int(st['apack_repacks'])}u, {work!r}}}, /* {sname} */"
             )
         lines.extend(["            }", "        },"])
     dec = profile["decode"]
