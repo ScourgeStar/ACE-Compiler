@@ -245,7 +245,8 @@ def main():
                              tensor_group_panels=a.tensor_group_panels,
                              tensor_n_block=a.tensor_n_block,
                              tensor_prefer_single_k=a.tensor_prefer_single_k,
-                             tensor_movement_timing=a.tensor_movement_timing)
+                             tensor_movement_timing=a.tensor_movement_timing,
+                             tensor_auto_plan=a.tensor_auto_plan)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             if a.pim_lm_head and (a.placement != "shared" or not a.fast_runtime or cfg["vocab_size"] % 32):

@@ -61,6 +61,51 @@ class AutoPlanAlgebraTests(unittest.TestCase):
                 self.assertFalse(entry["anti_alias_pad"])
 
 
+    def test_cli_build_forwards_tensor_auto_plan(self):
+        import contextlib, inspect, io
+        from unittest.mock import patch
+        from ace_compiler import __main__ as cli
+        from ace_compiler import framework
+
+        def probe(flag: bool):
+            argv = [
+                "ace_compiler", "build",
+                "--config", "models/qwen2.5-7b.json",
+                "--out", "build/auto_probe",
+                "--timing-only", "--placement", "shared",
+                "--tensor-parallel", "4", "--ffn-tensor-parallel", "8",
+                "--tail-tiles", "--fast-runtime",
+            ]
+            if flag:
+                argv.append("--tensor-auto-plan")
+            with patch.object(sys, "argv", argv), \
+                 patch.object(cli, "build", return_value={}) as mocked_build, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                cli.main()
+            bound = inspect.signature(framework.build).bind(
+                *mocked_build.call_args.args, **mocked_build.call_args.kwargs
+            )
+            bound.apply_defaults()
+            return bound.arguments
+
+        off = probe(False)
+        on = probe(True)
+        self.assertFalse(off["tensor_auto_plan"])
+        self.assertTrue(on["tensor_auto_plan"])
+        self.assertNotEqual(off, on)
+
+    def test_l2_capacity_parameter_scales_k_block(self):
+        p_512k = plan_tensor_projections(QWEN7B, 4, 8, mode="auto", l2_bytes=512 * 1024)
+        p_1024k = plan_tensor_projections(QWEN7B, 4, 8, mode="auto", l2_bytes=1024 * 1024)
+        # At 512 KiB L2, M16 Gate (K=3584) segments to 3008; at 1 MiB L2 it fits in a single pass (3584)
+        self.assertEqual(p_512k["by_local_m"]["16"]["gate"]["k_block"], 3008)
+        self.assertEqual(p_1024k["by_local_m"]["16"]["gate"]["k_block"], 3584)
+        self.assertGreater(
+            p_1024k["by_local_m"]["64"]["gate"]["k_block"],
+            p_512k["by_local_m"]["64"]["gate"]["k_block"],
+        )
+
+
 @unittest.skipUnless(OPT.exists(), "requires ace-opt")
 class LiveAutoPlanCodegenTests(unittest.TestCase):
     def test_mlir_lowers_compact_112kib_apack_and_per_proj_k_splits(self):

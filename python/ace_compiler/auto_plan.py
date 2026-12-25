@@ -1,22 +1,24 @@
-"""Interpretable per-projection ACE Prefill schedule selector (P8.7).
+"""Hardware-parameterized per-projection ACE Prefill synthesis (paper-v1.0-freeze).
 
-Decouples three orthogonal compiler decisions on shared-DDR5 `panel32` weights:
-  1. Cache-set parity of packed activation scratchpad (`aPackCols`):
-     Ensures `gcd(aPackCols, 2^s) == 1` (odd cache-line stride) across all
-     row-tile counts `mb in {1, 2, 4}` -> `aPackCols in {1, 3, 5}`.
-     Fixes `mb == 1` (`m == 16`), where `isPowerOfTwo(1)` previously padded
-     `1 -> 2` (128 B even stride, skipping all odd L1D/L2 sets and doubling
-     `aPack` span from 112 KiB to 224 KiB on `K = 3584`).
-  2. Outer output-stationary `N` striping (`n_block in {0, 256}`):
-     Compares extra activation repack movement
-       Delta_repack = (R - 1) * (2*m*k + 32*a_cols*k),  R = ceil(n / 256)
-     against maximum FP32 partial-sum `C` store+reload movement saved
-       Delta_partial_c = (S_k - 1) * 8*m*n,             S_k = ceil(k / k_block).
-     Enables `n_block = 256` iff `S_k > 1`, `n > 256`, `not is_kv_proj`, and
-     `Delta_partial_c > Delta_repack`.
-  3. Per-projection `K` reduction span (`k_block`):
-     Evaluates L2 working-set residency of compact `aPack` alongside chip-wide
-     concurrent weight streaming pressure across `active_workers` cores.
+Synthesizes per-projection `(a_pack_cols, k_block, n_block)` over single-copy shared
+`panel32` weights from explicit cache/ISA parameters `(l2_bytes, l2_ways, line_bytes,
+panel_cols)` and tensor shard shapes `(m, n, k, active_workers)`:
+
+  1. Parity-Preserving Compact Scratchpad Stride (`odd_apack_cols`):
+     Selects minimal odd 64B-line stride `c_A*(mb) = 2*(mb // 2) + 1` in `{1, 3, 5}`
+     so `gcd(c_A*, 2^s) == 1` (100% power-of-two cache-set coverage) without inflating
+     `mb == 1` (`m == 16`) to an even 2-line stride.
+  2. L2-Headroom Reduction Span (`base_segmented_k_block`):
+     Bounds active per-K operand sweep (`dom_rate = max(32 * c_A*, 2 * panel_cols)` plus
+     one streamed `panel32` of `2 * panel_cols` B/K) within `5 / l2_ways` of private L2
+     for single-pass `K`, or caps the dominant operand stream within `3 / l2_ways` of L2
+     minus a 64-line hardware-prefetch guardband (with divisor alignment for fused KV
+     epilogues) to prevent 8-core barrier skew amplification.
+  3. Closed-Form Repack-vs-Partial-Sum Phase Selection (`choose_n_block`):
+     Compares extra activation repack bytes `Delta_repack = (R - 1) * K * (2*m + 32*c_A*)`
+     against maximum saved FP32 partial-sum round-trip bytes `Delta_partial_c = (S_k - 1) * 8*m*n`,
+     enabling outer `N_b` striping iff `S_k > 1`, `n > N_b`, `not is_kv_proj`, and
+     `eta = Delta_repack / Delta_partial_c < 1`.
 """
 from __future__ import annotations
 
@@ -24,12 +26,15 @@ import math
 
 AUTO_PLAN_MODES = ("auto", "n0_odd", "qkv_single_odd", "all_single_odd")
 DEFAULT_L2_BYTES = 512 * 1024
+DEFAULT_L2_WAYS = 8
+DEFAULT_LINE_BYTES = 64
+DEFAULT_PANEL_COLS = 32
+DEFAULT_PREFETCH_GUARD_LINES = 64
+DEFAULT_MIN_K_BLOCK = 512
 DEFAULT_N_STRIP = 256
-# Chip-wide concurrent weight sweep budget for full-K single-pass reduction on m=16:
-# 48 MiB allows 4-worker Q (4 * 6.125 MiB = 24.5 MiB) and K/V (4 * 0.875 MiB)
-# while keeping 8-worker high-fanout FFN Gate/Up (8 * 16.19 MiB = 129.5 MiB)
-# segmented when mode == "qkv_single_odd".
-CHIP_SINGLE_K_WEIGHT_SWEEP_CAP = 48 * 1024 * 1024
+# Optional ablation cap for `qkv_single_odd`: 96 * C_L2 (48 MiB at 512 KiB L2)
+# separates 4-worker Q/K/V sweeps (<= 24.5 MiB) from 8-worker FFN sweeps (129.5 MiB).
+CHIP_SINGLE_K_L2_MULTIPLIER = 96
 
 
 def normalize_auto_mode(mode: bool | str) -> str | None:
@@ -43,41 +48,67 @@ def normalize_auto_mode(mode: bool | str) -> str | None:
 
 
 def odd_apack_cols(mb: int) -> tuple[int, bool]:
-    """Return `(a_pack_cols, anti_alias_pad_attr)` guaranteeing an odd 64B-line stride."""
+    """Return `(a_pack_cols, anti_alias_pad_attr)` guaranteeing `gcd(c_A*, 2^s) == 1`."""
     if mb not in (1, 2, 4):
         raise ValueError(f"expected mb in (1, 2, 4), got {mb}")
     if mb == 1:
-        # mb=1 is already odd (1 * 64B stride visits every cache set).
-        # Setting ace.anti_alias_pad=false prevents +1 -> 2 (even stride).
+        # mb=1 is already odd (1 * 64B stride visits 100% of power-of-two cache sets).
         return 1, False
-    # mb in (2, 4) are even powers of two; +1 shifts to odd (3 or 5).
+    # mb in (2, 4) are even powers of two; +1 shifts to minimal odd (3 or 5).
     return mb + 1, True
 
 
-def base_segmented_k_block(m: int, k: int, *, is_kv_proj: bool = False) -> int:
-    """Candidate-3B L2-segmented K-block baseline (preserves split-K reference points)."""
+def base_segmented_k_block(
+    m: int,
+    k: int,
+    *,
+    is_kv_proj: bool = False,
+    l2_bytes: int = DEFAULT_L2_BYTES,
+    l2_ways: int = DEFAULT_L2_WAYS,
+    line_bytes: int = DEFAULT_LINE_BYTES,
+    panel_cols: int = DEFAULT_PANEL_COLS,
+) -> int:
+    """Hardware-parameterized L2-headroom K-block selector."""
     mb = m // 16
-    legacy_cols = (mb + 1) if (mb & (mb - 1)) == 0 else mb
-    apack_per_k = 32 * legacy_cols
-    if (apack_per_k + 64) * k <= 320 * 1024:
+    a_cols, _ = odd_apack_cols(mb)
+    apack_rate = (line_bytes // 2) * a_cols   # 32 * c_A* bytes per K-step
+    panel_rate = 2 * panel_cols               # 64 bytes per K-step for one BF16 panel32
+    dom_rate = max(apack_rate, panel_rate)
+
+    way_bytes = l2_bytes // l2_ways
+    single_pass_budget = 5 * way_bytes        # 5 of 8 L2 ways for active dominant + panel sweep
+    guard_bytes = min(way_bytes // 2, DEFAULT_PREFETCH_GUARD_LINES * line_bytes)
+    segmented_dom_budget = max(way_bytes, 3 * way_bytes - guard_bytes)
+
+    if (dom_rate + panel_rate) * k <= single_pass_budget:
         k_blk = k
     else:
-        max_k = ((188 * 1024) // apack_per_k) & ~31
-        max_k = max(512, min(k, max_k))
+        min_k = min(k, DEFAULT_MIN_K_BLOCK)
+        max_k = (segmented_dom_budget // dom_rate) & ~31
+        max_k = max(min_k, min(k, max_k))
         if is_kv_proj:
             cands = [d for d in range(max_k, 31, -32) if k % d == 0]
             k_blk = cands[0] if cands else k
         else:
-            cands = [d for d in range(max_k, max(512, max_k * 3 // 4) - 1, -32) if k % d == 0]
+            lower_k = max(min_k, max_k * 3 // 4)
+            cands = [d for d in range(max_k, lower_k - 1, -32) if k % d == 0]
             k_blk = cands[0] if cands else max_k
     if k_blk % 2 or (is_kv_proj and k % k_blk != 0):
         k_blk = k
     return k_blk
 
 
-def choose_n_block(m: int, n: int, k: int, k_blk: int, a_cols: int, *,
-                   is_kv_proj: bool = False, strip_width: int = DEFAULT_N_STRIP) -> tuple[int, dict]:
-    """Analytical Repack-vs-Partial-C trade-off for outer output-stationary N striping."""
+def choose_n_block(
+    m: int,
+    n: int,
+    k: int,
+    k_blk: int,
+    a_cols: int,
+    *,
+    is_kv_proj: bool = False,
+    strip_width: int = DEFAULT_N_STRIP,
+) -> tuple[int, dict]:
+    """Closed-form Repack-vs-Partial-C phase selection for outer output-stationary N striping."""
     k_splits = math.ceil(k / k_blk)
     if is_kv_proj or k_splits <= 1 or n <= strip_width:
         return 0, {
@@ -85,19 +116,20 @@ def choose_n_block(m: int, n: int, k: int, k_blk: int, a_cols: int, *,
             "candidate_strips": 1,
             "repack_extra_bytes": 0,
             "partial_c_saved_bytes": 0,
+            "eta_repack_over_partial_c": 0.0,
             "rule": "single_k_or_narrow_n_or_fused_epilogue",
         }
     strips = math.ceil(n / strip_width)
-    # Extra source A scan + packed scratchpad write across (strips - 1) additional N strips:
     repack_extra = (strips - 1) * (2 * m * k + 32 * a_cols * k)
-    # Maximum FP32 partial-sum C store + reload eliminated across (k_splits - 1) boundaries:
     partial_c_saved = (k_splits - 1) * 8 * m * n
+    eta = repack_extra / partial_c_saved if partial_c_saved > 0 else float("inf")
     use_strip = partial_c_saved > repack_extra
     return (strip_width if use_strip else 0), {
         "k_splits": k_splits,
         "candidate_strips": strips,
         "repack_extra_bytes": repack_extra,
         "partial_c_saved_bytes": partial_c_saved,
+        "eta_repack_over_partial_c": round(eta, 6),
         "rule": "partial_c_gt_repack" if use_strip else "repack_ge_partial_c_disable_n_strip",
     }
 
@@ -123,24 +155,22 @@ def select_projection_plan(
     weight_bytes_per_worker = 2 * k * n
     chip_weight_sweep = active_workers * weight_bytes_per_worker
 
-    k_blk = base_segmented_k_block(m, k, is_kv_proj=is_kv_proj)
-    k_rule = "candidate_3b_segmented"
+    k_blk = base_segmented_k_block(m, k, is_kv_proj=is_kv_proj, l2_bytes=l2_bytes)
+    k_rule = "l2_headroom_segmented"
 
     if m == 16 and compact_apack_full <= l2_bytes // 2:
-        # Under odd-stride aPack (a_cols=1), m=16 k=3584 occupies only 112 KiB
-        # (21.9% of 512 KiB L2) across ALL 1024 cache sets (1.75 ways of 8-way L2).
         eff_policy = "n0_odd" if norm_mode == "auto" else norm_mode
         if eff_policy == "all_single_odd":
             k_blk = k
             k_rule = "m16_odd_apack_fits_half_l2_full_k"
         elif eff_policy == "qkv_single_odd":
-            if chip_weight_sweep <= CHIP_SINGLE_K_WEIGHT_SWEEP_CAP:
+            if chip_weight_sweep <= CHIP_SINGLE_K_L2_MULTIPLIER * l2_bytes:
                 k_blk = k
                 k_rule = "m16_low_fanout_full_k"
             else:
                 k_rule = "m16_high_fanout_keep_k_split"
         elif eff_policy == "n0_odd":
-            k_rule = "m16_n0_odd_keep_k_split"
+            k_rule = "m16_l2_headroom_keep_k_split"
 
     n_blk, n_meta = choose_n_block(m, n, k, k_blk, a_cols, is_kv_proj=is_kv_proj)
     return {
@@ -173,19 +203,11 @@ def plan_tensor_projections(
     if norm_mode is None:
         raise ValueError("plan_tensor_projections requires an active mode")
     ftp = tp if ffn_tp is None else ffn_tp
-    total_threads = max(2 * tp, ftp)
     d, f = cfg["hidden_size"], cfg["intermediate_size"]
     kv = cfg["num_key_value_heads"] * cfg["head_dim"]
 
     by_m: dict[str, dict[str, dict]] = {}
     for local_m in (16, 32, 64):
-        # Active workers when a projection runs at `local_m`:
-        # For Attention (degree `tp`): padded M=16 runs 1 group (`tp` workers);
-        # padded M>=32 with 8 threads and tp=4 runs 2 groups (`2*tp` workers) at local_m=16 or 32.
-        # Concretely, if local_m == 16, Attn may run with `tp` (M=16) or `2*tp` (M=32) workers;
-        # use `tp` for M=16 isolated / conservative max `min(total_threads, tp)`?
-        # Even simpler and exact: Attention projections have shard width divided by `tp`
-        # (active workers per row-group = `tp`), FFN projections have `ftp` workers!
         specs = (
             ("q", d // tp, d, tp, False),
             ("k", kv // tp, d, tp, False),
@@ -198,13 +220,18 @@ def plan_tensor_projections(
         proj_map: dict[str, dict] = {}
         for pname, n, k, workers, is_kv in specs:
             proj_map[pname] = select_projection_plan(
-                pname, local_m, n, k,
-                active_workers=workers, is_kv_proj=is_kv,
-                l2_bytes=l2_bytes, mode=norm_mode,
+                pname,
+                local_m,
+                n,
+                k,
+                active_workers=workers,
+                is_kv_proj=is_kv,
+                l2_bytes=l2_bytes,
+                mode=norm_mode,
             )
         by_m[str(local_m)] = proj_map
     return {
-        "version": 1,
+        "version": 2,
         "mode": norm_mode,
         "l2_bytes": l2_bytes,
         "tp_attn": tp,
