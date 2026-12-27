@@ -181,17 +181,21 @@ def expand_execution(plan, requests, report):
     """
     from itertools import zip_longest
     from .dispatch import decode_mask, phase_eligible, weight_mask, worker_windows
-    from .framework import audit_execution, require, serial_epoch
+    from .framework import audit_execution, require, ring_command_count, serial_epoch
     from .prefill import execution_grid
     from .replay import _audit
+    from .tensor_schedule import dispatched_projections, projection_layout
 
     outputs, stats, layout = report["requests"], report["execution"], report["memory"]
+    auto = plan.get("tensor_auto_plan") if "tensor_lowering" in plan else None
+    kernel_table = {}
     if "tensor" in plan:
         tp = plan["tensor"]["degree"]
         require(layout.get("tensor_parallel") == tp and layout.get("tail_tiles")
                 and layout.get("ffn_tensor_parallel", tp) == plan["tensor"].get("ffn_degree", tp)
                 and layout.get("partial_bytes") == plan["tensor"]["partial_bytes"]
                 and layout.get("prefill_threads") in (tp, 2*tp, 4*tp)
+                and layout["prefill_threads"] % plan["tensor"].get("ffn_degree", tp) == 0
                 and layout["prefill_threads"] <= 8, "inconsistent tensor execution grid")
     mode_code = {"cross": 0, "serial": 1, "adaptive": 2}[report["policy"]]
     host = report["engine"] == "host"
@@ -226,6 +230,22 @@ def expand_execution(plan, requests, report):
             record["decode_micro_batches"] = [batch[i:i+width] for i in range(0, len(batch), width)]
         if rid and layout.get("prefill_threads", 1) > 1:
             record["prefill_dispatch"] = execution_grid(layout, size, end-begin)
+            if auto:
+                grid = record["prefill_dispatch"]
+                grid["projection_kernels"] = {}
+                for name, _, p in dispatched_projections(auto, grid):
+                    symbol = f"tensor_m{p['local_m']}_{name}_proj"
+                    grid["projection_kernels"][name] = symbol
+                    if symbol not in kernel_table:
+                        # A local M16 kernel can run on four or eight workers.
+                        # Worker counts belong to the individual epoch's grid.
+                        kernel_table[symbol] = dict(projection_layout(p),
+                                                    apack_stride_bytes=64 * p["a_pack_cols"])
+        if (auto and batch and layout.get("fast_runtime")
+                and plan.get("placement", {}).get("policy") == "shared"):
+            # The optional output head is separate from the seven projections and attention.
+            commands = ring_command_count(plan, layout, [batch], 0) - int(bool(plan.get("lm_head")))
+            record["decode_dispatch"] = dict(engine="DIMM-PIM", body_commands=commands)
         if ranges is not None:
             record.update(layer_begin=begin, layer_end=end)
         if "placement" in plan or (plan.get("dispatch_version") and layout.get("decode_thread")):
@@ -303,8 +323,14 @@ def expand_execution(plan, requests, report):
             nodes.append(dict(n, id=len(nodes), epoch=epoch, slot=slot, deps=deps))
         releases[slot] = len(nodes)-1
     require(len(nodes) == stats["graph_events"], "compiled and executed graph sizes differ")
-    return dict(policy=report["policy"], engine=report["engine"], count=len(nodes),
-                epochs=epochs, slot_reuse=reuse, nodes=nodes)
+    graph = dict(policy=report["policy"], engine=report["engine"], count=len(nodes),
+                 epochs=epochs, slot_reuse=reuse, nodes=nodes)
+    if auto:
+        graph["tensor_dispatch"] = dict(source="verified_plan_and_observed_grid",
+                                        prefill_threads=layout["prefill_threads"],
+                                        profile_threads=plan["tensor_lowering"]["profile_threads"],
+                                        kernels=kernel_table)
+    return graph
 
 
 def execution_from_result(bundle, path):

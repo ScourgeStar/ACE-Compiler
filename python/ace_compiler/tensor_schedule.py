@@ -101,6 +101,23 @@ def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, alig
             _check_outer_loops(func, body, s)
 
 
+def dispatched_projections(spec, grid):
+    """Select exactly the local kernels used under this epoch's worker allocation."""
+    for name in ("q", "k", "v", "o", "gate", "up", "down"):
+        if name in ("gate", "up", "down"):
+            workers = grid.get("ffn_active_threads", grid["active_threads"])
+            degree = spec["tp_ffn"]
+        else:
+            workers = grid["active_threads"]
+            degree = spec["tp_attn"]
+        if workers < degree or workers % degree or grid["padded_rows"] % (workers // degree):
+            raise ValueError(f"invalid Prefill worker grid for {name}")
+        m = grid["padded_rows"] // (workers // degree)
+        if m not in BUCKET_ROWS:
+            raise ValueError(f"unsupported local row count {m} for {name}")
+        yield name, workers, spec["by_local_m"][str(m)][name]
+
+
 def explain_tensor_plan(cfg, tp, ffn_tp=None, *, mode="auto", l2_bytes=DEFAULT_L2_BYTES,
                         prefill_threads=None, valid_rows=None):
     """Predict packing work for one layer, without invoking a compiler or simulator."""
@@ -115,17 +132,11 @@ def explain_tensor_plan(cfg, tp, ffn_tp=None, *, mode="auto", l2_bytes=DEFAULT_L
     buckets = []
     for rows in BUCKET_ROWS if valid_rows is None else (valid_rows,):
         grid = execution_grid(layout, rows, 1)
-        attn_m = grid["local_rows"]
-        ffn_workers = grid.get("ffn_active_threads", grid["active_threads"])
-        ffn_m = grid["padded_rows"] // (ffn_workers // ftp)
         projections = {}
         totals = dict(extra_pack_payload_bytes=0, partial_c_bytes=0, pack_matrix_mov=0,
                       avoided_pack_matrix_mov_vs_n256=0)
-        for name in ("q", "k", "v", "o", "gate", "up", "down"):
-            ffn = name in ("gate", "up", "down")
-            workers = ffn_workers if ffn else grid["active_threads"]
-            m = ffn_m if ffn else attn_m
-            p = spec["by_local_m"][str(m)][name]
+        for name, workers, p in dispatched_projections(spec, grid):
+            m = p["local_m"]
             s = projection_layout(p)
             movement = projection_movement(s)
             # One 16x32 BF16 transpose has 1 tilezero, 16 inserts and 16 extracts.
@@ -151,8 +162,10 @@ def explain_tensor_plan(cfg, tp, ffn_tp=None, *, mode="auto", l2_bytes=DEFAULT_L
                                           partial_c_upper_bound_bytes=p["partial_c_saved_bytes"]),
                 all_workers=counts,
             )
-        buckets.append(dict(valid_rows=rows, padded_m=grid["padded_rows"], local_m_attn=attn_m,
-                            local_m_ffn=ffn_m, totals=totals, projections=projections))
+        buckets.append(dict(valid_rows=rows, padded_m=grid["padded_rows"],
+                            local_m_attn=projections["q"]["local_m"],
+                            local_m_ffn=projections["gate"]["local_m"],
+                            totals=totals, projections=projections))
     return dict(source="static_plan", scope="one layer, one chunk, loop accesses before caching",
                 mode=spec["mode"], tp_attn=tp, tp_ffn=ftp, prefill_threads=threads,
                 l2_bytes=l2_bytes, l2_budget_divisor=spec["l2_budget_divisor"], buckets=buckets)
