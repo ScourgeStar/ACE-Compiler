@@ -88,8 +88,9 @@ class CompileTarget:
         self.validate()
         if self.num_layers != int(cfg["num_hidden_layers"]):
             raise ValueError("CompileTarget.num_layers must match the model config")
-        if self.decode_seq_len != int(cfg["max_position_embeddings"]):
-            raise ValueError("CompileTarget.decode_seq_len must match the model context")
+        max_context = int(cfg["max_position_embeddings"])
+        if self.decode_seq_len > max_context:
+            raise ValueError("CompileTarget.decode_seq_len exceeds the model context")
         return self
 
 
