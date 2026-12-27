@@ -139,7 +139,7 @@ class LiveAutoPlanCodegenTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("ACE_TEST_FRAMEWORK") == "1" and os.getenv("ACE_SDE"),
                          "requires x86 ACE toolchain and Intel SDE")
-    def test_sde_exact_projections_and_replay_parity(self):
+    def test_sde_replay_parity_and_paired_work(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             cfg = read(ROOT / "experiments/placement/p6_grid_config.json")
@@ -163,10 +163,20 @@ class LiveAutoPlanCodegenTests(unittest.TestCase):
                              engine="sde", slots=2, policy="cross", prefill_threads=8,
                              decode_thread=True, prefill_slice_layers=2, pim_phase_aware=True,
                              scheduler_policy="r-grid", tpot_slo_ns=106_000_000)
+                ex = rep["execution"]
+                self.assertGreater(ex["paired_steps"], 0)
+                self.assertGreater(ex["commands"], 0)
+                self.assertEqual((ex["chunks"], ex["prefill_layers"], ex["decode_steps"]), (3, 12, 5))
                 toks = [r["token_ids"] for r in rep["requests"]]
+                self.assertEqual([len(t) for t in toks], [5, 2])
+                work = {k: ex[k] for k in ("commands", "publications", "plan_callbacks", "graph_events")}
                 if ref_tokens is None:
                     ref_tokens = toks
+                    ref_work = work
+                    ref_weights = digest(bdir / "weights.bin")
                 else:
+                    self.assertEqual(ref_weights, digest(bdir / "weights.bin"))
+                    self.assertEqual(ref_work, work)
                     self.assertEqual(toks, ref_tokens, f"SDE token mismatch for {tag}")
 
 
