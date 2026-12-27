@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import p6_qwen7b_service_eval as p6
+from archive_inputs import p6_input
 from ace_compiler.framework import read, require
 from p4_provenance import fingerprint
 
@@ -44,7 +45,7 @@ def baseline():
     archive = read(p6.ARCHIVE)
     require(archive["version"] == 2, "expected the corrected P6 service archive")
     for path, digest in archive["meta"]["sha256_lf"].items():
-        content = (p6.ROOT / path).read_text(encoding="utf-8").encode()
+        content = p6_input(path)
         require(hashlib.sha256(content).hexdigest() == digest, f"P6 input changed {path}")
     return archive
 

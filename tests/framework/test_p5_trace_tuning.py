@@ -8,6 +8,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parents[2]/"experiments/placement"
 sys.path.insert(0, str(HERE))
 import p5_trace_tuning as tune
+from archive_inputs import p5_planning_hash
 
 
 class Selection(unittest.TestCase):
@@ -50,7 +51,9 @@ class TraceArchive(unittest.TestCase):
     def test_sources_capacity_and_clipping(self):
         d = self.data
         self.assertEqual(d["kind"], "analytical_projection")
-        self.assertEqual(d["sources_sha256"], self.sources)
+        # Historical identities come from the measured revision. Capacity
+        # and replay below still exercise the live planner on every grid.
+        self.assertEqual(d["sources_sha256"], dict(self.sources, planning=p5_planning_hash()))
         self.assertEqual(len(self.slots), 40)
         self.assertEqual(set(self.slots.values()), {d["settings"]["slots"]})
         self.assertEqual(d["settings"]["projection_bytes"], 13_050_576_896)

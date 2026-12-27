@@ -18,7 +18,7 @@ p=experiments/placement
 echo "Validation directory $work"
 python3 -B "$p/p4_report.py" --check
 python3 -B "$p/p5_projection.py" --out "$work/projection" --rerun
-python3 -B "$p/p5_trace_tuning.py" --check "$p/p5_trace_tuning.json"
+python3 -B "$p/archive_inputs.py" p5
 python3 -B "$p/p5_windows.py" --check "$p/p5_windows.json"
 python3 -B "$p/p5_replica_export.py" --out "$work/replicas"
 python3 -B "$p/p5_replica_windows.py"

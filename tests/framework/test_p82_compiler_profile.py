@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -246,6 +247,8 @@ class CalibratedModelAndEpisodeTests(unittest.TestCase):
         if not rp.is_file():
             rp = folder / "p81_fx7b_v2_stage_a.json"
         self.assertTrue(rp.is_file(), "P8.1 v2 Stage A archive required for this regression")
+        self.assertEqual(hashlib.sha256(rp.read_bytes()).hexdigest(),
+                         "a3ce0d32722336b8330e8324486307e93d304f6609da4411c65c9ef4d3664a90")
         data = json.loads(rp.read_text(encoding="utf-8"))
         self.assertEqual(data["stage"], "A")
         self.assertTrue(data["complete"])

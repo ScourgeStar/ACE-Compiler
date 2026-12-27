@@ -23,7 +23,7 @@ python3 -B "$p/p61_head.py"
 python3 -B "$p/p61_cpu_head.py"
 python3 -B "$p/p61_controller.py"
 python3 -B "$p/p61_pairs.py" --check "$p/p61_pairs.json"
-python3 -B "$p/p6_qwen7b_service_eval.py" --check
+python3 -B "$p/archive_inputs.py" p6
 python3 -B "$p/p61_head_sensitivity.py" --check
 python3 -B "$p/p61_transfer.py" --check
 python3 -B - "$@" <<'PY'
