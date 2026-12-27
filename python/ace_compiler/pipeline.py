@@ -12,6 +12,7 @@ from .emit_model_mlir import emit_header, emit_kernel_func
 from .graph import graph_header, read_graph
 from .placement import compile_adaptive_policy
 from .stage_profile import compute_candidate3b_k_block
+from .compile_target import CompileTarget, target_for_build
 
 
 _CHUNK = 64
@@ -67,9 +68,14 @@ def _field(text, name):
     return int(value == "true") if value in ("true", "false") else int(value)
 
 
-def _parse_plan(cfg, text, placement=None):
+def _parse_plan(cfg, text, placement=None, target=None):
+    target = target or CompileTarget()
+    target.validate_for_cfg(cfg)
     mode = _MODES[placement["policy"]] if placement else 0
-    schedule = _SCHEDULE.copy()
+    schedule = dict(pipeline_mode=target.pipeline_mode,
+                    prefill_channel_mask=target.prefill_channel_mask,
+                    pim_channel_mask=target.pim_channel_mask,
+                    epoch_staged_kv=int(target.epoch_staged_kv))
     expected = _expected_program(cfg)
     extra = {}
     if mode > 1:
@@ -158,15 +164,16 @@ def _header(plan):
     return "\n".join(lines)
 
 
-def _access_profile_flag(l2_bytes):
-    flag = "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true"
+def _access_profile_flag(l2_bytes, ddr_channels=4):
+    flag = (f"--ace-emit-access-profile=ddr-channels={int(ddr_channels)} "
+            "emit-schedule-plan=true")
     if l2_bytes != DEFAULT_L2_BYTES:
         flag += f" l2-bytes={l2_bytes}"
     return flag
 
 
 def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, deployment=None,
-                    l2_bytes=DEFAULT_L2_BYTES) -> dict:
+                    l2_bytes=DEFAULT_L2_BYTES, target=None) -> dict:
     """Compile normalized cfg into an existing directory and return its verified plan.
 
     Source scripts/env_13950hx.sh or set ACE_MLIR_TRANSLATE and ACE_LLC first.
@@ -174,10 +181,13 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
     """
     if not os.getenv("ACE_MLIR_TRANSLATE") or not os.getenv("ACE_LLC"):
         raise RuntimeError("set ACE_MLIR_TRANSLATE and ACE_LLC or source scripts/env_13950hx.sh")
-    options = (f"addressed-head-dim={cfg['head_dim']} full-layer=true pipeline-mode=1 "
-               "adaptive-channel-split=false epoch-staged-kv=true decode-batch=1 "
-               f"decode-seq-len={cfg['max_position_embeddings']} "
-               f"num-layers={cfg['num_hidden_layers']} ddr-channels=4")
+    target = target or target_for_build(cfg, placement, deployment, l2_bytes=l2_bytes)
+    if not isinstance(target, CompileTarget):
+        raise TypeError("target must be a CompileTarget")
+    target.validate()
+    if int(l2_bytes) != target.l2_bytes:
+        raise ValueError("l2_bytes must come from CompileTarget")
+    options = (f"addressed-head-dim={cfg['head_dim']} {target.partition_options()} ")
     # Keep prior outputs intact if validation, translation or the backend fails.
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
@@ -185,9 +195,11 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
         subprocess.run([
             ace_opt, build / "model.mlir", "--ace-ddr-pim-partition=" + options,
             "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion", "--ace-schedule-prefetch",
-            _access_profile_flag(l2_bytes),
+            _access_profile_flag(target.l2_bytes, target.ddr_channels),
             "-o", build / "opt.mlir"], check=True)
-        plan = _parse_plan(cfg, (build / "opt.mlir").read_text(encoding="utf-8"), placement)
+        plan = _parse_plan(cfg, (build / "opt.mlir").read_text(encoding="utf-8"),
+                           placement, target)
+        plan["compile_target"] = target.as_dict()
         if deployment is None:
             plan["adaptive_policy"] = compile_adaptive_policy(cfg, placement)
         else:

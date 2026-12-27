@@ -15,6 +15,7 @@ from .auto_plan import AUTO_PLAN_MODES, DEFAULT_L2_BYTES, normalize_auto_mode, t
 from .dispatch import DispatchAudit, has_pool_partner, phase_args, set_phase_policy, uses_pool_windows
 from .pipeline import compile_decode_ace_kernels, compile_kernels, compile_tail_kernels
 from .placement import plan_placement
+from .compile_target import target_for_build
 from .prefill import (apply_ffn_grid_layout, check_backend, execution_grid, grid_layout,
                       hybrid_tensor_plan, set_attention_order, tensor_plan)
 from .tensor_kernels import compile_tensor_kernels, verify_tensor_artifacts
@@ -173,8 +174,14 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     out = out.resolve()
     out.mkdir(parents=True)
     write(out / "config.json", cfg)
+    compile_target = target_for_build(cfg, weights, deployment, l2_bytes=target_l2)
     plan = compile_kernels(cfg, out, ace_opt.resolve(), weights, deployment=deployment,
-                           l2_bytes=target_l2)
+                           l2_bytes=target_l2, target=compile_target)
+    if deployment is not None:
+        # Keep runtime queue width distinct from the one-vector addressed
+        # compiler command stream. This prevents deployment search metadata
+        # from being silently confused with the MLIR solver workload.
+        plan["runtime_decode_batch"] = int(deployment["decode_batch"])
     if decode_micro_batch:
         plan["decode_micro_batch"] = decode_micro_batch
     if pim_lm_head:
