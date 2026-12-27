@@ -69,7 +69,9 @@ def _field(text, name):
 
 
 def _parse_plan(cfg, text, placement=None, target=None):
-    target = target or CompileTarget()
+    # Preserve the legacy parser API while deriving a model-compatible target.
+    # A bare CompileTarget defaults to one layer and would reject normal models.
+    target = target or target_for_build(cfg, placement)
     target.validate_for_cfg(cfg)
     mode = _MODES[placement["policy"]] if placement else 0
     schedule = dict(pipeline_mode=target.pipeline_mode,
@@ -184,7 +186,9 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
     target = target or target_for_build(cfg, placement, deployment, l2_bytes=l2_bytes)
     if not isinstance(target, CompileTarget):
         raise TypeError("target must be a CompileTarget")
-    target.validate()
+    target.validate_for_cfg(cfg)
+    if not target.addressed_decode:
+        raise ValueError("non-addressed Decode lowering is not implemented")
     if int(l2_bytes) != target.l2_bytes:
         raise ValueError("l2_bytes must come from CompileTarget")
     options = (f"addressed-head-dim={cfg['head_dim']} {target.partition_options()} ")
