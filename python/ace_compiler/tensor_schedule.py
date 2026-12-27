@@ -4,20 +4,48 @@ import re
 
 from .auto_plan import DEFAULT_L2_BYTES, plan_tensor_projections
 from .prefill import apply_ffn_grid_layout, execution_grid, grid_layout, hybrid_tensor_plan
-from .stage_profile import (BUCKET_ROWS, mlir_projection_functions, parse_mlir_access_profiles,
-                            projection_movement)
+from .stage_profile import (BUCKET_ROWS, compute_candidate3b_k_block, mlir_projection_functions,
+                            parse_mlir_access_profiles, projection_movement)
 
 
-def projection_layout(p):
-    """The shared panel32 ABI and the expected schedule of one auto-planned worker."""
+def projection_layout(p, *, tile_n_blocks=2):
+    """The shared panel32 ABI and the expected schedule of one worker."""
     m, n, k = p["local_m"], p["local_n"], p["local_k"]
     kb, nb = p["k_block"], p["n_block"] or n
     repacks = (n + nb - 1) // nb
     span = 32 * kb * p["a_pack_cols"]
-    return dict(shape_m=m, shape_n=n, shape_k=k, tile_m_blocks=m // 16, tile_n_blocks=2,
+    return dict(shape_m=m, shape_n=n, shape_k=k, tile_m_blocks=m // 16, tile_n_blocks=tile_n_blocks,
                 k_block=kb, k_splits=(k + kb - 1) // kb, use_n_block=bool(p["n_block"]),
                 n_block=nb, n_blocks=repacks, apack_repacks=repacks, apack_bytes=span,
-                l2_working_set_bytes=span + 4 * m * nb + 64 * kb, flops=2 * m * n * k)
+                l2_working_set_bytes=span + 4 * m * nb + 32 * tile_n_blocks * kb, flops=2 * m * n * k)
+
+
+def _manual_layout(plan, name, m, n, k):
+    """Reconstruct the requested manual schedule before consulting the emitted attributes."""
+    single = plan.get("tensor_prefer_single_k", False)
+    strip = plan.get("tensor_n_block", 256)
+    if type(single) is not bool or type(strip) is not int or strip not in (0, 256):
+        raise ValueError("invalid manual tensor schedule")
+    kb = compute_candidate3b_k_block(m, k, is_kv_proj=name == "v", prefer_single_k=single)
+    nb = strip if kb < k and n > strip and name != "v" else 0
+    grouped = "tensor_panel32_groups" in plan
+    group = next(g for g in (4, 2, 1) if m // 16 * 2 * g <= 8 and n % (32 * g) == 0) if grouped else 1
+    p = dict(local_m=m, local_n=n, local_k=k, k_block=kb, n_block=nb, a_pack_cols=m // 16 + 1)
+    layout = projection_layout(p, tile_n_blocks=2 * group)
+    if grouped:
+        layout["panel32_group"] = group
+    return layout
+
+
+def _modeled_bytes(s, capacity):
+    """Recheck ACEAccessProfileEmission's spill arithmetic against the selected schedule."""
+    m, n, k = s["shape_m"], s["shape_n"], s["shape_k"]
+    partial = 4 * m * n * (s["k_splits"] - 1) if s["l2_working_set_bytes"] > capacity else 0
+    a_bytes = 2 * m * k
+    excess = a_bytes + 4 * m * s["n_block"] + s["apack_bytes"] - capacity
+    rescans = (s["apack_repacks"] - 1) * min(a_bytes, max(0, excess))
+    return dict(dram_read_bytes=s["logical_read_bytes"] + partial + rescans,
+                dram_write_bytes=s["logical_write_bytes"] + partial)
 
 
 def _check_outer_loops(func, body, s):
@@ -50,6 +78,7 @@ def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, alig
         raise ValueError(f"expected all tensor MLIR variants {BUCKET_ROWS}")
     grid = hybrid_tensor_plan(cfg, tp, ftp)
     target = auto_spec["l2_bytes"] if auto_spec else DEFAULT_L2_BYTES
+    groups = {}
     for m, text in variants.items():
         kernels = parse_mlir_access_profiles(text, require_movement=True)
         bodies = dict(mlir_projection_functions(text))
@@ -71,12 +100,16 @@ def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, alig
                 expected.update(projection_layout(p))
                 pad = p["anti_alias_pad"]
             else:
+                expected.update(_manual_layout(plan, name, m, n, k))
                 pad = True
+            if s.get("panel32_group") != expected.get("panel32_group"):
+                raise ValueError(f"@{func} unexpected panel32 group")
+            if "panel32_group" in expected:
+                groups.setdefault(str(m), {})[name] = expected["panel32_group"]
+            expected.update(_modeled_bytes(expected, target))
             for key, value in expected.items():
                 if s[key] != value:
                     raise ValueError(f"@{func} {key}={s[key]}, expected {value}")
-            if min(s["dram_read_bytes"], s["dram_write_bytes"]) <= 0:
-                raise ValueError(f"@{func} invalid access profile")
             if re.findall(r"\bace\.anti_alias_pad\s*=\s*(\w+)", body) != [str(pad).lower()]:
                 raise ValueError(f"@{func} anti_alias_pad differs from schedule")
             capacities = re.findall(r"\bace\.l2_capacity_bytes\s*=\s*(\d+)", body)
@@ -99,6 +132,8 @@ def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, alig
             if re.findall(r"memref\.alloca\(\) ([^\n]+)", body) != [pack]:
                 raise ValueError(f"@{func} expected one activation scratch allocation {pack}")
             _check_outer_loops(func, body, s)
+    if plan.get("tensor_panel32_groups", {}) != groups:
+        raise ValueError("recorded panel32 groups disagree with requested register grid")
 
 
 def dispatched_projections(spec, grid):

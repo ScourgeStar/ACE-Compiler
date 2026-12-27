@@ -20,6 +20,8 @@ _ARTIFACTS = ("tensor_kernels.h", "stage_profile.h",
 _QKV = ("q", "k", "v")
 _COLUMNS = (*_QKV, "gate", "up")
 _PARTIALS = ("o", "down")
+_SCHEDULE_KEYS = ("tensor_prefer_single_k", "tensor_n_block", "tensor_auto_plan",
+                  "tensor_panel32_groups", "tensor_lowering")
 
 
 def _tensor_funcs(cfg, m, plan, tp, ffn_tp=None, *, group_panels=False, prefer_single_k=False,
@@ -170,9 +172,6 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
             objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, plan, prefix,
                                                  n_block=n_block, l2_bytes=target, align_apack=align_apack))
             variants[m] = (build / f"{prefix}.opt.mlir").read_text(encoding="utf-8")
-        stage_prof = _profile(cfg, plan, tp, ftp, variants, movement_timing=movement_timing,
-                              auto_spec=auto_spec, align_apack=align_apack)
-        updates["stage_profile"] = stage_prof
         if group_panels:
             groups = {}
             for m, text in variants.items():
@@ -181,6 +180,12 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                     raise ValueError("ace-opt did not lower ace.group_panel32")
                 groups[str(m)] = {k: p["panel32_group"] for k, p in kernels.items()}
             updates["tensor_panel32_groups"] = groups
+        # Do not carry a previous invocation's manual overrides into this build.
+        pending = {key: value for key, value in plan.items() if key not in _SCHEDULE_KEYS}
+        pending.update(updates)
+        stage_prof = _profile(cfg, pending, tp, ftp, variants, movement_timing=movement_timing,
+                              auto_spec=auto_spec, align_apack=align_apack)
+        updates["stage_profile"] = stage_prof
         header = build / "tensor_kernels.h"
         header.write_text(_tensor_header(cfg["qkv_bias"]), encoding="utf-8")
         prof_header = build / "stage_profile.h"
@@ -192,8 +197,7 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
             files.extend(build / f"tensor_m{m}.opt.mlir" for m in _ROWS)
         for file in files:
             file.replace(out / file.name)
-        for key in ("tensor_prefer_single_k", "tensor_n_block", "tensor_auto_plan",
-                    "tensor_panel32_groups", "tensor_lowering"):
+        for key in _SCHEDULE_KEYS:
             plan.pop(key, None)
         plan.update(updates)
         return [out / obj.name for obj in objs]

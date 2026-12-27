@@ -239,15 +239,7 @@ def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
     k_pairs = k // 2
     # Use the same legacy selector as the analytical fallback. Auto plans
     # provide an explicit K block for each projection.
-    a_cols = (mb + 1) if (mb & (mb - 1)) == 0 else mb
-    apack_per_k = 32 * a_cols
-    k_blk = compute_candidate3b_k_block(m, k, is_kv_proj=is_kv_proj)
-    # For one 16-row tile there is no reuse of W across row tiles. When the
-    # entire padded A pack fits half the 512 KiB L2, try streaming W once
-    # and keeping C in tiles across the full reduction. This skips the N
-    # strip loop and repeated A packing. This is a candidate, not a hit model.
-    if prefer_single_k and m == 16 and apack_per_k * k <= 256 * 1024:
-        k_blk = k
+    k_blk = compute_candidate3b_k_block(m, k, is_kv_proj=is_kv_proj, prefer_single_k=prefer_single_k)
     if k_block_override is not None:
         k_blk = int(k_block_override)
     layout = ""

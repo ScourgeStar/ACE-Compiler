@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "python"))
 from ace_compiler.auto_plan import plan_tensor_projections, select_projection_plan
 from ace_compiler.framework import OPT, apply_tensor_l2, build, read
 from ace_compiler.pipeline import _access_profile_flag
+from ace_compiler.stage_profile import parse_mlir_access_profiles
 from ace_compiler.tensor_kernels import _tensor_funcs, compile_tensor_kernels
 from ace_compiler.tensor_schedule import explain_tensor_plan, verify_tensor_lowering
 from ace_compiler.weights import normalize_config
@@ -127,6 +128,8 @@ class LiveTensorScheduleTests(unittest.TestCase):
             ("ace.apack_bytes = 143360", "ace.apack_bytes = 64"),
             ("ace.apack_repacks = 1", "ace.apack_repacks = 2"),
             ("ace.k_splits = 4", "ace.k_splits = 3"),
+            (r"dram_read_bytes = \d+", "dram_read_bytes = 1"),
+            (r"dram_write_bytes = \d+", "dram_write_bytes = 1"),
             ("ace.n_blocks = 1", "ace.n_block = 256 : i64, ace.n_blocks = 1"),
             ("memref<448x5x32xbf16>", "memref<448x4x32xbf16>"),
             ("606208, 64, 32, 1", "75776, 64, 32, 1"),
@@ -138,6 +141,24 @@ class LiveTensorScheduleTests(unittest.TestCase):
                 self.assertEqual(count, 1)
                 with self.assertRaises(ValueError):
                     verify_tensor_lowering(CFG, PLAN, 4, 8, {**self.ir, 64: faulty}, auto_spec=self.spec)
+
+    def test_manual_grouped_aligned_schedule(self):
+        ir, groups = {}, {}
+        for m in self.ir:
+            funcs = _tensor_funcs(CFG, m, PLAN, 4, 8, group_panels=True, prefer_single_k=True)
+            ir[m] = subprocess.check_output(
+                [OPT, "-", "--ace-prefill-tile-blocking=n-block=256 align-apack=true",
+                 "--ace-kv-layout-fusion", "--ace-schedule-prefetch=prefetch-dist=16",
+                 _access_profile_flag(524288)], input="module {\n" + "\n".join(funcs) + "}\n", text=True)
+            groups[str(m)] = {n: k["panel32_group"] for n, k in parse_mlir_access_profiles(ir[m]).items()}
+        plan = dict(PLAN, tensor_panel32_groups=groups, tensor_n_block=256, tensor_prefer_single_k=True)
+        verify_tensor_lowering(CFG, plan, 4, 8, ir, align_apack=True)
+        wrong_groups = deepcopy(groups)
+        wrong_groups["16"]["q"] = 1
+        for options in (dict(tensor_panel32_groups=wrong_groups), dict(tensor_prefer_single_k=False),
+                        dict(tensor_n_block=0), dict(tensor_n_block=True)):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                verify_tensor_lowering(CFG, dict(plan, **options), 4, 8, ir, align_apack=True)
 
     def test_failed_lowering_does_not_publish_or_mutate(self):
         def corrupt(folder, stem, *args, **kwargs):

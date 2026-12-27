@@ -81,11 +81,16 @@ FIELD_PROVENANCE_TABLE = [
 ]
 
 
-def compute_candidate3b_k_block(m: int, k: int, *, is_kv_proj: bool = False) -> int:
+def compute_candidate3b_k_block(m: int, k: int, *, is_kv_proj: bool = False,
+                               prefer_single_k: bool = False) -> int:
     """Legacy 512 KiB K-blocking shared by the emitter and analytical fallback."""
     mb = m // 16
     a_cols = (mb + 1) if (mb & (mb - 1)) == 0 else mb
     apack_per_k = 32 * a_cols
+    # M16 can stream the weight once and retain C in tiles when all of
+    # padded A fits in half of the legacy L2 budget.
+    if prefer_single_k and m == 16 and apack_per_k * k <= 256 * 1024:
+        return k
     if (apack_per_k + 64) * k <= 320 * 1024:
         k_blk = k
     else:
