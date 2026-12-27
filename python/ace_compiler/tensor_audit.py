@@ -1,0 +1,98 @@
+"""Reconcile a saved run or replay with the compiled Prefill kernels, without executing it."""
+
+import re
+
+from .framework import check_device, digest, open_bundle, read, require
+from .graph import expand_execution
+from .stage_profile import BUCKET_ROWS, parse_mlir_access_profiles
+from .tensor_schedule import projection_grid, projection_instructions
+
+
+def _roi_counters(path, cores):
+    # The second dump includes code after work_end. Never add the mirrored
+    # commit.committedInstType_0 counters to the commitStats0 counters.
+    roi = path.read_text(encoding="utf-8").partition("---------- Begin Simulation Statistics ----------")[2]
+    roi, end, _ = roi.partition("---------- End Simulation Statistics")
+    require(end and "Begin Simulation Statistics" not in roi, "missing complete gem5 ROI")
+    result = {}
+    for label, key in (("MatrixOP", "matrix_op"), ("MatrixMov", "matrix_mov")):
+        pattern = (r"^board\.processor\.cores(\d+)\.core\.commitStats0\.committedInstType::"
+                   + label + r"\s+(\d+)\s")
+        pairs = sorted((int(i), int(v)) for i, v in re.findall(pattern, roi, re.M))
+        require([i for i, _ in pairs] == list(range(cores)), f"missing or duplicate per-core {label}")
+        result[key] = [v for _, v in pairs]
+    return result
+
+
+def predict_instructions(cfg, plan, kernels, epochs, workers):
+    """Sum local instructions across actual slices, including a cancelled partial chunk."""
+    tp = plan["tensor"]["degree"]
+    ftp = plan["tensor"].get("ffn_degree", tp)
+    per_core = dict(matrix_op=[0] * workers, matrix_mov=[0] * workers)
+    totals = {}
+    for epoch in epochs:
+        if not epoch["prefill"]:
+            continue
+        layers = epoch.get("layer_end", plan["layers"]) - epoch.get("layer_begin", 0)
+        for name, active, m in projection_grid(tp, ftp, epoch["prefill_dispatch"]):
+            require(active <= workers, "tensor work exceeds available workers")
+            s = kernels[m][name]
+            counts = projection_instructions(s, cfg["qkv_bias"] and name in ("q", "k", "v"))
+            for key, count in counts.items():
+                totals[key] = totals.get(key, 0) + layers * active * count
+                if key in per_core:
+                    for i in range(active):
+                        per_core[key][i] += layers * count
+    return dict(totals=totals, per_core=per_core)
+
+
+def verify_execution(bundle, cfg, plan, path):
+    """Check a trace against an already verified bundle and the original guest records."""
+    report = read(path)
+    layout = report["memory"]
+    engine = report["engine"]
+    require(engine in ("sde", "gem5") and report["policy"] in ("cross", "serial", "adaptive"),
+            "expected an SDE or gem5 run or replay")
+    require(layout.get("placement") != "cpu_ace", "ACE Decode shares counters with Prefill")
+    case = path.parent / f"{engine}-{report['policy']}"
+    inputs = path.with_name("requests.json")
+    require(report["bundle_sha256"] == digest(bundle / "manifest.json")
+            and report["requests_sha256"] == digest(inputs)
+            and report["output_sha256"] == digest(case / "actual.bin")
+            and report["execution"] == read(case / "execution.json"), "tensor execution records disagree")
+    requests = read(inputs)
+    graph = expand_execution(plan, requests, report)
+    kernels = {m: parse_mlir_access_profiles((bundle / f"tensor_m{m}.opt.mlir").read_text(encoding="utf-8"),
+                                               require_movement=True) for m in BUCKET_ROWS}
+    workers = layout["num_cores"] if engine == "gem5" else layout["prefill_threads"]
+    expected = predict_instructions(cfg, plan, kernels, graph["epochs"], workers)
+    result = dict(engine=engine, result_sha256=digest(path), epochs=len(graph["epochs"]),
+                  graph_events=graph["count"], expected_prefill=expected, counters_checked=False)
+    if engine == "gem5":
+        target = plan["stage_profile"]["l2_capacity_bytes"]
+        if "tensor_auto_plan" in plan and layout.get("private_l2"):
+            require(layout.get("tensor_l2_bytes") == target, "gem5 L2 target differs from the compiler plan")
+        emitted = [(r, o) for r, o in zip(requests, report["requests"], strict=True) if o["token_ids"]]
+        device = check_device(case, cfg, [o for _, o in emitted], [r for r, _ in emitted],
+                              report["execution"], layout)
+        require(device == report["device"], "gem5 counters disagree with the result")
+        stats = case / "gem5/stats.txt"
+        actual = _roi_counters(stats, workers)
+        for key, predicted in expected["per_core"].items():
+            require(actual[key] == predicted, f"ROI {key} by core {actual[key]}, expected {predicted}")
+        result.update(counters_checked=True, observed_per_core=actual, stats_sha256=digest(stats),
+                      pim_macs=device["pim_macs"], paired_in_flight_ticks=report["execution"].get(
+                          "paired_in_flight_ticks", 0))
+    return result
+
+
+def verify_tensor(bundle, result=None):
+    cfg, plan, manifest = open_bundle(bundle)
+    require("tensor_lowering" in plan, "this build has no verified tensor lowering receipt")
+    response = dict(model=cfg["model_name"], source=manifest["source"],
+                    l2_bytes=plan["stage_profile"]["l2_capacity_bytes"],
+                    mode=plan.get("tensor_auto_plan", {}).get("mode", "manual"),
+                    lowering=plan["tensor_lowering"])
+    if result is not None:
+        response["execution"] = verify_execution(bundle, cfg, plan, result)
+    return response

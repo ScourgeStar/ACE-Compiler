@@ -3,6 +3,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,9 +13,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
 from ace_compiler.auto_plan import choose_n_block, odd_apack_cols, plan_tensor_projections
-from ace_compiler.framework import OPT, build, digest, read, write
+from ace_compiler.framework import OPT, build, digest, open_bundle, read, write
 from ace_compiler.replay import replay
 from ace_compiler.stage_profile import parse_mlir_access_profiles
+from ace_compiler.tensor_audit import verify_tensor
 from ace_compiler.tensor_kernels import compile_tensor_kernels
 from ace_compiler.weights import normalize_config
 
@@ -178,6 +180,39 @@ class LiveAutoPlanCodegenTests(unittest.TestCase):
                     self.assertEqual(ref_weights, digest(bdir / "weights.bin"))
                     self.assertEqual(ref_work, work)
                     self.assertEqual(toks, ref_tokens, f"SDE token mismatch for {tag}")
+                if tag == "auto_default":
+                    checked = verify_tensor(bdir, root / f"run_{tag}" / "result.json")["execution"]
+                    self.assertFalse(checked["counters_checked"])
+                    self.assertEqual(checked["graph_events"], ex["graph_events"])
+                    self.assertGreater(checked["expected_prefill"]["totals"]["matrix_mov"], 0)
+                    self.check_bundle_mutations(bdir, root / "damaged")
+
+    def check_bundle_mutations(self, original, damaged):
+        shutil.copytree(original, damaged)
+        obj = damaged / "tensor_m16.o"
+        obj.write_bytes(obj.read_bytes() + b"!")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            open_bundle(damaged)
+        shutil.copyfile(original / obj.name, obj)
+        for field, error in (("schedule", "reproduce tensor_auto_plan"),
+                             ("target", "stage profile"), ("ir", "inconsistent MLIR movement")):
+            plan = read(original / "plan.json")
+            if field == "schedule":
+                plan["tensor_auto_plan"]["by_local_m"]["16"]["q"]["k_block"] //= 2
+            elif field == "target":
+                plan["stage_profile"]["l2_capacity_bytes"] *= 2
+            else:
+                ir = damaged / "tensor_m16.opt.mlir"
+                ir.write_bytes(ir.read_bytes().replace(b"ace.anti_alias_pad = false",
+                                                       b"ace.anti_alias_pad = true", 1))
+                plan["tensor_lowering"]["sha256"][ir.name] = digest(ir)
+            write(damaged / "plan.json", plan)
+            manifest = read(original / "manifest.json")
+            manifest["sha256"]["plan.json"] = digest(damaged / "plan.json")
+            write(damaged / "manifest.json", manifest)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, error):
+                open_bundle(damaged)
+        open_bundle(original)
 
 
 if __name__ == "__main__":

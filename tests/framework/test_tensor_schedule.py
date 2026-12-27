@@ -15,8 +15,9 @@ from ace_compiler.auto_plan import plan_tensor_projections, select_projection_pl
 from ace_compiler.framework import OPT, apply_tensor_l2, build, read
 from ace_compiler.pipeline import _access_profile_flag
 from ace_compiler.stage_profile import parse_mlir_access_profiles
+from ace_compiler.tensor_audit import _roi_counters, predict_instructions
 from ace_compiler.tensor_kernels import _tensor_funcs, compile_tensor_kernels
-from ace_compiler.tensor_schedule import explain_tensor_plan, verify_tensor_lowering
+from ace_compiler.tensor_schedule import explain_tensor_plan, projection_layout, verify_tensor_lowering
 from ace_compiler.weights import normalize_config
 
 CONFIG = ROOT / "models/qwen2.5-7b.json"
@@ -52,6 +53,47 @@ class TensorScheduleTests(unittest.TestCase):
         for mode, nb in (("auto", 256), ("n0_odd", 0)):
             p = select_projection_plan("gate", 64, 512, 60032, mode=mode, active_workers=8)
             self.assertEqual((p["k_block"], p["k_splits"], p["n_block"]), (896, 67, nb))
+
+    def test_instruction_mix_tracks_local_rows_and_layer_slices(self):
+        # Archived one-layer Auto M16/M32, then four-layer M64 with
+        # the same dispatched M32 attention and M64 FFN kernels.
+        rows = explain_tensor_plan(CFG, 4, 8)["buckets"]
+        expected = [[49021] * 4 + [28445] * 4, [92247] * 8, [1050524] * 8]
+        for row, layers, counts in zip(rows, (1, 1, 4), expected):
+            self.assertEqual([r["matrix_mov"] * layers for r in row["per_worker"]], counts)
+            totals = row["totals"]
+            self.assertEqual(totals["matrix_mov"], sum(totals[key + "_matrix_mov"]
+                                                       for key in ("pack", "preload", "output", "release")))
+        spec = plan_tensor_projections(CFG, 4, 8)
+        kernels = {int(m): {name: projection_layout(p) for name, p in projs.items()}
+                   for m, projs in spec["by_local_m"].items()}
+        plan = dict(tensor=dict(degree=4, ffn_degree=8), layers=28)
+        # A two-layer partial slice, then only a Decode, then one full-width layer.
+        epochs = [dict(prefill=1, layer_begin=3, layer_end=5,
+                       prefill_dispatch=dict(active_threads=4, ffn_active_threads=8, padded_rows=16)),
+                  dict(prefill=0),
+                  dict(prefill=2, layer_begin=0, layer_end=1,
+                       prefill_dispatch=dict(active_threads=8, ffn_active_threads=8, padded_rows=32))]
+        pred = predict_instructions(CFG, plan, kernels, epochs, 9)
+        self.assertEqual(pred["per_core"]["matrix_mov"], [2*x+y for x, y in zip(*expected[:2])] + [0])
+        macs_per_row = 3584 * (2 * 3584 + 2 * 512 + 3 * 18944)
+        self.assertEqual(pred["totals"]["matrix_op"], 64 * macs_per_row // 512)
+
+    def test_counters_use_first_roi_once(self):
+        roi = "---------- Begin Simulation Statistics ----------\n"
+        for i in range(2):
+            for key in ("MatrixOP", "MatrixMov"):
+                roi += f"board.processor.cores{i}.core.commitStats0.committedInstType::{key} {10+i} 0%\n"
+        roi += "---------- End Simulation Statistics   ----------\n"
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "stats.txt"
+            path.write_text(roi + roi.replace("10 ", "19 "))
+            self.assertEqual(_roi_counters(path, 2), dict(matrix_op=[10, 11], matrix_mov=[10, 11]))
+            for changed in (roi.replace("cores1", "cores0"), roi.replace("MatrixMov", "Matrix"),
+                            roi.replace("End Simulation", "Incomplete Simulation")):
+                path.write_text(changed)
+                with self.assertRaises(ValueError):
+                    _roi_counters(path, 2)
 
     def test_reject_invalid_targets_before_creating_output(self):
         for bad in (True, -1, 0, 1000, 1025, 2**32, 524288.0):

@@ -136,21 +136,42 @@ def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, alig
         raise ValueError("recorded panel32 groups disagree with requested register grid")
 
 
-def dispatched_projections(spec, grid):
-    """Select exactly the local kernels used under this epoch's worker allocation."""
+def projection_grid(tp, ftp, grid):
+    """Return each projection's worker count and local row bucket in one epoch."""
     for name in ("q", "k", "v", "o", "gate", "up", "down"):
         if name in ("gate", "up", "down"):
             workers = grid.get("ffn_active_threads", grid["active_threads"])
-            degree = spec["tp_ffn"]
+            degree = ftp
         else:
             workers = grid["active_threads"]
-            degree = spec["tp_attn"]
+            degree = tp
         if workers < degree or workers % degree or grid["padded_rows"] % (workers // degree):
             raise ValueError(f"invalid Prefill worker grid for {name}")
         m = grid["padded_rows"] // (workers // degree)
         if m not in BUCKET_ROWS:
             raise ValueError(f"unsupported local row count {m} for {name}")
+        yield name, workers, m
+
+
+def dispatched_projections(spec, grid):
+    """Select exactly the local kernels used under this epoch's worker allocation."""
+    for name, workers, m in projection_grid(spec["tp_attn"], spec["tp_ffn"], grid):
         yield name, workers, spec["by_local_m"][str(m)][name]
+
+
+def projection_instructions(s, bias):
+    """Count one BF16 kernel invocation in the current LLVM ACE and gem5 op classes."""
+    m, n, k = s["shape_m"], s["shape_n"], s["shape_k"]
+    tiles = (m // 16) * (n // 16)
+    splits = s["k_splits"]
+    # One 16x32 transpose has a zero, 16 column inserts and 16 row reads.
+    pack = (m // 16) * (k // 32) * 33 * s["apack_repacks"]
+    # Each split initializes its tiles and exports 16 rows per tile.
+    # V converts its final rows instead of exporting FP32 (same op class).
+    output = tiles * 17 * splits
+    preload = tiles * 16 * (splits - 1 + int(bias))
+    return dict(matrix_op=m * n * k // 512, pack_matrix_mov=pack, output_matrix_mov=output,
+                preload_matrix_mov=preload, release_matrix_mov=1, matrix_mov=pack + output + preload + 1)
 
 
 def explain_tensor_plan(cfg, tp, ffn_tp=None, *, mode="auto", l2_bytes=DEFAULT_L2_BYTES,
@@ -168,23 +189,26 @@ def explain_tensor_plan(cfg, tp, ffn_tp=None, *, mode="auto", l2_bytes=DEFAULT_L
     for rows in BUCKET_ROWS if valid_rows is None else (valid_rows,):
         grid = execution_grid(layout, rows, 1)
         projections = {}
-        totals = dict(extra_pack_payload_bytes=0, partial_c_bytes=0, pack_matrix_mov=0,
-                      avoided_pack_matrix_mov_vs_n256=0)
+        totals = {}
+        per_worker = [dict(matrix_op=0, matrix_mov=0) for _ in range(threads)]
         for name, workers, p in dispatched_projections(spec, grid):
             m = p["local_m"]
             s = projection_layout(p)
             movement = projection_movement(s)
-            # One 16x32 BF16 transpose has 1 tilezero, 16 inserts and 16 extracts.
+            ops = projection_instructions(s, cfg["qkv_bias"] and name in ("q", "k", "v"))
+            for index in range(workers):
+                for key in per_worker[index]:
+                    per_worker[index][key] += ops[key]
             # The comparator changes only N striping, with K and the grid held fixed.
-            moves = (m // 16) * (p["local_k"] // 32) * 33 * workers
+            moves = ops["pack_matrix_mov"] * workers // s["apack_repacks"]
             counts = dict(
                 extra_pack_payload_bytes=workers * 2 * movement["a_extra_bytes"],
                 partial_c_bytes=workers * movement["partial_c_bytes"],
-                pack_matrix_mov=moves * s["apack_repacks"],
                 avoided_pack_matrix_mov_vs_n256=moves * (p["candidate_strips"] - s["apack_repacks"]),
+                **{key: workers * value for key, value in ops.items()},
             )
-            for key in totals:
-                totals[key] += counts[key]
+            for key, value in counts.items():
+                totals[key] = totals.get(key, 0) + value
             projections[name] = dict(
                 workers=workers, local_m=m, local_n=p["local_n"], local_k=p["local_k"],
                 k_block=s["k_block"], k_splits=s["k_splits"], n_block=p["n_block"],
@@ -200,7 +224,7 @@ def explain_tensor_plan(cfg, tp, ffn_tp=None, *, mode="auto", l2_bytes=DEFAULT_L
         buckets.append(dict(valid_rows=rows, padded_m=grid["padded_rows"],
                             local_m_attn=projections["q"]["local_m"],
                             local_m_ffn=projections["gate"]["local_m"],
-                            totals=totals, projections=projections))
+                            totals=totals, per_worker=per_worker, projections=projections))
     return dict(source="static_plan", scope="one layer, one chunk, loop accesses before caching",
                 mode=spec["mode"], tp_attn=tp, tp_ffn=ftp, prefill_threads=threads,
                 l2_bytes=l2_bytes, l2_budget_divisor=spec["l2_budget_divisor"], buckets=buckets)

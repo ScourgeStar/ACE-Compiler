@@ -7,10 +7,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
-from ace_compiler.framework import (build, check_device, decode_output, digest, open_bundle,
+from ace_compiler.framework import (audit_execution, build, decode_output, digest, open_bundle,
                                     read, require, run, write)
 from ace_compiler.graph import execution_from_result
 from ace_compiler.requests import normalize_requests
+from ace_compiler.tensor_audit import verify_execution
 from ace_compiler.weights import normalize_config
 
 
@@ -41,7 +42,7 @@ def generate(root, gem5):
     write(out / "graph.json", execution_from_result(root / "bundle", out / "result.json"))
 
 
-def audit(root, gem5):
+def audit(root, gem5, *, recompute=False):
     """Recheck raw outputs, the serial control, graph and optional simulator counters."""
     bundle = root / "bundle"
     out = root / ("o3" if gem5 else "sde")
@@ -54,6 +55,7 @@ def audit(root, gem5):
     require(manifest["source"] == "synthetic" and plan["tensor_lowering"]["apack_alignment_bytes"] == 64
             and plan["tensor_auto_plan"]["l2_bytes"] == 1048576, "wrong tensor smoke bundle")
     report = read(out / "result.json")
+    verified = verify_execution(bundle, cfg, plan, out / "result.json")
     g = execution_from_result(bundle, out / "result.json")
     if (out / "graph.json").is_file():
         require(read(out / "graph.json") == g, "stored execution graph changed")
@@ -61,16 +63,22 @@ def audit(root, gem5):
     require(report["checks"] == checks and report["verified"] and report["policy"] == "cross"
             and report["engine"] == ("gem5" if gem5 else "sde"), "wrong verification backends")
     ref = read(out / "oracle.json")
-    require(all(ref[k] == v for k, v in report["reference"].items()),
+    require(all(ref[k] == v for k, v in report["reference"].items())
+            and all(ref["unsplit_reference"][k] == v for k, v in report["unsplit_reference"].items()),
             "numerical reference differs from the stored oracle")
     for oracle in (ref, ref["unsplit_reference"]):
         require(oracle["passed"] and oracle["greedy_match"] and oracle["max_abs_kv"] < 1e-2
-                and oracle["max_abs_logits"] < 1e-2, "NumPy model check failed")
+                and oracle["max_abs_logits"] < 1e-2
+                and [(r["request_id"], r["token_ids"], r["valid_kv"]) for r in oracle["requests"]]
+                == [(r["id"], r["token_ids"], r["valid_kv"]) for r in report["requests"]],
+                "NumPy model check failed")
     ex = report["execution"]
     require(ex["paired_steps"] == 2 and ex["peak_decode_batch"] == 2 and ex["commands"] == 198
             and ex["publications"] == 6, "unexpected work in tensor example")
     for backend in checks:
         raw = read(out / backend / "execution.json")
+        audit_execution(raw, read(out / "requests.json"), report["requests"], plan, report["memory"],
+                        int(backend == "sde-serial"))
         require(digest(out / backend / "actual.bin") == report["output_sha256"]
                 and raw["decode_batches"] == ex["decode_batches"] and raw["commands"] == ex["commands"]
                 and raw["paired_steps"] == (0 if backend == "sde-serial" else 2),
@@ -97,11 +105,23 @@ def audit(root, gem5):
                 "Decode must consume a completed prefix before slot release")
     result = dict(checks=checks, graph_events=g["count"], paired_steps=ex["paired_steps"],
                   commands=ex["commands"], paired_epoch=joint, output_sha256=report["output_sha256"],
-                  reference=report["reference"], bundle_sha256=report["bundle_sha256"])
+                  reference=report["reference"], bundle_sha256=report["bundle_sha256"],
+                  instruction_check=verified)
+    if recompute:
+        from oracle_hybrid import HybridReference, check
+        # Recompute from the actual bytes on this machine. Last-bit errors can
+        # differ between NumPy builds, so compare the decisions and tolerance.
+        fresh = {}
+        for name, tp, ftp in (("sharded", 4, 8), ("unsplit", 1, 1)):
+            model = HybridReference(cfg, bundle / "weights.bin", tp, ftp)
+            row = check(model, primary / "actual.bin", 1e-2)
+            require(row["passed"] and row["greedy_match"] and row["max_abs_logits"] < 1e-2
+                    and row["max_abs_kv"] < 1e-2, f"recomputed {name} reference failed")
+            fresh[name] = {key: row[key] for key in ("max_abs_kv", "max_abs_logits", "greedy_match")}
+        result["recomputed"] = fresh
     if gem5:
-        device = check_device(out / "gem5-cross", cfg, report["requests"], read(out / "requests.json"),
-                              ex, report["memory"])
-        require(device == report["device"] and report["memory"]["tensor_l2_bytes"] == 1048576
+        device = report["device"]
+        require(verified["counters_checked"] and report["memory"]["tensor_l2_bytes"] == 1048576
                 and device["ring_counters"]["pimPrefillOverlapTicks"] == ex["paired_in_flight_ticks"] > 0
                 and device["ring_counters"]["pimRingCommands"] == ex["commands"]
                 and device["matrix_ops_per_core"][-1] == 0 and min(device["matrix_ops_per_core"][:8]) > 0,
@@ -120,4 +140,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not args.audit:
         generate(args.root, args.gem5)
-    print(json.dumps(audit(args.root, args.gem5), indent=2))
+    print(json.dumps(audit(args.root, args.gem5, recompute=args.audit), indent=2))

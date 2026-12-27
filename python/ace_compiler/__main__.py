@@ -49,6 +49,7 @@ def main():
     explain.add_argument("--tensor-l2-bytes", type=int, default=DEFAULT_L2_BYTES)
     audit = actions.add_parser("verify-tensor", help="verify a retained automatic or aligned tensor build")
     audit.add_argument("--bundle", type=Path, required=True)
+    audit.add_argument("--result", type=Path, help="also check saved dispatch and gem5 ROI counters if present")
     compile_model.add_argument("--deployment", type=Path, help="bind a JSON plan created by recommend")
     compile_model.add_argument("--decode-micro-batch", type=int, default=0,
                                help="issue ready independent decoders in groups per dedicated dispatch")
@@ -246,13 +247,8 @@ def main():
             benefits = read(a.benefits) if a.benefits else None
             gs = "half" if a.group_size == "half" else int(a.group_size)
         if a.action == "verify-tensor":
-            cfg, compiled, manifest = open_bundle(a.bundle)
-            if "tensor_lowering" not in compiled:
-                parser.error("this build has no verified tensor lowering receipt")
-            response = dict(model=cfg["model_name"], source=manifest["source"],
-                            l2_bytes=compiled["stage_profile"]["l2_capacity_bytes"],
-                            mode=compiled.get("tensor_auto_plan", {}).get("mode", "manual"),
-                            lowering=compiled["tensor_lowering"])
+            from .tensor_audit import verify_tensor
+            response = verify_tensor(a.bundle, a.result)
         elif a.action == "tensor-plan":
             from .tensor_schedule import explain_tensor_plan
             response = explain_tensor_plan(normalize_config(read(a.config)), a.tensor_parallel,
