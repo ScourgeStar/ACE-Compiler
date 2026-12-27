@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from .auto_plan import DEFAULT_L2_BYTES, normalize_auto_mode, tensor_target
+from .auto_plan import AUTO_PLAN_MODES, DEFAULT_L2_BYTES, normalize_auto_mode, tensor_target
 from .dispatch import DispatchAudit, has_pool_partner, phase_args, set_phase_policy, uses_pool_windows
 from .pipeline import compile_decode_ace_kernels, compile_kernels, compile_tail_kernels
 from .placement import plan_placement
@@ -309,11 +309,19 @@ def open_bundle(bundle):
     require(plan.get("tensor") == tensor and (not tensor or manifest.get("tail_tiles") is True),
             "inconsistent compiled tensor plan")
     auto = plan.get("tensor_auto_plan")
-    if ("tensor_lowering_version" in manifest or "tensor_lowering" in plan
-            or ("tensor_auto_plan" in plan and (not isinstance(auto, dict) or auto.get("version") != 2))):
+    if "tensor_lowering_version" in manifest or "tensor_lowering" in plan:
         require(tensor and manifest.get("tensor_lowering_version") == 1,
                 "inconsistent tensor lowering version")
         verify_tensor_artifacts(bundle, cfg, plan, tp, ffn_tp)
+    elif "tensor_auto_plan" in plan:
+        # Early P8.7 captures use v1, the freeze uses v2. Neither has a
+        # lowering receipt. They remain readable without earning v3 checks.
+        require(tensor and isinstance(auto, dict) and type(auto.get("version")) is int
+                and auto["version"] in (1, 2) and auto.get("mode") in AUTO_PLAN_MODES
+                and (auto.get("tp_attn"), auto.get("tp_ffn")) == (tp, ffn_tp)
+                and "l2_budget_divisor" not in auto and isinstance(auto.get("by_local_m"), dict),
+                "inconsistent legacy tensor plan or missing lowering receipt")
+        tensor_target(auto["mode"], auto["l2_bytes"], False)
     if "placement" in plan:
         p = plan["placement"]
         require(plan_placement(cfg, p["policy"], p["replica_budget_bytes"], p["benefits"],

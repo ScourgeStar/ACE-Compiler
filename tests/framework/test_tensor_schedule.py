@@ -15,7 +15,7 @@ from ace_compiler.auto_plan import plan_tensor_projections, select_projection_pl
 from ace_compiler.framework import OPT, apply_tensor_l2, build, read
 from ace_compiler.pipeline import _access_profile_flag
 from ace_compiler.stage_profile import parse_mlir_access_profiles
-from ace_compiler.tensor_audit import _roi_counters, predict_instructions
+from ace_compiler.tensor_audit import predict_instructions, read_roi_counters
 from ace_compiler.tensor_kernels import _tensor_funcs, compile_tensor_kernels
 from ace_compiler.tensor_schedule import explain_tensor_plan, projection_layout, verify_tensor_lowering
 from ace_compiler.weights import normalize_config
@@ -88,12 +88,12 @@ class TensorScheduleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "stats.txt"
             path.write_text(roi + roi.replace("10 ", "19 "))
-            self.assertEqual(_roi_counters(path, 2), dict(matrix_op=[10, 11], matrix_mov=[10, 11]))
+            self.assertEqual(read_roi_counters(path, 2), dict(matrix_op=[10, 11], matrix_mov=[10, 11]))
             for changed in (roi.replace("cores1", "cores0"), roi.replace("MatrixMov", "Matrix"),
                             roi.replace("End Simulation", "Incomplete Simulation")):
                 path.write_text(changed)
                 with self.assertRaises(ValueError):
-                    _roi_counters(path, 2)
+                    read_roi_counters(path, 2)
 
     def test_reject_invalid_targets_before_creating_output(self):
         for bad in (True, -1, 0, 1000, 1025, 2**32, 524288.0):

@@ -8,7 +8,7 @@ from .stage_profile import BUCKET_ROWS, parse_mlir_access_profiles
 from .tensor_schedule import projection_grid, projection_instructions
 
 
-def _roi_counters(path, cores):
+def read_roi_counters(path, cores):
     # The second dump includes code after work_end. Never add the mirrored
     # commit.committedInstType_0 counters to the commitStats0 counters.
     roi = path.read_text(encoding="utf-8").partition("---------- Begin Simulation Statistics ----------")[2]
@@ -77,7 +77,7 @@ def verify_execution(bundle, cfg, plan, path):
                               report["execution"], layout)
         require(device == report["device"], "gem5 counters disagree with the result")
         stats = case / "gem5/stats.txt"
-        actual = _roi_counters(stats, workers)
+        actual = read_roi_counters(stats, workers)
         for key, predicted in expected["per_core"].items():
             require(actual[key] == predicted, f"ROI {key} by core {actual[key]}, expected {predicted}")
         result.update(counters_checked=True, observed_per_core=actual, stats_sha256=digest(stats),
