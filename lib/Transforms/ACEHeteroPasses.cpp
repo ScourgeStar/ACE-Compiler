@@ -1202,9 +1202,8 @@ struct ACEPrefillTileBlockingPass
       const int64_t numTiles = static_cast<int64_t>(mbBlocks * nbBlocks);
       const bool useSnake = enableSnakeOrder && (kBlk < s.K) && ((s.N / nTile) > 1);
 
-      // L2-resident output-stationary N-blocking: keeps C_blk (<=64KiB) + aPack (<=80KiB) +
-      // W_blk (<=256KiB) strictly inside the 512KiB private L2 across all K-blocks, eliminating
-      // repeated DRAM writebacks/reloads of large C outputs (e.g., 1,184 KiB Gate/Up & 896 KiB Down).
+      // Outer N strips bound the partial-C span but repeat the A transpose.
+      // The static working set alone cannot establish cache residency.
       int64_t nBlk = static_cast<int64_t>(nBlock);
       if (auto aNbBlk = op->getAttrOfType<IntegerAttr>("ace.n_block"))
         nBlk = aNbBlk.getInt();
@@ -1213,14 +1212,18 @@ struct ACEPrefillTileBlockingPass
       const bool useNBlock = usePrepackedW && !hasFusedFinalEpilogue &&
                              (kBlk < s.K) && (nBlk > 0) && (s.N > nBlk);
 
-      // Cache-set anti-aliasing padding: shift even power-of-2 block strides (+1 ZMM = +64B)
-      // so consecutive K-pairs visit all 2^s L1D/L2 cache sets (gcd(cols, 2^s) == 1).
+      // Padding adds a 64-byte slot to the K-pair stride. Odd strides have
+      // full period under modulo indexing. Actual line touches also depend
+      // on base alignment, live slots, K and the cache's indexing function.
       // Per-op `ace.anti_alias_pad` overrides the pass flag (e.g. false for mbBlocks==1,
       // which is already odd=1; legacy builds omit the op attr to preserve exact IR hashes).
-      const bool opAntiAliasPad =
-          op->hasAttr("ace.anti_alias_pad")
-              ? op->getAttrOfType<BoolAttr>("ace.anti_alias_pad").getValue()
-              : static_cast<bool>(enableAntiAliasPad);
+      auto padAttr = op->getAttrOfType<BoolAttr>("ace.anti_alias_pad");
+      if (op->hasAttr("ace.anti_alias_pad") && !padAttr) {
+        op->emitError("ace.anti_alias_pad must be boolean");
+        signalPassFailure();
+        return;
+      }
+      const bool opAntiAliasPad = padAttr ? padAttr.getValue() : static_cast<bool>(enableAntiAliasPad);
       const int64_t aPackCols =
           (opAntiAliasPad && isPowerOfTwo(mbBlocks))
               ? static_cast<int64_t>(mbBlocks + 1)
@@ -1256,9 +1259,13 @@ struct ACEPrefillTileBlockingPass
       Value cMbCnt = b.create<arith::ConstantIndexOp>(loc, mbBlocks);
       Value cNbCnt = b.create<arith::ConstantIndexOp>(loc, nbBlocks);
 
-      // L2-resident on-demand packed scratchpads (TileFlow fine-grained packing + anti-alias pad)
+      // Preserve the unaligned ABI default for reproduction. Alignment
+      // only constrains the local stack buffer and leaves panel32 untouched.
       auto aPackTy = MemRefType::get({kPairsMax, aPackCols, 32}, bf16Ty);
-      Value aPack = b.create<memref::AllocaOp>(loc, aPackTy);
+      auto aPackAlloc = b.create<memref::AllocaOp>(loc, aPackTy);
+      if (alignAPack)
+        aPackAlloc.setAlignmentAttr(b.getI64IntegerAttr(64));
+      Value aPack = aPackAlloc;
       Value wPack;
       if (!usePrepackedW) {
         auto wPackTy = MemRefType::get({kPairsMax, wPackCols, 32}, bf16Ty);
@@ -2253,6 +2260,11 @@ struct ACEAccessProfileEmissionPass
       stage->setAttr("ace.logical_read_bytes", attrB.getI64IntegerAttr(logicalReadBytes));
       stage->setAttr("ace.logical_write_bytes", attrB.getI64IntegerAttr(logicalWriteBytes));
       stage->setAttr("ace.l2_working_set_bytes", attrB.getI64IntegerAttr(workingSet));
+      // Retain existing IR fingerprints at the original 512 KiB target.
+      if (l2Bytes != 524288)
+        stage->setAttr("ace.l2_capacity_bytes", attrB.getI64IntegerAttr(l2Bytes));
+      else
+        stage->removeAttr("ace.l2_capacity_bytes");
       stage->setAttr("ace.apack_bytes", attrB.getI64IntegerAttr(aPackBytes));
       stage->setAttr("ace.apack_repacks", attrB.getI64IntegerAttr(aPackRepacks));
       stage->setAttr("ace.n_blocks", attrB.getI64IntegerAttr(nBlocks));
