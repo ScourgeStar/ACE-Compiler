@@ -7,6 +7,7 @@
   5. Pure ACE-Prefill x PIM-Decode overlap counter separation (serial==0, cross>0)
   6. Strong CPU Decode baselines: AVX-512 batched single-pass GEMV (cpu) & ACE M=16 (cpu_ace)
 """
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -74,7 +75,7 @@ class P0FixesTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_1_fast_runtime_serve_and_memory_plan(self):
+    def test_fast_runtime_memory_plan(self):
         cfg = read(ROOT / "models/qwen-tiny-cross.json")
         reqs = read(ROOT / "examples/framework/batch.json")
         p_sel = plan_placement(cfg, "selective", 0)
@@ -85,6 +86,8 @@ class P0FixesTest(unittest.TestCase):
         fit_fast = fit_replicas(cfg, reqs, 3, False, 2, 2, fast_runtime=True)
         self.assertTrue(fit_fast["fast_runtime"])
 
+    @unittest.skipUnless(os.getenv("ACE_TEST_FRAMEWORK") == "1", "requires ACE compiler and SDE")
+    def test_1_fast_runtime_serve_and_memory_plan(self):
         bundle = self.out / "tiny_fast_bundle"
         build(ROOT / "models/qwen-tiny-cross.json", None, bundle,
               placement="shared", fast_runtime=True, tail_tiles=True)
@@ -101,6 +104,7 @@ class P0FixesTest(unittest.TestCase):
             self.assertEqual(rep["metrics"]["completed"], 2)
             self.assertTrue(rep["memory"]["fast_runtime"])
 
+    @unittest.skipUnless(os.getenv("ACE_TEST_FRAMEWORK") == "1", "requires ACE compiler and SDE")
     def test_2_head_dim_24_panel_boundary_sde_and_cpu(self):
         cfg_path = self.out / "hd24.json"
         write(cfg_path, HD24_CFG)
@@ -119,6 +123,7 @@ class P0FixesTest(unittest.TestCase):
             self.assertLess(rep["reference"]["max_abs_kv"], 1e-2)
             self.assertLess(rep["reference"]["max_abs_logits"], 1e-3)
 
+    @unittest.skipUnless(os.getenv("ACE_TEST_GEM5") == "1", "requires SDE and gem5")
     def test_3_pure_prefill_zero_pim_commands_gem5(self):
         bundle = self.out / "tiny_prefill_only"
         build(ROOT / "models/qwen-tiny-cross.json", None, bundle,
@@ -137,6 +142,7 @@ class P0FixesTest(unittest.TestCase):
         self.assertEqual(rep["execution"]["decode_steps"], 0)
         self.assertEqual(rep["device"]["detail_counters"]["pimBurstBytes"], 0)
 
+    @unittest.skipUnless(os.getenv("ACE_TEST_GEM5") == "1", "requires SDE and gem5")
     def test_4_ring_depth_64_backpressure_gem5(self):
         # 10 concurrent decoders x 8 KV heads = 80 GQA_QK / 80 GQA_PV cmds in one stage (> 64!)
         cfg_path = self.out / "bp.json"
@@ -156,6 +162,7 @@ class P0FixesTest(unittest.TestCase):
         # At least one epoch had B=9 or B=10 -> 72..80 GQA commands > 64 depth!
         self.assertGreaterEqual(rep["execution"]["peak_decode_batch"], 9)
 
+    @unittest.skipUnless(os.getenv("ACE_TEST_GEM5") == "1", "requires SDE and gem5")
     def test_5_overlap_separation_and_strong_cpu_baselines_gem5(self):
         cfg = ROOT / "models/qwen-tiny-cross.json"
         batch = ROOT / "examples/framework/batch.json"

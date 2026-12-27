@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Local host defaults. Auto-selects env_hpc01.sh on hpc01 or env_13950hx.sh on 13950hx.
+# Keep compiler builds and runtime tools on the same SDK and host.
 framework_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -f "$framework_root/scripts/env_hep.sh" ]] && [[ -d "/home/hlx/workspace/ACE" && ! -d "/home/scourgestar/workspace" ]]; then
+    framework_host=hep
     source "$framework_root/scripts/env_hep.sh"
 elif [[ -f "$framework_root/scripts/env_hpc01.sh" ]] && [[ -d "/share/hlx/ACE" && ! -d "/home/scourgestar/workspace" ]]; then
+    framework_host=hpc01
     source "$framework_root/scripts/env_hpc01.sh"
 else
+    framework_host=13950hx
     source "$framework_root/scripts/env_13950hx.sh"
 fi
 export PYTHONPATH="$framework_root/python${PYTHONPATH:+:$PYTHONPATH}"

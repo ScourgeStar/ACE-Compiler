@@ -59,7 +59,7 @@ ACE-Compiler/
 ## Quick Verification
 
 ```bash
-# Offline unit tests (no gem5 required)
+# Offline unit tests in a clean Linux checkout (C/C++, Python, NumPy, no gem5)
 python3 -B -m unittest discover -s tests/framework -p 'test_*.py' -v
 python3 -B -m unittest discover -s tests/refresh -p 'test_*.py' -v
 python3 -B experiments/calibration/test_calibration.py -v
@@ -70,6 +70,7 @@ bash scripts/check_p8.sh --sde           # 28-layer queue and driver validation
 bash scripts/check_p8.sh --o3            # adds a fresh five-arm H128 smoke campaign
 bash scripts/demo_p71.sh                 # two synthetic prompts in SDE
 bash scripts/check_p6.sh  # historical portable checks, P6.1 ELF identity requires its own checkout
-bash scripts/check_framework.sh
+bash scripts/check_framework.sh          # toolchain and SDE
+bash scripts/check_framework.sh --gem5   # also enables ACE_TEST_GEM5 for P0, P2 and P3
 bash scripts/check_calibration.sh
 ```

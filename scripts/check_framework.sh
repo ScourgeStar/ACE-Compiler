@@ -13,6 +13,11 @@ gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -Iinclude \
     runtime/ace_queue.c tests/framework/test_queue.c -o "$work/queue"
 "$work/queue"
 export ACE_TEST_FRAMEWORK=1
+if [[ "${1:-}" == --gem5 ]]; then
+    export ACE_TEST_GEM5=1
+else
+    unset ACE_TEST_GEM5
+fi
 python3 -B -m unittest discover -s tests/framework -p 'test_*.py' -v
 python3 -B tests/cross_request/test_hal.py -v
 python3 -B tests/schedule/test_schedule.py -v

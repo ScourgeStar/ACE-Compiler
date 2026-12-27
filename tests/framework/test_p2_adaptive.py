@@ -4,6 +4,7 @@
   2. Exact gem5 O3 channel routing & NumPy bit-exact verification on 8-layer model
   3. Per-epoch runtime adaptive scheduling (--policy adaptive) across run, replay, and graph audit
 """
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -68,6 +69,7 @@ class P2AdaptiveTest(unittest.TestCase):
         self.assertEqual(ap["layer_skew"], 4)
         self.assertTrue(ap["channel_isolated"])
 
+    @unittest.skipUnless(os.getenv("ACE_TEST_GEM5") == "1", "requires SDE and gem5")
     def test_2_group_granularity_gem5_bit_exact(self):
         cfg_path = self.out / "l8_tiny.json"
         write(cfg_path, L8_TINY_CFG)
@@ -99,6 +101,7 @@ class P2AdaptiveTest(unittest.TestCase):
             g = execution_from_result(bundle, self.out / f"run_{tag}/result.json")
             self.assertEqual(g["count"], rep["execution"]["graph_events"])
 
+    @unittest.skipUnless(os.getenv("ACE_TEST_GEM5") == "1", "requires SDE and gem5")
     def test_3_adaptive_policy_run_and_replay_gem5(self):
         cfg_path = self.out / "l8_tiny.json"
         write(cfg_path, L8_TINY_CFG)

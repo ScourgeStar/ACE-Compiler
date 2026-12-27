@@ -6,6 +6,7 @@ Verifies bit-exact output equality across:
   3) 5-core (4P+1D) Private-L2 on Half-Depth Grouped G=L/2, skew=L/2 (1.0x weight)
      including replay() + roi.measure() + economics.evaluate() integration.
 """
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -47,6 +48,7 @@ def _reqs():
     ]
 
 
+@unittest.skipUnless(os.getenv("ACE_TEST_GEM5") == "1", "requires SDE and gem5")
 class TestP3MultiCore(unittest.TestCase):
     def test_1_shared_1p1d_and_4p_bit_exact_gem5(self):
         with tempfile.TemporaryDirectory(prefix="ace-p3-mt1-") as td:
