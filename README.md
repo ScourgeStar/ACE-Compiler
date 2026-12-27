@@ -12,6 +12,7 @@
 
 ## Documentation
 
+- [ACE Prefill and DIMM-PIM Decode verification, including the three-request example (中文)](docs/VERIFIED_TENSOR.md)
 - [P8 asymmetric calibration, paired controls and optimization handoff](experiments/placement/P8_HANDOFF.md)
 - [Research plan, causal constraints, next measurements and submission targets](docs/RESEARCH_PLAN.md)
 - [P7.1 phase-aware dispatch, raw timing audit and limits of 28-layer projection](experiments/placement/P71_VALIDATION.md)
@@ -57,6 +58,17 @@ ACE-Compiler/
 ```
 
 ## Quick Verification
+
+To inspect the TP4/FFN8 kernels for one 17-row Prefill chunk, use Python 3.11+ from the repository root. The planner uses no SDK, checkpoint or simulator.
+
+```bash
+PYTHONPATH=python python3 -B -m ace_compiler tensor-plan --config models/qwen2.5-7b.json \
+  --tensor-parallel 4 --ffn-tensor-parallel 8 --prefill-threads 8 --valid-rows 17
+bash scripts/check_tensor.sh          # Static checks only
+bash scripts/check_tensor.sh --sde    # Experimental host, nonzero cross-request example
+```
+
+For a saved run, `verify-tensor --bundle BUNDLE --result RESULT_JSON` checks the retained optimized IR, linked functions, dispatch and available ROI counters. See the [workflow and scope](docs/VERIFIED_TENSOR.md) before interpreting the output.
 
 ```bash
 # Offline unit tests in a clean Linux checkout (C/C++, Python, NumPy, no gem5)
