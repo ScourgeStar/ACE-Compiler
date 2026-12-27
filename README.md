@@ -60,6 +60,10 @@ ACE-Compiler/
 
 ```bash
 # Offline unit tests in a clean Linux checkout (C/C++, Python, NumPy, no gem5)
+# For historical P5/P6 identities, use a Git checkout containing commit 1ed41e5.
+# On 13950hx or hepout, use this entry point to load local NumPy and disable SDE/gem5.
+bash scripts/check_framework.sh --offline
+# Or run unittest directly in an environment with NumPy.
 python3 -B -m unittest discover -s tests/framework -p 'test_*.py' -v
 python3 -B -m unittest discover -s tests/refresh -p 'test_*.py' -v
 python3 -B experiments/calibration/test_calibration.py -v

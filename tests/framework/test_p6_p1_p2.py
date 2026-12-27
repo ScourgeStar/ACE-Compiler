@@ -53,8 +53,10 @@ class P6AsyncAndDynamicKTests(unittest.TestCase):
             self.assertEqual(rep["reference"]["max_abs_kv"], 0.0)
             self.assertLessEqual(rep["reference"]["max_abs_logits"], 1e-5)
 
-    @unittest.skipUnless((ROOT/"build/ace-framework/tools/ace-opt/ace-opt").is_file()
-                         or os.getenv("ACE_TEST_FRAMEWORK") == "1", "requires ACE compiler")
+    @unittest.skipUnless(os.getenv("ACE_TEST_FRAMEWORK") == "1" or
+                         ((ROOT/"build/ace-framework/tools/ace-opt/ace-opt").is_file()
+                          and os.getenv("ACE_MLIR_TRANSLATE") and os.getenv("ACE_LLC")),
+                         "requires ace-opt, MLIR and LLVM")
     def test_runtime_dynamic_k_eff_host_equivalence(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

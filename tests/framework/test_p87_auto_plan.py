@@ -106,8 +106,10 @@ class AutoPlanAlgebraTests(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(OPT.exists(), "requires ace-opt")
 class LiveAutoPlanCodegenTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("ACE_TEST_FRAMEWORK") == "1" or
+                         (OPT.is_file() and os.getenv("ACE_MLIR_TRANSLATE") and os.getenv("ACE_LLC")),
+                         "requires ace-opt, MLIR and LLVM")
     def test_mlir_lowers_compact_112kib_apack_and_per_proj_k_splits(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)

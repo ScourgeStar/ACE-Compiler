@@ -2,8 +2,15 @@
 # Build the compiler and run functional tests. Opt into gem5 with --gem5.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-case "${1:-}" in ""|--gem5) ;; *) echo "Usage: bash scripts/check_framework.sh [--gem5]" >&2; exit 2 ;; esac
+case "${1:-}" in ""|--offline|--gem5) ;; *) echo "Usage: bash scripts/check_framework.sh [--offline|--gem5]" >&2; exit 2 ;; esac
 source scripts/framework_env.sh
+if [[ "${1:-}" == --offline ]]; then
+    # Load local Python dependencies but never inherit a simulator opt-in.
+    unset ACE_SDE ACE_MLIR_TRANSLATE ACE_LLC ACE_LIVE_BUNDLE ACE_REPLAY_BUNDLE
+    for flag in "${!ACE_TEST_@}"; do unset "$flag"; done
+    python3 -c 'import numpy' || { echo "Install NumPy for the numerical reference." >&2; exit 1; }
+    exec python3 -B -m unittest discover -s tests/framework -p 'test_*.py' -v
+fi
 export ACE_COMPILER_BUILD_DIR="$PWD/build/ace-framework"
 export ACE_OPT="$ACE_COMPILER_BUILD_DIR/tools/ace-opt/ace-opt"
 bash scripts/build_ace_compiler.sh

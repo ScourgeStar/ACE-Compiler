@@ -18,6 +18,9 @@ from ace_compiler.weights import normalize_config
 ACE_OPT = Path(os.getenv("ACE_OPT", ROOT / "build/ace-framework/tools/ace-opt/ace-opt"))
 
 
+@unittest.skipUnless(os.getenv("ACE_TEST_FRAMEWORK") == "1" or
+                     (ACE_OPT.is_file() and os.getenv("ACE_MLIR_TRANSLATE") and os.getenv("ACE_LLC")),
+                     "requires ace-opt, MLIR and LLVM")
 class GraphTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
