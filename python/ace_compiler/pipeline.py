@@ -7,9 +7,11 @@ import re
 import subprocess
 import tempfile
 
+from .auto_plan import DEFAULT_L2_BYTES
 from .emit_model_mlir import emit_header, emit_kernel_func
 from .graph import graph_header, read_graph
 from .placement import compile_adaptive_policy
+from .stage_profile import compute_candidate3b_k_block
 
 
 _CHUNK = 64
@@ -156,7 +158,15 @@ def _header(plan):
     return "\n".join(lines)
 
 
-def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, deployment=None) -> dict:
+def _access_profile_flag(l2_bytes):
+    flag = "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true"
+    if l2_bytes != DEFAULT_L2_BYTES:
+        flag += f" l2-bytes={l2_bytes}"
+    return flag
+
+
+def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, deployment=None,
+                    l2_bytes=DEFAULT_L2_BYTES) -> dict:
     """Compile normalized cfg into an existing directory and return its verified plan.
 
     Source scripts/env_13950hx.sh or set ACE_MLIR_TRANSLATE and ACE_LLC first.
@@ -175,7 +185,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
         subprocess.run([
             ace_opt, build / "model.mlir", "--ace-ddr-pim-partition=" + options,
             "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion", "--ace-schedule-prefetch",
-            "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
+            _access_profile_flag(l2_bytes),
             "-o", build / "opt.mlir"], check=True)
         plan = _parse_plan(cfg, (build / "opt.mlir").read_text(encoding="utf-8"), placement)
         if deployment is None:
@@ -227,24 +237,11 @@ def _emit_tail_func(name, m, n, k, plan, *, has_bias=False, has_residual=False,
     nb = 2
     n_panels = n // 32
     k_pairs = k // 2
-    # Candidate 3B: L2-capacity-aware K-blocking (512 KiB private L2, n_block=256).
-    # Keeps aPack + C_blk + streaming W panel comfortably below 512 KiB while
-    # eliminating redundant C reloads (e.g. O_proj 1 K-block, QKV/Down 2 K-blocks).
+    # Use the same legacy selector as the analytical fallback. Auto plans
+    # provide an explicit K block for each projection.
     a_cols = (mb + 1) if (mb & (mb - 1)) == 0 else mb
     apack_per_k = 32 * a_cols
-    if (apack_per_k + 64) * k <= 320 * 1024:
-        k_blk = k
-    else:
-        max_k = ((188 * 1024) // apack_per_k) & ~31
-        max_k = max(512, min(k, max_k))
-        if is_kv_proj:
-            cands = [d for d in range(max_k, 31, -32) if k % d == 0]
-            k_blk = cands[0] if cands else k
-        else:
-            cands = [d for d in range(max_k, max(512, max_k * 3 // 4) - 1, -32) if k % d == 0]
-            k_blk = cands[0] if cands else max_k
-    if k_blk % 2:
-        k_blk = k
+    k_blk = compute_candidate3b_k_block(m, k, is_kv_proj=is_kv_proj)
     # For one 16-row tile there is no reuse of W across row tiles. When the
     # entire padded A pack fits half the 512 KiB L2, try streaming W once
     # and keeping C in tiles across the full reduction. This skips the N
@@ -359,7 +356,8 @@ def _tail_header(cfg, tail_ms):
     return "\n".join(lines)
 
 
-def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix, *, n_block=None):
+def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix, *, n_block=None,
+                             l2_bytes=DEFAULT_L2_BYTES, align_apack=False):
     """Lower one seven-projection Prefill variant using the bundle's schedule."""
     mlir = build / f"{stem}.mlir"
     opt = build / f"{stem}.opt.mlir"
@@ -367,21 +365,33 @@ def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix, *, n_blo
     ll = build / f"{stem}.ll"
     obj = build / f"{stem}.o"
     mlir.write_text("module {\n" + "\n".join(funcs) + "}\n", encoding="utf-8")
+    blocking = [] if n_block is None else [f"n-block={n_block}"]
+    if align_apack:
+        blocking.append("align-apack=true")
     subprocess.run([
         ace_opt, mlir,
-        ("--ace-prefill-tile-blocking" if n_block is None
-         else f"--ace-prefill-tile-blocking=n-block={n_block}"),
+        "--ace-prefill-tile-blocking" + ("=" + " ".join(blocking) if blocking else ""),
         "--ace-kv-layout-fusion",
         "--ace-schedule-prefetch=prefetch-dist=16",
-        "--ace-emit-access-profile=ddr-channels=4 emit-schedule-plan=true",
+        _access_profile_flag(l2_bytes),
         "-o", opt], check=True)
     subprocess.run([ace_opt, opt, "--convert-ace-to-llvm", "-o", llvm], check=True)
     subprocess.run([os.environ["ACE_MLIR_TRANSLATE"], "--mlir-to-llvmir", llvm, "-o", ll], check=True)
-    _verify_callbacks(ll.read_text(encoding="utf-8"), plan, prefix)
+    llvm_ir = ll.read_text(encoding="utf-8")
+    _verify_callbacks(llvm_ir, plan, prefix)
+    if align_apack:
+        functions = re.findall(r"^define void @(" + re.escape(prefix) + r"_\w+_proj)\((.*?)^\}",
+                               llvm_ir, re.M | re.S)
+        for name, body in functions:
+            if not re.search(r"\balloca bfloat, .*\balign 64\b", body):
+                raise ValueError(f"lost 64-byte activation pack alignment in LLVM @{name}")
     subprocess.run([
         os.environ["ACE_LLC"], "-O=3", "-mtriple=x86_64-unknown-linux-gnu",
         "-mattr=+acev1,+avx10.2", "-verify-machineinstrs", "-filetype=obj",
         ll, "-o", obj], check=True)
+    with obj.open("rb") as f:
+        if f.read(4) != b"\x7fELF":
+            raise ValueError(f"expected ELF object for {stem}")
     return obj
 
 

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 
+from .auto_plan import AUTO_PLAN_MODES, DEFAULT_L2_BYTES
 from .framework import (GEM5, GUEST_GIB, MAX_TICKS, OPT, apply_head_layout, build,
                         fit_replicas, open_bundle, prepare_batch, read, run)
 from .prefill import apply_ffn_grid_layout
@@ -31,8 +32,23 @@ def main():
                                help="try wider ACE tiles over adjacent shared 32-column weight panels")
     compile_model.add_argument("--tensor-prefer-single-k", action="store_true",
                                help="try one reduction if the local M16 padded activation pack fits 256 KiB")
-    compile_model.add_argument("--tensor-auto-plan", action="store_true",
+    compile_model.add_argument("--tensor-auto-plan", nargs="?", const="auto", default=False,
+                               choices=AUTO_PLAN_MODES,
                                help="automatically select per-projection odd-stride aPack, N-block and K-block")
+    compile_model.add_argument("--tensor-l2-bytes", type=int,
+                               help="private L2 capacity in bytes for auto planning and gem5")
+    compile_model.add_argument("--tensor-align-apack", action="store_true",
+                               help="request 64-byte alignment of tensor activation scratch buffers")
+    explain = actions.add_parser("tensor-plan", help="explain static work for one Prefill layer")
+    explain.add_argument("--config", type=Path, required=True)
+    explain.add_argument("--tensor-parallel", type=int, choices=(2, 4), default=4)
+    explain.add_argument("--ffn-tensor-parallel", type=int, choices=(2, 4, 8))
+    explain.add_argument("--prefill-threads", type=int, choices=(2, 4, 8))
+    explain.add_argument("--valid-rows", type=int, help="one chunk of 1 to 64 rows, omit for all buckets")
+    explain.add_argument("--tensor-auto-plan", choices=AUTO_PLAN_MODES, default="auto")
+    explain.add_argument("--tensor-l2-bytes", type=int, default=DEFAULT_L2_BYTES)
+    audit = actions.add_parser("verify-tensor", help="verify a retained automatic or aligned tensor build")
+    audit.add_argument("--bundle", type=Path, required=True)
     compile_model.add_argument("--deployment", type=Path, help="bind a JSON plan created by recommend")
     compile_model.add_argument("--decode-micro-batch", type=int, default=0,
                                help="issue ready independent decoders in groups per dedicated dispatch")
@@ -229,7 +245,21 @@ def main():
                 parser.error("replica budget and benefits require --placement selective")
             benefits = read(a.benefits) if a.benefits else None
             gs = "half" if a.group_size == "half" else int(a.group_size)
-        if a.action == "build":
+        if a.action == "verify-tensor":
+            cfg, compiled, manifest = open_bundle(a.bundle)
+            if "tensor_lowering" not in compiled:
+                parser.error("this build has no verified tensor lowering receipt")
+            response = dict(model=cfg["model_name"], source=manifest["source"],
+                            l2_bytes=compiled["stage_profile"]["l2_capacity_bytes"],
+                            mode=compiled.get("tensor_auto_plan", {}).get("mode", "manual"),
+                            lowering=compiled["tensor_lowering"])
+        elif a.action == "tensor-plan":
+            from .tensor_schedule import explain_tensor_plan
+            response = explain_tensor_plan(normalize_config(read(a.config)), a.tensor_parallel,
+                                           a.ffn_tensor_parallel, mode=a.tensor_auto_plan,
+                                           l2_bytes=a.tensor_l2_bytes, prefill_threads=a.prefill_threads,
+                                           valid_rows=a.valid_rows)
+        elif a.action == "build":
             if not a.config and not a.model:
                 parser.error("build requires --model or --config (synthetic weights)")
             if a.deployment and a.pim_lm_head:
@@ -246,7 +276,8 @@ def main():
                              tensor_n_block=a.tensor_n_block,
                              tensor_prefer_single_k=a.tensor_prefer_single_k,
                              tensor_movement_timing=a.tensor_movement_timing,
-                             tensor_auto_plan=a.tensor_auto_plan)
+                             tensor_auto_plan=a.tensor_auto_plan, tensor_l2_bytes=a.tensor_l2_bytes,
+                             tensor_align_apack=a.tensor_align_apack)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             if a.pim_lm_head and (a.placement != "shared" or not a.fast_runtime or cfg["vocab_size"] % 32):

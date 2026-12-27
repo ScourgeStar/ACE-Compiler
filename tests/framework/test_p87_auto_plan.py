@@ -23,12 +23,12 @@ PLAN = dict(prefill_channel_mask=15, pim_channel_mask=15, pipeline_mode=1)
 
 
 class AutoPlanAlgebraTests(unittest.TestCase):
-    def test_odd_cache_set_stride_across_all_row_tiles(self):
+    def test_odd_stride_period_across_row_tiles(self):
         for mb, expected_cols, expected_pad in ((1, 1, False), (2, 3, True), (4, 5, True)):
             cols, pad = odd_apack_cols(mb)
             self.assertEqual((cols, pad), (expected_cols, expected_pad))
-            # Must be coprime with 2^10 = 1024 sets so consecutive K-pairs visit all L1D/L2 sets
-            self.assertEqual(math.gcd(cols, 1024), 1)
+            # Arithmetic period only. The 512 KiB, 16-way, 64 B private L2 has 512 sets.
+            self.assertEqual(math.gcd(cols, 512), 1)
 
     def test_repack_vs_partial_c_analytic_boundary(self):
         # Candidate-3B K_b=3008 on 7B M16 Gate (n=2368, k=3584): repack cost >> partial-C -> n_block=0

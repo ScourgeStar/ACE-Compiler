@@ -3,7 +3,7 @@ from pathlib import Path
 import struct
 
 from .dispatch import DispatchAudit, set_phase_policy
-from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, apply_head_layout, check_device, check_slice, digest,
+from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, apply_head_layout, apply_tensor_l2, check_device, check_slice, digest,
                         graph_events, launch, open_bundle, prepare_batch, read, require,
                         serial_epoch, write)
 from .requests import decode_tokens, normalize_requests
@@ -331,6 +331,7 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
         if scheduler_policy == "compiler-permuted":
             layout["scheduler_perm_shift"] = int(scheduler_perm_shift)
     if engine == "gem5":
+        apply_tensor_l2(layout, plan, private_l2)
         require(manifest["doorbell_va"] == WIDE_DOORBELL, "rebuild with wide MMIO for replay")
         require(requests[-1]["arrival_ns"]*1000 < max_ticks, "arrival exceeds gem5 ROI tick limit")
         layout.update(doorbell_va=manifest["doorbell_va"], pim_detail=pim_detail)

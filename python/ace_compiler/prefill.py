@@ -1,6 +1,6 @@
 """Compiled Prefill sharding contract and derived work, independent of DDR placement."""
 
-from .tensor_kernels import validate_tensor_grid
+from .auto_plan import validate_tensor_grid
 
 
 def tensor_plan(cfg, tp):

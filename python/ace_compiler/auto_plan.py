@@ -1,32 +1,17 @@
-"""Hardware-parameterized per-projection ACE Prefill synthesis (paper-v1.0-freeze).
+"""Synthesize a schedule for each local ACE panel32 projection.
 
-Synthesizes per-projection `(a_pack_cols, k_block, n_block)` over single-copy shared
-`panel32` weights from explicit cache/ISA parameters `(l2_bytes, l2_ways, line_bytes,
-panel_cols)` and tensor shard shapes `(m, n, k, active_workers)`:
-
-  1. Parity-Preserving Compact Scratchpad Stride (`odd_apack_cols`):
-     Selects minimal odd 64B-line stride `c_A*(mb) = 2*(mb // 2) + 1` in `{1, 3, 5}`
-     so `gcd(c_A*, 2^s) == 1` (100% power-of-two cache-set coverage) without inflating
-     `mb == 1` (`m == 16`) to an even 2-line stride.
-  2. L2-Headroom Reduction Span (`base_segmented_k_block`):
-     Bounds active per-K operand sweep (`dom_rate = max(32 * c_A*, 2 * panel_cols)` plus
-     one streamed `panel32` of `2 * panel_cols` B/K) within `5 / l2_ways` of private L2
-     for single-pass `K`, or caps the dominant operand stream within `3 / l2_ways` of L2
-     minus a 64-line hardware-prefetch guardband (with divisor alignment for fused KV
-     epilogues) to prevent 8-core barrier skew amplification.
-  3. Closed-Form Repack-vs-Partial-Sum Phase Selection (`choose_n_block`):
-     Compares extra activation repack bytes `Delta_repack = (R - 1) * K * (2*m + 32*c_A*)`
-     against maximum saved FP32 partial-sum round-trip bytes `Delta_partial_c = (S_k - 1) * 8*m*n`,
-     enabling outer `N_b` striping iff `S_k > 1`, `n > N_b`, `not is_kv_proj`, and
-     `eta = Delta_repack / Delta_partial_c < 1`.
+With BF16 inputs and FP32 partials, reserve fractions of a nominal L2
+capacity for K blocking. Odd 64-byte slot strides have long periods under
+simple modulo indexing. Neither the occupied cache sets nor hits follow
+from this stride alone. The strip decision compares a padded address-span
+estimate with a partial-C upper bound. Report useful traffic separately.
 """
 from __future__ import annotations
 
-import math
-
 AUTO_PLAN_MODES = ("auto", "n0_odd", "qkv_single_odd", "all_single_odd")
 DEFAULT_L2_BYTES = 512 * 1024
-DEFAULT_L2_WAYS = 8
+L2_BUDGET_DIVISOR = 8  # Empirical budget fractions, independent of hardware associativity.
+DEFAULT_L2_WAYS = L2_BUDGET_DIVISOR  # v2 Python API alias only
 DEFAULT_LINE_BYTES = 64
 DEFAULT_PANEL_COLS = 32
 DEFAULT_PREFETCH_GUARD_LINES = 64
@@ -35,6 +20,39 @@ DEFAULT_N_STRIP = 256
 # Optional ablation cap for `qkv_single_odd`: 96 * C_L2 (48 MiB at 512 KiB L2)
 # separates 4-worker Q/K/V sweeps (<= 24.5 MiB) from 8-worker FFN sweeps (129.5 MiB).
 CHIP_SINGLE_K_L2_MULTIPLIER = 96
+
+
+def validate_l2_bytes(value: int) -> int:
+    """One or more 16-way sets of 64-byte lines, representable by the MLIR option."""
+    if type(value) is not int or not 1024 <= value < 2**32 or value & (value - 1):
+        raise ValueError("tensor L2 capacity must be a power of two in [1024, 2**32) bytes")
+    return value
+
+
+def tensor_target(mode: str | None, l2_bytes: int | None, movement_timing: bool) -> int:
+    if l2_bytes is None:
+        return DEFAULT_L2_BYTES
+    if not mode:
+        raise ValueError("tensor_l2_bytes requires tensor_auto_plan")
+    if movement_timing and l2_bytes != DEFAULT_L2_BYTES:
+        raise ValueError("movement timing is calibrated for 512 KiB private L2 only")
+    return validate_l2_bytes(l2_bytes)
+
+
+def validate_tensor_grid(cfg: dict, tp: int, ffn_tp: int | None = None) -> None:
+    """Reject shards that split a GQA group or a VNNI2 output panel."""
+    if type(tp) is not int or tp not in (2, 4):
+        raise ValueError("tensor parallelism requires 2 or 4 shards")
+    ftp = tp if ffn_tp is None else ffn_tp
+    if type(ftp) is not int or ftp not in (2, 4, 8) or ftp < tp or ftp % tp:
+        raise ValueError("FFN tensor parallelism must be 2, 4 or 8 and a multiple of tensor_parallel")
+    q, kv, h = cfg["num_attention_heads"], cfg["num_key_value_heads"], cfg["head_dim"]
+    if (kv <= 0 or kv % tp or q < kv or q % kv or h <= 0 or h % 2
+            or q * h != cfg["hidden_size"]):
+        raise ValueError("tensor parallelism requires whole GQA groups on each shard")
+    if (any(w <= 0 or w % (32 * tp) for w in (cfg["hidden_size"], kv * h))
+            or cfg["intermediate_size"] <= 0 or cfg["intermediate_size"] % (32 * ftp)):
+        raise ValueError("D, KV and FFN widths per tensor shard must be divisible by 32")
 
 
 def normalize_auto_mode(mode: bool | str) -> str | None:
@@ -49,10 +67,10 @@ def normalize_auto_mode(mode: bool | str) -> str | None:
 
 def odd_apack_cols(mb: int) -> tuple[int, bool]:
     """Return `(a_pack_cols, anti_alias_pad_attr)` guaranteeing `gcd(c_A*, 2^s) == 1`."""
-    if mb not in (1, 2, 4):
+    if type(mb) is not int or mb not in (1, 2, 4):
         raise ValueError(f"expected mb in (1, 2, 4), got {mb}")
     if mb == 1:
-        # mb=1 is already odd (1 * 64B stride visits 100% of power-of-two cache sets).
+        # One live slot already gives an odd stride.
         return 1, False
     # mb in (2, 4) are even powers of two; +1 shifts to minimal odd (3 or 5).
     return mb + 1, True
@@ -64,21 +82,33 @@ def base_segmented_k_block(
     *,
     is_kv_proj: bool = False,
     l2_bytes: int = DEFAULT_L2_BYTES,
-    l2_ways: int = DEFAULT_L2_WAYS,
+    budget_divisor: int = L2_BUDGET_DIVISOR,
     line_bytes: int = DEFAULT_LINE_BYTES,
     panel_cols: int = DEFAULT_PANEL_COLS,
+    l2_ways: int | None = None,
 ) -> int:
-    """Hardware-parameterized L2-headroom K-block selector."""
+    """Select a reduction block from an L2 budget and the panel32 ABI."""
+    validate_l2_bytes(l2_bytes)
+    if l2_ways is not None:  # Preserve the old keyword's budget semantics.
+        if budget_divisor != L2_BUDGET_DIVISOR and budget_divisor != l2_ways:
+            raise ValueError("conflicting budget_divisor and legacy l2_ways")
+        budget_divisor = l2_ways
+    if type(m) is not int or m not in (16, 32, 64) or type(k) is not int or k <= 0 or k % 32:
+        raise ValueError("expected M in (16, 32, 64) and positive 32-aligned K")
+    if (type(budget_divisor) is not int or budget_divisor <= 0 or
+            type(line_bytes) is not int or type(panel_cols) is not int or
+            (line_bytes, panel_cols) != (DEFAULT_LINE_BYTES, DEFAULT_PANEL_COLS)):
+        raise ValueError("expected a positive L2 budget divisor and 64-byte panel32 slots")
     mb = m // 16
     a_cols, _ = odd_apack_cols(mb)
     apack_rate = (line_bytes // 2) * a_cols   # 32 * c_A* bytes per K-step
     panel_rate = 2 * panel_cols               # 64 bytes per K-step for one BF16 panel32
     dom_rate = max(apack_rate, panel_rate)
 
-    way_bytes = l2_bytes // l2_ways
-    single_pass_budget = 5 * way_bytes        # 5 of 8 L2 ways for active dominant + panel sweep
-    guard_bytes = min(way_bytes // 2, DEFAULT_PREFETCH_GUARD_LINES * line_bytes)
-    segmented_dom_budget = max(way_bytes, 3 * way_bytes - guard_bytes)
+    unit = l2_bytes // budget_divisor
+    single_pass_budget = 5 * unit
+    guard_bytes = min(unit // 2, DEFAULT_PREFETCH_GUARD_LINES * line_bytes)
+    segmented_dom_budget = max(unit, 3 * unit - guard_bytes)
 
     if (dom_rate + panel_rate) * k <= single_pass_budget:
         k_blk = k
@@ -108,26 +138,38 @@ def choose_n_block(
     is_kv_proj: bool = False,
     strip_width: int = DEFAULT_N_STRIP,
 ) -> tuple[int, dict]:
-    """Closed-form Repack-vs-Partial-C phase selection for outer output-stationary N striping."""
-    k_splits = math.ceil(k / k_blk)
+    """Compare extra scan + padded pack span with the largest possible partial-C saving.
+
+    Keep the v2 field repack_extra_bytes as an alias for the span score.
+    Counts are per worker and refer to a *candidate* outer strip.
+    """
+    if (any(type(x) is not int or x <= 0 for x in (m, n, k, k_blk, a_cols, strip_width))
+            or m % 16 or n % 32 or k % 32 or k_blk % 32 or k_blk > k
+            or a_cols < m // 16 or strip_width % 32):
+        raise ValueError("expected a complete BF16 panel32 grid for the N-strip decision")
+    k_splits = (k + k_blk - 1) // k_blk
     if is_kv_proj or k_splits <= 1 or n <= strip_width:
         return 0, {
             "k_splits": k_splits,
             "candidate_strips": 1,
             "repack_extra_bytes": 0,
+            "repack_span_bytes": 0,
+            "repack_payload_bytes": 0,
             "partial_c_saved_bytes": 0,
             "eta_repack_over_partial_c": 0.0,
             "rule": "single_k_or_narrow_n_or_fused_epilogue",
         }
-    strips = math.ceil(n / strip_width)
+    strips = (n + strip_width - 1) // strip_width
     repack_extra = (strips - 1) * (2 * m * k + 32 * a_cols * k)
     partial_c_saved = (k_splits - 1) * 8 * m * n
-    eta = repack_extra / partial_c_saved if partial_c_saved > 0 else float("inf")
+    eta = repack_extra / partial_c_saved
     use_strip = partial_c_saved > repack_extra
     return (strip_width if use_strip else 0), {
         "k_splits": k_splits,
         "candidate_strips": strips,
         "repack_extra_bytes": repack_extra,
+        "repack_span_bytes": repack_extra,
+        "repack_payload_bytes": (strips - 1) * 4 * m * k,
         "partial_c_saved_bytes": partial_c_saved,
         "eta_repack_over_partial_c": round(eta, 6),
         "rule": "partial_c_gt_repack" if use_strip else "repack_ge_partial_c_disable_n_strip",
@@ -149,6 +191,8 @@ def select_projection_plan(
     norm_mode = normalize_auto_mode(mode)
     if norm_mode is None:
         raise ValueError("select_projection_plan requires an active auto_plan mode")
+    if type(active_workers) is not int or active_workers <= 0:
+        raise ValueError("expected a positive tensor degree")
     mb = m // 16
     a_cols, anti_alias_pad = odd_apack_cols(mb)
     compact_apack_full = 32 * a_cols * k
@@ -156,7 +200,7 @@ def select_projection_plan(
     chip_weight_sweep = active_workers * weight_bytes_per_worker
 
     k_blk = base_segmented_k_block(m, k, is_kv_proj=is_kv_proj, l2_bytes=l2_bytes)
-    k_rule = "l2_headroom_segmented"
+    k_rule = "l2_headroom_segmented" if k_blk < k else "l2_headroom_full_k"
 
     if m == 16 and compact_apack_full <= l2_bytes // 2:
         eff_policy = "n0_odd" if norm_mode == "auto" else norm_mode
@@ -169,10 +213,14 @@ def select_projection_plan(
                 k_rule = "m16_low_fanout_full_k"
             else:
                 k_rule = "m16_high_fanout_keep_k_split"
-        elif eff_policy == "n0_odd":
+        elif eff_policy == "n0_odd" and k_blk < k:
             k_rule = "m16_l2_headroom_keep_k_split"
 
     n_blk, n_meta = choose_n_block(m, n, k, k_blk, a_cols, is_kv_proj=is_kv_proj)
+    if norm_mode != "auto" and n_blk:
+        # Keep K-only ablations free of N striping, even on atypical shapes.
+        n_blk = 0
+        n_meta["rule"] = "ablation_force_n0"
     return {
         "projection": proj_name,
         "local_m": m,
@@ -202,6 +250,7 @@ def plan_tensor_projections(
     norm_mode = normalize_auto_mode(mode)
     if norm_mode is None:
         raise ValueError("plan_tensor_projections requires an active mode")
+    validate_tensor_grid(cfg, tp, ffn_tp)
     ftp = tp if ffn_tp is None else ffn_tp
     d, f = cfg["hidden_size"], cfg["intermediate_size"]
     kv = cfg["num_key_value_heads"] * cfg["head_dim"]
@@ -231,7 +280,8 @@ def plan_tensor_projections(
             )
         by_m[str(local_m)] = proj_map
     return {
-        "version": 2,
+        "version": 3,
+        "l2_budget_divisor": L2_BUDGET_DIVISOR,
         "mode": norm_mode,
         "l2_bytes": l2_bytes,
         "tp_attn": tp,

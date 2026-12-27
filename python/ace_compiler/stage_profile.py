@@ -82,7 +82,7 @@ FIELD_PROVENANCE_TABLE = [
 
 
 def compute_candidate3b_k_block(m: int, k: int, *, is_kv_proj: bool = False) -> int:
-    """Mirror of Candidate-3B L2-capacity-aware K-blocking in pipeline._emit_tail_func."""
+    """Legacy 512 KiB K-blocking shared by the emitter and analytical fallback."""
     mb = m // 16
     a_cols = (mb + 1) if (mb & (mb - 1)) == 0 else mb
     apack_per_k = 32 * a_cols
@@ -148,36 +148,47 @@ def _stage_movement(stage: dict) -> dict:
     return {key: value * stage["workers"] for key, value in totals.items()}
 
 
-def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = False) -> dict[str, dict]:
-    """Parse per-projection `ace.access_profile` and tile-blocking attributes from `opt.mlir`."""
+def mlir_projection_functions(opt_mlir_text: str):
+    """Read the canonical ace-opt function format, preserving duplicate symbols."""
     funcs = re.findall(r"func\.func\s+@(\w+)\s*\((.*?)\n  \}", opt_mlir_text, re.S)
     if not funcs:
         raise ValueError("no func.func definitions found in opt.mlir")
+    return funcs
+
+
+def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = False) -> dict[str, dict]:
+    """Parse per-projection `ace.access_profile` and tile-blocking attributes from `opt.mlir`."""
     parsed: dict[str, dict] = {}
-    for fname, body in funcs:
-        prof_m = re.search(r'"ace\.access_profile"\(\)\s*<\{([^}]+)\}>', body)
-        if not prof_m:
-            raise ValueError(f"missing ace.access_profile op in @{fname}")
-        p_attrs = prof_m.group(1)
+    for fname, func in mlir_projection_functions(opt_mlir_text):
+        profiles = re.findall(r'"ace\.access_profile"\(\)\s*<\{([^}]+)\}>', func)
+        if len(profiles) != 1:
+            raise ValueError(f"expected one ace.access_profile op in @{fname}")
+        p_attrs = profiles[0]
+        # Nested snake loops may also carry ace.k_block. Read the stage
+        # attributes so a missing or stale stage value is observable.
+        stages = re.findall(r"\}\)\s*\{([^{}]*\bace\.shape_m\b[^{}]*)\}\s*:\s*\(\)\s*->\s*\(\)", func)
+        if require_movement and len(stages) != 1:
+            raise ValueError(f"expected one hetero stage in @{fname}")
+        body = stages[0] if len(stages) == 1 else func
         m = _int_attr(body, "ace.shape_m")
         n = _int_attr(body, "ace.shape_n")
         k = _int_attr(body, "ace.shape_k")
         k_blk = _int_attr(body, "ace.k_block", None if require_movement else k)
-        has_n_blk = re.search(r"\bace\.n_block\s*=\s*(\d+)\b", body) is not None
-        n_blk = _int_attr(body, "ace.n_block", n) if has_n_blk else n
-        if require_movement and (not 0 < k_blk <= k or k_blk % 2 or not 0 < n_blk <= n):
+        has_n_blk = re.search(r"\bace\.n_block\b", body) is not None
+        n_blk = _int_attr(body, "ace.n_block") if has_n_blk else n
+        if not 0 < k_blk <= k or k_blk % 2 or not 0 < n_blk <= n:
             raise ValueError(f"invalid block size in @{fname}")
         k_splits = _int_attr(body, "ace.k_splits", None if require_movement else max(1, (k + k_blk - 1) // k_blk))
         n_blocks = _int_attr(body, "ace.n_blocks", None if require_movement else max(1, (n + n_blk - 1) // n_blk))
         mb = _int_attr(body, "ace.tile_m_blocks", None if require_movement else max(1, m // 16))
         nb = _int_attr(body, "ace.tile_n_blocks", None if require_movement else 2)
-        anti_pad = bool(_int_attr(body, "ace.anti_alias_pad", 1))
+        anti_pad = bool(_int_attr(body, "ace.anti_alias_pad", None if require_movement else 1))
         a_cols = (mb + 1) if (anti_pad and (mb & (mb - 1)) == 0) else mb
         default_apack = (k_blk // 2) * a_cols * 32 * 2
-        apack_bytes = _int_attr(body, "ace.apack_bytes", default_apack)
+        apack_bytes = _int_attr(body, "ace.apack_bytes", None if require_movement else default_apack)
         apack_repacks = _int_attr(body, "ace.apack_repacks", None if require_movement else (n_blocks if has_n_blk else 1))
         default_ws = apack_bytes + (mb * 16) * min(n, n_blk) * 4 + (nb * 16) * k_blk * 2
-        l2_ws = _int_attr(body, "ace.l2_working_set_bytes", default_ws)
+        l2_ws = _int_attr(body, "ace.l2_working_set_bytes", None if require_movement else default_ws)
 
         rd_bytes = _int_attr(p_attrs, "dram_read_bytes")
         wr_bytes = _int_attr(p_attrs, "dram_write_bytes")
@@ -185,11 +196,12 @@ def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = F
         log_wr = _int_attr(body, "ace.logical_write_bytes", None if require_movement else wr_bytes)
 
         short = fname.rsplit("_", 2)[-2] if fname.endswith("_proj") else fname
+        if short in parsed:
+            raise ValueError(f"duplicate projection {short} in opt.mlir")
         if require_movement:
-            if short in parsed:
-                raise ValueError(f"duplicate projection {short} in opt.mlir")
             if (min(m, n, k, mb, log_rd, log_wr) <= 0 or m != 16 * mb or nb not in (2, 4, 8) or mb * nb > 8
                     or n % (16 * nb) or n_blk % (16 * nb) or k % 2
+                    or apack_bytes != default_apack or l2_ws != default_ws
                     or k_splits != (k + k_blk - 1) // k_blk
                     or n_blocks != (n + n_blk - 1) // n_blk or apack_repacks != n_blocks):
                 raise ValueError(f"inconsistent MLIR movement counts or grid in @{fname}")

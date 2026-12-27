@@ -1,35 +1,25 @@
 """ACE Prefill kernels for a row group of tensor-parallel workers."""
 
+import hashlib
+import json
 from pathlib import Path
 import tempfile
 
-from .auto_plan import normalize_auto_mode, plan_tensor_projections
+from .auto_plan import (normalize_auto_mode, plan_tensor_projections, tensor_target,
+                        validate_tensor_grid)
+from .tensor_schedule import verify_tensor_lowering
 from .pipeline import _compile_prefill_variant, _emit_tail_func
 from .movement import movement_profile
-from .stage_profile import (build_compiled_stage_profile, emit_stage_profile_header,
+from .stage_profile import (BUCKET_ROWS, build_compiled_stage_profile, emit_stage_profile_header,
                             parse_mlir_access_profiles)
 
 
-_ROWS = (16, 32, 64)
+_ROWS = BUCKET_ROWS
+_ARTIFACTS = ("tensor_kernels.h", "stage_profile.h",
+              *(f"tensor_m{m}{suffix}" for m in _ROWS for suffix in (".opt.mlir", ".o")))
 _QKV = ("q", "k", "v")
 _COLUMNS = (*_QKV, "gate", "up")
 _PARTIALS = ("o", "down")
-
-
-def validate_tensor_grid(cfg: dict, tp: int, ffn_tp: int | None = None) -> None:
-    """Reject shards that split a GQA group or a VNNI2 output panel."""
-    if type(tp) is not int or tp not in (2, 4):
-        raise ValueError("tensor parallelism requires 2 or 4 shards")
-    ftp = tp if ffn_tp is None else ffn_tp
-    if type(ftp) is not int or ftp not in (2, 4, 8) or ftp < tp or ftp % tp:
-        raise ValueError("FFN tensor parallelism must be 2, 4 or 8 and a multiple of tensor_parallel")
-    q, kv, h = cfg["num_attention_heads"], cfg["num_key_value_heads"], cfg["head_dim"]
-    if (kv <= 0 or kv % tp or q < kv or q % kv or h <= 0 or h % 2
-            or q * h != cfg["hidden_size"]):
-        raise ValueError("tensor parallelism requires whole GQA groups on each shard")
-    if (any(w <= 0 or w % (32 * tp) for w in (cfg["hidden_size"], kv * h))
-            or cfg["intermediate_size"] <= 0 or cfg["intermediate_size"] % (32 * ftp)):
-        raise ValueError("D, KV and FFN widths per tensor shard must be divisible by 32")
 
 
 def _tensor_funcs(cfg, m, plan, tp, ffn_tp=None, *, group_panels=False, prefer_single_k=False,
@@ -87,70 +77,123 @@ def _tensor_header(qkv_bias):
     return "\n".join(lines) + "\n"
 
 
+def _profile(cfg, plan, tp, ftp, variants, *, movement_timing, auto_spec, align_apack):
+    target = tensor_target(auto_spec and auto_spec["mode"], auto_spec and auto_spec["l2_bytes"],
+                           movement_timing)
+    if auto_spec is not None or align_apack:
+        verify_tensor_lowering(cfg, plan, tp, ftp, variants, auto_spec=auto_spec,
+                               align_apack=align_apack)
+    profile = build_compiled_stage_profile(
+        cfg, tp=tp, ffn_tp=ftp, prefill_threads=max(2 * tp, ftp),
+        prefill_ch_mask=plan["prefill_channel_mask"], pim_ch_mask=plan["pim_channel_mask"],
+        decode_micro_batch=int(plan.get("decode_micro_batch", 0) or 0),
+        mlir_variants=variants, include_movement=movement_timing, l2_bytes=target)
+    return movement_profile(profile) if movement_timing else profile
+
+
+def _receipt(folder, tp, ftp, align_apack):
+    return dict(version=1, verified_projections=7 * len(_ROWS), profile_threads=max(2 * tp, ftp),
+                apack_alignment_bytes=64 if align_apack else None,
+                sha256={name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
+                        for name in _ARTIFACTS})
+
+
+def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp):
+    """Recheck the retained compiler files in a new tensor bundle without an SDK."""
+    receipt = plan.get("tensor_lowering")
+    auto = plan.get("tensor_auto_plan")
+    if not isinstance(receipt, dict) or (auto is not None and not isinstance(auto, dict)):
+        raise ValueError("missing or malformed tensor lowering receipt")
+    align = receipt.get("apack_alignment_bytes") == 64
+    if not (auto or align):
+        raise ValueError("tensor lowering requires an explicit auto or alignment request")
+    if auto is not None:
+        if any(k in plan for k in ("tensor_n_block", "tensor_prefer_single_k", "tensor_panel32_groups")):
+            raise ValueError("ambiguous manual and automatic tensor plan")
+        expected = plan_tensor_projections(cfg, tp, ftp, mode=auto.get("mode"),
+                                           l2_bytes=auto.get("l2_bytes"))
+        if json.dumps(auto, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("cannot reproduce tensor_auto_plan from the model and target")
+    for name in _ARTIFACTS:
+        if not (bundle / name).is_file():
+            raise ValueError(f"missing tensor artifact {name}")
+    actual = _receipt(bundle, tp, ftp, align)
+    if receipt != actual:
+        raise ValueError("tensor lowering receipt or artifact digest mismatch")
+    variants = {m: (bundle / f"tensor_m{m}.opt.mlir").read_text(encoding="utf-8") for m in _ROWS}
+    recorded = plan.get("stage_profile")
+    if not isinstance(recorded, dict):
+        raise ValueError("missing tensor stage profile")
+    profile = _profile(cfg, plan, tp, ftp, variants, movement_timing=recorded.get("version") == 3,
+                       auto_spec=auto, align_apack=align)
+    if (profile != recorded or
+            (bundle / "stage_profile.h").read_text(encoding="utf-8") != emit_stage_profile_header(profile)
+            or (bundle / "tensor_kernels.h").read_text(encoding="utf-8") != _tensor_header(cfg["qkv_bias"])):
+        raise ValueError("tensor stage profile or generated headers disagree with lowering")
+    return actual
+
+
 def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                            tp: int, ffn_tp: int | None = None, *, n_block=None,
                            group_panels=False, prefer_single_k=False, movement_timing=False,
-                           auto_plan: bool | str = False) -> list[Path]:
-    """Build all padded row sizes for one compile-time tensor degree and emit stage_profile.h."""
+                           auto_plan: bool | str = False, l2_bytes=None, align_apack=False) -> list[Path]:
+    """Publish the kernels and associated plan only after all variants pass verification."""
     validate_tensor_grid(cfg, tp, ffn_tp)
-    if not all(type(x) is bool for x in (group_panels, prefer_single_k, movement_timing)):
+    if not all(type(x) is bool for x in (group_panels, prefer_single_k, movement_timing, align_apack)):
         raise ValueError("expected boolean tensor schedule flags")
     norm_auto = normalize_auto_mode(auto_plan)
+    target = tensor_target(norm_auto, l2_bytes, movement_timing)
     if norm_auto is not None and (n_block is not None or prefer_single_k or group_panels):
         raise ValueError("tensor_auto_plan cannot be combined with manual n_block, prefer_single_k or group_panels")
+    if align_apack and movement_timing:
+        raise ValueError("movement timing does not model aligned activation packs")
+    updates = {}
     if prefer_single_k:
-        plan["tensor_prefer_single_k"] = True
+        updates["tensor_prefer_single_k"] = True
     if n_block is not None:
         if type(n_block) is not int or n_block not in (0, 256):
             raise ValueError("expected tensor N-block 0 or 256")
-        plan["tensor_n_block"] = n_block
-    eff_ftp = tp if ffn_tp is None else ffn_tp
-    auto_spec = plan_tensor_projections(cfg, tp, eff_ftp, mode=norm_auto) if norm_auto else None
+        updates["tensor_n_block"] = n_block
+    ftp = tp if ffn_tp is None else ffn_tp
+    auto_spec = plan_tensor_projections(cfg, tp, ftp, mode=norm_auto, l2_bytes=target) if norm_auto else None
     if auto_spec is not None:
-        plan["tensor_auto_plan"] = auto_spec
+        updates["tensor_auto_plan"] = auto_spec
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
         objs = []
-        mlir_variants: dict[int, str] = {}
+        variants = {}
         for m in _ROWS:
             prefix = f"tensor_m{m}"
             ov = auto_spec["by_local_m"][str(m)] if auto_spec is not None else None
-            funcs = _tensor_funcs(cfg, m, plan, tp, ffn_tp, group_panels=group_panels,
+            funcs = _tensor_funcs(cfg, m, plan, tp, ftp, group_panels=group_panels,
                                   prefer_single_k=prefer_single_k, proj_overrides=ov)
             objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, plan, prefix,
-                                                 n_block=n_block))
-            mlir_variants[m] = (build / f"{prefix}.opt.mlir").read_text(encoding="utf-8")
-        stage_prof = build_compiled_stage_profile(
-            cfg,
-            tp=tp,
-            ffn_tp=eff_ftp,
-            prefill_threads=max(2 * tp, eff_ftp),
-            prefill_ch_mask=int(plan.get("prefill_channel_mask", 15)),
-            pim_ch_mask=int(plan.get("pim_channel_mask", 15)),
-            decode_micro_batch=int(plan.get("decode_micro_batch", 0) or 0),
-            mlir_variants=mlir_variants,
-            include_movement=movement_timing,
-        )
-        if movement_timing:
-            stage_prof = movement_profile(stage_prof)
-        plan["stage_profile"] = stage_prof
+                                                 n_block=n_block, l2_bytes=target, align_apack=align_apack))
+            variants[m] = (build / f"{prefix}.opt.mlir").read_text(encoding="utf-8")
+        stage_prof = _profile(cfg, plan, tp, ftp, variants, movement_timing=movement_timing,
+                              auto_spec=auto_spec, align_apack=align_apack)
+        updates["stage_profile"] = stage_prof
         if group_panels:
             groups = {}
-            for m, text in mlir_variants.items():
+            for m, text in variants.items():
                 kernels = parse_mlir_access_profiles(text)
                 if any("panel32_group" not in p for p in kernels.values()):
                     raise ValueError("ace-opt did not lower ace.group_panel32")
                 groups[str(m)] = {k: p["panel32_group"] for k, p in kernels.items()}
-            plan["tensor_panel32_groups"] = groups
-        if n_block is not None or group_panels or prefer_single_k or movement_timing or norm_auto is not None:
-            # Retain the same IR that produced each linked object for paired builds.
-            for m in _ROWS:
-                artifact = build / f"tensor_m{m}.opt.mlir"
-                artifact.replace(out / artifact.name)
+            updates["tensor_panel32_groups"] = groups
         header = build / "tensor_kernels.h"
         header.write_text(_tensor_header(cfg["qkv_bias"]), encoding="utf-8")
         prof_header = build / "stage_profile.h"
         prof_header.write_text(emit_stage_profile_header(stage_prof), encoding="utf-8")
-        for file in (*objs, header, prof_header):
+        if auto_spec is not None or align_apack:
+            updates["tensor_lowering"] = _receipt(build, tp, ftp, align_apack)
+        files = [*objs, header, prof_header]
+        if n_block is not None or group_panels or prefer_single_k or movement_timing or norm_auto or align_apack:
+            files.extend(build / f"tensor_m{m}.opt.mlir" for m in _ROWS)
+        for file in files:
             file.replace(out / file.name)
+        for key in ("tensor_prefer_single_k", "tensor_n_block", "tensor_auto_plan",
+                    "tensor_panel32_groups", "tensor_lowering"):
+            plan.pop(key, None)
+        plan.update(updates)
         return [out / obj.name for obj in objs]

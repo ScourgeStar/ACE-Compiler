@@ -11,12 +11,13 @@ import subprocess
 import sys
 import tempfile
 
+from .auto_plan import DEFAULT_L2_BYTES, normalize_auto_mode, tensor_target
 from .dispatch import DispatchAudit, has_pool_partner, phase_args, set_phase_policy, uses_pool_windows
 from .pipeline import compile_decode_ace_kernels, compile_kernels, compile_tail_kernels
 from .placement import plan_placement
 from .prefill import (apply_ffn_grid_layout, check_backend, execution_grid, grid_layout,
                       hybrid_tensor_plan, set_attention_order, tensor_plan)
-from .tensor_kernels import compile_tensor_kernels
+from .tensor_kernels import compile_tensor_kernels, verify_tensor_artifacts
 from .requests import read_requests, decode_tokens
 from .weights import normalize_config, prepare_weights
 
@@ -110,7 +111,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
           benefits=None, fast_runtime=False, tail_tiles=False, group_size=1, layer_skew=None,
           skip_weights=False, tensor_parallel=1, ffn_tensor_parallel=None, deployment=None,
           pim_lm_head=False, decode_micro_batch=0, tensor_n_block=None, tensor_group_panels=False,
-          tensor_prefer_single_k=False, tensor_movement_timing=False, tensor_auto_plan=False):
+          tensor_prefer_single_k=False, tensor_movement_timing=False, tensor_auto_plan=False,
+          tensor_l2_bytes=None, tensor_align_apack=False):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
     if deployment is not None:
@@ -139,8 +141,11 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
              and (cfg["hidden_size"], cfg["intermediate_size"], cfg["num_attention_heads"],
                   cfg["num_key_value_heads"], cfg["head_dim"]) == (3584, 18944, 28, 4, 128))),
             "movement timing requires an explicit shared 7B TP4/FFN8 build without panel grouping")
-    from .auto_plan import normalize_auto_mode
     norm_auto_plan = normalize_auto_mode(tensor_auto_plan)
+    target_l2 = tensor_target(norm_auto_plan, tensor_l2_bytes, tensor_movement_timing)
+    require(type(tensor_align_apack) is bool and (not tensor_align_apack or
+            (tensor and deployment is None and not tensor_movement_timing)),
+            "aligned tensor packs require a tensor build without deployment or movement timing")
     require(type(tensor_group_panels) is bool and type(tensor_prefer_single_k) is bool
             and (not (tensor_group_panels or tensor_prefer_single_k or norm_auto_plan) or
                  (tensor and deployment is None)),
@@ -168,7 +173,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     out = out.resolve()
     out.mkdir(parents=True)
     write(out / "config.json", cfg)
-    plan = compile_kernels(cfg, out, ace_opt.resolve(), weights, deployment=deployment)
+    plan = compile_kernels(cfg, out, ace_opt.resolve(), weights, deployment=deployment,
+                           l2_bytes=target_l2)
     if decode_micro_batch:
         plan["decode_micro_batch"] = decode_micro_batch
     if pim_lm_head:
@@ -229,7 +235,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
                                                  group_panels=tensor_group_panels,
                                                  prefer_single_k=tensor_prefer_single_k,
                                                  movement_timing=tensor_movement_timing,
-                                                 auto_plan=tensor_auto_plan))
+                                                 auto_plan=tensor_auto_plan, l2_bytes=tensor_l2_bytes,
+                                                 align_apack=tensor_align_apack))
         write(out / "plan.json", plan)
     elif tail_tiles:
         tail_objs = compile_tail_kernels(cfg, out, ace_opt.resolve(), plan)
@@ -261,6 +268,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         manifest["deployment_version"] = deployment["version"]
     if tensor:
         manifest["tensor_parallel"] = tensor_parallel
+        if "tensor_lowering" in plan:
+            manifest["tensor_lowering_version"] = plan["tensor_lowering"]["version"]
         if eff_ffn_tp != tensor_parallel:
             manifest["ffn_tensor_parallel"] = eff_ffn_tp
     if skip_weights:
@@ -299,6 +308,12 @@ def open_bundle(bundle):
     tensor = hybrid_tensor_plan(cfg, tp, ffn_tp if tp > 1 else None)
     require(plan.get("tensor") == tensor and (not tensor or manifest.get("tail_tiles") is True),
             "inconsistent compiled tensor plan")
+    auto = plan.get("tensor_auto_plan")
+    if ("tensor_lowering_version" in manifest or "tensor_lowering" in plan
+            or ("tensor_auto_plan" in plan and (not isinstance(auto, dict) or auto.get("version") != 2))):
+        require(tensor and manifest.get("tensor_lowering_version") == 1,
+                "inconsistent tensor lowering version")
+        verify_tensor_artifacts(bundle, cfg, plan, tp, ffn_tp)
     if "placement" in plan:
         p = plan["placement"]
         require(plan_placement(cfg, p["policy"], p["replica_budget_bytes"], p["benefits"],
@@ -318,6 +333,15 @@ def open_bundle(bundle):
         require(manifest.get("graph_version") == 1, "unrecognized graph ABI")
         _validate(plan.get("graph"), cfg["num_hidden_layers"], cfg["num_attention_heads"], plan["chunk_m"])
     return cfg, plan, manifest
+
+
+def apply_tensor_l2(layout, plan, private_l2):
+    """Propagate the compile target to the simulator without retuning an existing bundle."""
+    auto = plan.get("tensor_auto_plan")
+    if auto and auto["l2_bytes"] != DEFAULT_L2_BYTES:
+        require(private_l2, "a custom tensor L2 target requires --private-l2 in gem5")
+    if auto and private_l2:
+        layout["tensor_l2_bytes"] = auto["l2_bytes"]
 
 
 def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2,
@@ -519,6 +543,8 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
             mapping.extend(["--num-cores", str(layout["num_cores"])])
         if layout.get("private_l2"):
             mapping.append("--private-l2")
+        if "tensor_l2_bytes" in layout:
+            mapping.extend(["--l2-size", f"{layout['tensor_l2_bytes'] // 1024}KiB"])
         if layout.get("pim_channels") == 4:
             mapping.extend(["--pim-window-base", str(layout["window_base"])])
         if layout.get("placement") in ("cpu", "cpu_ace"):
@@ -768,6 +794,11 @@ def check_mapping(sim, summary, layout):
             "guest PIM mapping disagrees with the batch")
     cfg = configparser.ConfigParser(interpolation=None)
     cfg.read(sim / "config.ini")
+    if "tensor_l2_bytes" in layout:
+        for core in range(layout.get("num_cores", 1)):
+            cache = cfg[f"board.cache_hierarchy.l2caches{core}"]
+            require(cache.getint("size") == layout["tensor_l2_bytes"] and cache.getint("assoc") == 16,
+                    f"tensor L2 target differs from gem5 L2 on core {core}")
     bell = cfg["board.cache_hierarchy.pim_doorbell"]
     for option, default in (("pim_quantum_divisor", 2), ("pim_host_turn_ns", 0),
                             ("pim_rank_stagger", False), ("pim_dual_row_buffer", False),
@@ -980,6 +1011,7 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     if fast_zero_weights:
         layout["fast_zero_weights"] = True
     if engine == "gem5":
+        apply_tensor_l2(layout, plan, private_l2)
         layout["doorbell_va"] = manifest.get("doorbell_va", 0x80000000)
         if stable_argv:
             layout["stable_argv"] = True
