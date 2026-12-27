@@ -5,6 +5,7 @@ import re
 from .framework import check_device, digest, open_bundle, read, require
 from .graph import expand_execution
 from .stage_profile import BUCKET_ROWS, parse_mlir_access_profiles
+from .tensor_link import verify_linked_projections
 from .tensor_schedule import projection_grid, projection_instructions
 
 
@@ -92,7 +93,7 @@ def verify_tensor(bundle, result=None):
     response = dict(model=cfg["model_name"], source=manifest["source"],
                     l2_bytes=plan["stage_profile"]["l2_capacity_bytes"],
                     mode=plan.get("tensor_auto_plan", {}).get("mode", "manual"),
-                    lowering=plan["tensor_lowering"])
+                    lowering=plan["tensor_lowering"], linked=verify_linked_projections(bundle))
     if result is not None:
         response["execution"] = verify_execution(bundle, cfg, plan, result)
     return response

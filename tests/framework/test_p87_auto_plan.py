@@ -18,6 +18,7 @@ from ace_compiler.replay import replay
 from ace_compiler.stage_profile import parse_mlir_access_profiles
 from ace_compiler.tensor_audit import verify_tensor
 from ace_compiler.tensor_kernels import compile_tensor_kernels
+from ace_compiler.tensor_link import _elf
 from ace_compiler.weights import normalize_config
 
 QWEN7B = normalize_config(json.loads((ROOT / "models/qwen2.5-7b.json").read_text()))
@@ -189,6 +190,19 @@ class LiveAutoPlanCodegenTests(unittest.TestCase):
 
     def check_bundle_mutations(self, original, damaged):
         shutil.copytree(original, damaged)
+        # A stale linked function must fail even if the manifest hashes were refreshed.
+        guest = damaged / "ace-sde"
+        blob = guest.read_bytes()
+        _, code = _elf(guest, relocatable=False)[0]["tensor_m16_q_proj"]
+        offset = blob.index(code)
+        guest.write_bytes(blob[:offset] + bytes([blob[offset] ^ 1]) + blob[offset+1:])
+        manifest = read(original / "manifest.json")
+        manifest["sha256"][guest.name] = digest(guest)
+        write(damaged / "manifest.json", manifest)
+        with self.assertRaisesRegex(ValueError, "linked function mismatch"):
+            verify_tensor(damaged)
+        for path in (guest, damaged / "manifest.json"):
+            shutil.copyfile(original / path.name, path)
         obj = damaged / "tensor_m16.o"
         obj.write_bytes(obj.read_bytes() + b"!")
         with self.assertRaisesRegex(ValueError, "digest mismatch"):

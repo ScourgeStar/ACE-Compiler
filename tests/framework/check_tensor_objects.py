@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "python"))
 
 from ace_compiler.framework import digest, open_bundle, read, require, write
 from ace_compiler.stage_profile import BUCKET_ROWS
+from ace_compiler.tensor_link import verify_linked_projections
 
 PROBE = ROOT / "tests/framework/test_tensor_kernels.c"
 SCHEDULER = ROOT / "runtime/ace_scheduler.c"
@@ -39,6 +40,7 @@ def check(bundle, out, audit=False):
     lines = stdout.read_text(encoding="utf-8").splitlines()
     require(lines == [f"D={d} F={f} TP={tp} FFN={ftp} M={m} all seven projections exact on every shard"
                       for m in BUCKET_ROWS], "incomplete SDE projection check")
+    linked = verify_linked_projections(bundle, [bundle / "ace-sde", bundle / "ace-gem5", exe])
     checked = {str(m): m * (d + 2 * kv + tp * d + 2 * f + ftp * d) for m in BUCKET_ROWS}
     result = dict(scope="nonzero BF16 projections with synthetic operands", model=cfg["model_name"],
                   activations="one selected K per row" if d > 256 else "dense",
@@ -51,7 +53,7 @@ def check(bundle, out, audit=False):
         require(result == read(out / "receipt.json"), "projection receipt changed")
     else:
         write(out / "receipt.json", result)
-    return result
+    return dict(result, linked=linked)
 
 
 if __name__ == "__main__":

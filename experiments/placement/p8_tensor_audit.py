@@ -10,6 +10,7 @@ from ace_compiler.framework import digest, read, require
 from ace_compiler.prefill import execution_grid, hybrid_tensor_plan
 from ace_compiler.stage_profile import BUCKET_ROWS, parse_mlir_access_profiles
 from ace_compiler.tensor_audit import predict_instructions, read_roi_counters
+from ace_compiler.tensor_link import verify_linked_projections
 from ace_compiler.tensor_schedule import verify_tensor_lowering
 
 
@@ -39,6 +40,7 @@ def retained(root):
     if receipt_v is not None:
         # Current fixtures carry the full compiler receipt. Require the complete bundle here.
         cap.fx.load(root)
+        verify_linked_projections(bundle, [bundle / cap.fx.ELF])
     else:
         require("tensor_lowering" not in plan and (spec is None or spec.get("version") in (1, 2)),
                 "missing tensor lowering receipt")

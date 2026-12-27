@@ -12,6 +12,7 @@ from ace_compiler.framework import (audit_execution, build, decode_output, diges
 from ace_compiler.graph import execution_from_result
 from ace_compiler.requests import normalize_requests
 from ace_compiler.tensor_audit import verify_execution
+from ace_compiler.tensor_link import verify_linked_projections
 from ace_compiler.weights import normalize_config
 
 
@@ -106,7 +107,7 @@ def audit(root, gem5, *, recompute=False):
     result = dict(checks=checks, graph_events=g["count"], paired_steps=ex["paired_steps"],
                   commands=ex["commands"], paired_epoch=joint, output_sha256=report["output_sha256"],
                   reference=report["reference"], bundle_sha256=report["bundle_sha256"],
-                  instruction_check=verified)
+                  linked=verify_linked_projections(bundle), instruction_check=verified)
     if recompute:
         from oracle_hybrid import HybridReference, check
         # Recompute from the actual bytes on this machine. Last-bit errors can

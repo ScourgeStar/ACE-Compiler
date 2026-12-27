@@ -2,6 +2,10 @@
 # Validate the tensor path without a performance campaign.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if (( $# > 1 )); then
+    echo "Usage: bash scripts/check_tensor.sh [--sde|--gem5]" >&2
+    exit 2
+fi
 case "${1:-}" in
     ""|--sde|--gem5) ;;
     *) echo "Usage: bash scripts/check_tensor.sh [--sde|--gem5]" >&2; exit 2 ;;
