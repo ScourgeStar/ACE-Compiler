@@ -143,3 +143,49 @@ MLIR -> LLVM/ACE 指令 -> plan.json/plan.h -> 运行时 profile-driven 调度
 - **先后顺序**：先完成第一阶段的真实 7B 非零正确性和融合/流水线语义闭环，再做第二阶段的 2×2 组合消融与 profile 配对。
 - **停止条件**：如果 FP 相比 F/P 没有独立收益，仍保留融合和流水线作为编译器机制，但不把它们相乘为一个虚构的总加速；如果 profile 没有改变运行时决策，异构调度只能作为固定策略实现，不能称为编译器-微架构反馈闭环。
 
+## 非实验性实现缺口
+
+这些事项改变编译器的真实能力或接口语义，优先级高于扩大实验矩阵。
+
+### P0 编译器语义和结构
+
+- [ ] **打通单一编译目标对象**
+  - 当前 `pipeline.py::compile_kernels` 仍固定 `pipeline-mode=1`、`adaptive-channel-split=false`、`decode-batch=1` 和 `epoch-staged-kv=true`。
+  - `tensor_kernels.py` 又单独生成 M16/M32/M64 目标文件和 stage profile。需要让同一个 target 配置同时控制 full-layer kernel、tail kernel、tensor kernel、stage profile 和 runtime plan，避免一个 bundle 中存在两套来源。
+- [ ] **让 Prefill 优化结果进入异构代价模型**
+  - 当前 profile 主要记录字节、FLOP 和 K/N 分块，未完整记录融合类型、软件流水状态、预取距离、缓冲区生命周期和发布策略。
+  - 扩展 profile 或 `ace.schedule_plan`，使融合后的流量和阶段时长参与 ACE/PIM placement、channel split 和 gate 选择。
+- [ ] **修正声明但未生效的 Pass 选项**
+  - `ACEKVLayoutEpilogueFusion` 的 `useTcvtRowBf16`、`numChannels` 和 `pimGranularity` 在当前 C++ 实现中没有被读取，`numBanks` 也只写入 IR 属性，没有传入 KV 地址或运行时 ABI。
+  - 选择一种处理方式。要么实现这些选项到 KV layout、`KVPublishOp`、运行时 ABI 和 gem5 描述符的完整路径，要么删除选项并把语义固定为当前实现。不能保留“可配置”接口却生成相同代码。
+- [ ] **把融合和流水线从属性启发式升级为显式 IR 语义**
+  - 当前 Pass 通过 `ace.*_candidate` 属性寻找循环。建议增加显式的 fusion group、producer/consumer buffer、pipeline stage 和 visibility token，明确哪些中间值可以消除写回，哪些边界必须保留。
+- [ ] **形成编译期到运行时的真正反馈链**
+  - `compiler-profile` 目前主要在 timed replay 路径中启用，并且需要显式 SLO 和切片参数。常驻推理路径仍以 cadence 或固定计划为主。
+  - 让运行时能够直接消费编译器生成的 profile，记录选择、回退和使用的 profile 版本。否则 profile 只是离线分析文件。
+
+### P1 方法和性能优化
+
+- [ ] **激活打包跨算子复用**
+  - 当前 Q/K/V 以及 Gate/Up 仍按投影分别处理。可把同一输入的激活打包提升到共享 producer，配合消费者计数和生命周期分析，减少重复 pack、load 和释放。
+- [ ] **从 K-loop 流水扩展到层内 producer-consumer 流水**
+  - 现有 `ACEScheduleAndPrefetch` 主要优化单个 GEMM 的 K 循环。下一步应让 Q/K/V 产生的 tile 直接进入 RoPE、KV 写回或注意力阶段，减少完整投影后的中间落地。
+  - 层边界仍需保留，避免为了追求流水而破坏因果依赖和 KV 可见性。
+- [ ] **尾块负载均衡**
+  - M16 尾块的注意力和 FFN 使用不同 worker 数，当前主要依赖静态网格。可增加 worker group 复用、barrier 合并或尾块专用调度，减少短块下的线程空转。
+- [ ] **PIM 命令描述符批处理**
+  - Decode 仍以单向量 GEMV、QK、PV 命令为基本单位。可在不改变 PIM 语义的前提下合并同层、同通道和同 KV 版本的描述符，减少门铃、队列和 fence 开销。
+- [ ] **代价模型统一化**
+  - 当前分块、移动量、阶段画像和 hetero schedule 各自有部分公式。需要一个统一的目标函数，同时考虑 ACE 计算、激活转换、KV 发布、DDR 争用、PIM 非抢占区间和关键路径，而不是分别最小化局部字节量。
+
+### P2 结构和思路扩展
+
+- [ ] **明确 fallback 编译路径**
+  - 对不满足 Panel32、GQA 分片或 K/N 对齐的形状，提供通用向量或 scalar fallback，或者把支持域写成编译器契约并在入口拒绝。高水平论文需要说明编译器的适用域和失败模式。
+- [ ] **硬件校准接口**
+  - 把 ACE 吞吐、DDR 带宽、PIM 启动、KV fence 和非抢占窗口作为可替换 calibration profile，而不是散落在 C++、Python 和 gem5 参数中的常数。
+- [ ] **INT8 后端作为泛化检查**
+  - BF16/FP32 是主线。INT8 只有在想声称 ISA 编译器具有数据类型泛化时才启动，不能在主线尚未封口时分散精力。
+- [ ] **CPU/NPU+PIM 与 LPDDR-PIM**
+  - 这些属于后续后端扩展。当前只保留接口抽象，不把建模选项写成已验证的硬件贡献。
+
