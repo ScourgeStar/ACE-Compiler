@@ -53,6 +53,7 @@ MLIR -> LLVM/ACE 指令 -> plan.json/plan.h -> 运行时 profile-driven 调度
   - 固定 `research/p90-verified-plans`、LLVM/MLIR、gem5 补丁、模型配置、线程数、通道映射和计时窗口。
   - 13950hx 用于构建、SDE、gem5 和原始记录核对，hepout 用于独立复核或长作业。两端使用同一提交和配置摘要。
 - [ ] **真实 7B 尺寸的非零功能链**
+  - 现有入口是 `tests/framework/test_tensor_prefill.py::test_dense_qwen7b_layer` 和 `tests/framework/test_tensor_kernels.py::test_7b_sde`，需要在实验机打开 `ACE_TEST_TENSOR_7B=1` 运行并保存原始产物，不需要重新开发一套 7B kernel。
   - 在当前冻结编译器下，使用 7B 的真实 `(M,N,K)`、非零 BF16 权重和激活，至少验证一层的 Q/K/V/O/Gate/Up/Down。
   - 覆盖 TP4、FFN8 分片和共享 Panel32 权重视图，比较 ACE 输出、KV 发布和 FP32/BF16 reference。
   - 最小验收是单层或少量层的逐元素误差、地址范围、分片结果和发布顺序全部通过。完整 28 层服务属于后续扩展，不是本阶段门槛。
