@@ -189,6 +189,10 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
     target.validate_for_cfg(cfg)
     if not target.addressed_decode:
         raise ValueError("non-addressed Decode lowering is not implemented")
+    if target.full_layer and target.l2_bytes != DEFAULT_L2_BYTES:
+        raise ValueError(
+            "addressed full-layer lowering currently requires the calibrated 512 KiB L2; "
+            "use tensor_auto_plan for alternate L2 targets")
     if int(l2_bytes) != target.l2_bytes:
         raise ValueError("l2_bytes must come from CompileTarget")
     options = (f"addressed-head-dim={cfg['head_dim']} {target.partition_options()} ")
