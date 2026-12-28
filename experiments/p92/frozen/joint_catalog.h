@@ -1,0 +1,18 @@
+#pragma once
+#include "stage_profile.h"
+#include "tf/stage_profile.h"
+#include "ace/Runtime/ace_joint_policy.h"
+static const ace_joint_catalog_t ace_joint_catalog = {
+    "976744c38c596a1e102a014ca13b7381c1de6ff20b93aca5f48c07c4eb208d86", {
+    { &ace_compiled_stage_profile_tf, "57884f10fef5a4a1f84ba94f3f46e44c6a5b326345506092400898cc413d753d", {
+        {35001.077072681146, 0.5264737679639481, 0.0},
+        {36744.31067122107, 0.6164244981066077, 0.0},
+        {28673.381381065723, 0.6018083121229635, 0.0},
+    } },
+    { &ace_compiled_stage_profile, "1215cf68312dc4aa60daa0263eb6d052bb57c085c3f9360994778f01c2f588a9", {
+        {35359.68538276215, 0.5715363318331439, 0.02377791440627221},
+        {37572.503296979085, 0.5988895889874264, 0.02377791440627221},
+        {34149.15041562483, 0.6199774329345733, 0.02377791440627221},
+    } },
+    }
+};

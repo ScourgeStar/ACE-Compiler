@@ -1,0 +1,478 @@
+{
+  "version": 1,
+  "source_commit": "9bebd7c9e552f89e4d12a9ef1cdb49a49b16523b",
+  "protocol_sha256": "eff189821b528a6ce8f469d4cdc83080b3e3711265c1552ede35c9603535cabe",
+  "script_sha256": "c9c6e6aec36a3da43697d1c25ae962547cefbad2be4339f1de311f0832ab1bef",
+  "bundle_sha256": "c0c70ee1aa4248a20a0bf7c8842d2e951ec642a74f97a2b7ac5ba743af33341b",
+  "ace_opt_sha256": "a398c2b4205836338d7b2b9c70635aea837ae5d16df98b882f1c0395f8f09bec",
+  "catalog": "976744c38c596a1e102a014ca13b7381c1de6ff20b93aca5f48c07c4eb208d86",
+  "functional": {
+    "tf": {
+      "audit": {
+        "engine": "sde",
+        "result_sha256": "16b4821f9101e75ef46adf60755255b09f6b4dc403a5846073b9f25dd932923e",
+        "epochs": 3,
+        "graph_events": 268,
+        "expected_prefill": {
+          "totals": {
+            "matrix_op": 50978816,
+            "pack_matrix_mov": 473088,
+            "output_matrix_mov": 1456832,
+            "preload_matrix_mov": 804864,
+            "release_matrix_mov": 88,
+            "matrix_mov": 2734872
+          },
+          "per_core": {
+            "matrix_op": [
+              6487040,
+              6487040,
+              6487040,
+              6487040,
+              6257664,
+              6257664,
+              6257664,
+              6257664
+            ],
+            "matrix_mov": [
+              348450,
+              348450,
+              348450,
+              348450,
+              335268,
+              335268,
+              335268,
+              335268
+            ]
+          }
+        },
+        "counters_checked": false
+      },
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 1.6689300537109375e-06,
+        "max_abs_kv": 0.0,
+        "greedy_match": true,
+        "tensor_parallel": 4,
+        "ffn_tensor_parallel": 8
+      },
+      "unsplit": {
+        "atol": 0.01,
+        "max_abs_logits": 0.00018668174743652344,
+        "max_abs_kv": 0.0,
+        "greedy_match": true,
+        "passed": true
+      },
+      "output_sha256": "1a56df4da56b7c32e4628450a8f852eef6f95dd1e4dfdcf5082c3419fbe28fb2",
+      "requests_sha256": "90afea5669c1d8c591a9157e895340de4c0c7aea877c89b930f55a7bf23bab5d"
+    },
+    "tfp": {
+      "audit": {
+        "engine": "sde",
+        "result_sha256": "4d5c6233754aae82a49d67008312a13a01fc7114420bf3d6db54eafcaab19445",
+        "epochs": 3,
+        "graph_events": 268,
+        "expected_prefill": {
+          "totals": {
+            "matrix_op": 50978816,
+            "pack_matrix_mov": 473088,
+            "output_matrix_mov": 1456832,
+            "preload_matrix_mov": 804864,
+            "release_matrix_mov": 88,
+            "matrix_mov": 2734872
+          },
+          "per_core": {
+            "matrix_op": [
+              6487040,
+              6487040,
+              6487040,
+              6487040,
+              6257664,
+              6257664,
+              6257664,
+              6257664
+            ],
+            "matrix_mov": [
+              348450,
+              348450,
+              348450,
+              348450,
+              335268,
+              335268,
+              335268,
+              335268
+            ]
+          }
+        },
+        "counters_checked": false
+      },
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 1.6689300537109375e-06,
+        "max_abs_kv": 0.0,
+        "greedy_match": true,
+        "tensor_parallel": 4,
+        "ffn_tensor_parallel": 8
+      },
+      "unsplit": {
+        "atol": 0.01,
+        "max_abs_logits": 0.00018668174743652344,
+        "max_abs_kv": 0.0,
+        "greedy_match": true,
+        "passed": true
+      },
+      "output_sha256": "1a56df4da56b7c32e4628450a8f852eef6f95dd1e4dfdcf5082c3419fbe28fb2",
+      "requests_sha256": "90afea5669c1d8c591a9157e895340de4c0c7aea877c89b930f55a7bf23bab5d"
+    }
+  },
+  "transfer": {
+    "rows": 13,
+    "pos": 64,
+    "p_layers": 4,
+    "d_layers": 28,
+    "batch": 2,
+    "kv_sum": 2562,
+    "budget_us": 0
+  },
+  "protection_check": {
+    "rows": 13,
+    "pos": 64,
+    "p_layers": 4,
+    "d_layers": 28,
+    "batch": 2,
+    "kv_sum": 2562,
+    "budget_us": 50000
+  },
+  "predictions": {
+    "joint": [
+      {
+        "catalog": "976744c38c596a1e102a014ca13b7381c1de6ff20b93aca5f48c07c4eb208d86",
+        "policy": 1,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "57884f10fef5a4a1f84ba94f3f46e44c6a5b326345506092400898cc413d753d",
+        "selected": {
+          "kernel": 0,
+          "mode": 1,
+          "feasible": 1,
+          "roi_us": 67738.42026290543,
+          "decode_us": 55966.20249827969
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "feasible": 1,
+            "roi_us": 85313.64610651643,
+            "decode_us": 46801.16000000003
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "feasible": 1,
+            "roi_us": 67738.42026290543,
+            "decode_us": 55966.20249827969
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "feasible": 1,
+            "roi_us": 84993.51410651644,
+            "decode_us": 46801.16000000003
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "feasible": 1,
+            "roi_us": 70248.49629089396,
+            "decode_us": 57053.216834034254
+          }
+        ]
+      },
+      {
+        "catalog": "976744c38c596a1e102a014ca13b7381c1de6ff20b93aca5f48c07c4eb208d86",
+        "policy": 1,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "1215cf68312dc4aa60daa0263eb6d052bb57c085c3f9360994778f01c2f588a9",
+        "selected": {
+          "kernel": 1,
+          "mode": 0,
+          "feasible": 1,
+          "roi_us": 84993.51410651644,
+          "decode_us": 46801.16000000003
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "feasible": 1,
+            "roi_us": 85313.64610651643,
+            "decode_us": 46801.16000000003
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "feasible": 0,
+            "roi_us": 67738.42026290543,
+            "decode_us": 55966.20249827969
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "feasible": 1,
+            "roi_us": 84993.51410651644,
+            "decode_us": 46801.16000000003
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "feasible": 0,
+            "roi_us": 70248.49629089396,
+            "decode_us": 57053.216834034254
+          }
+        ]
+      }
+    ],
+    "sequential": [
+      {
+        "catalog": "976744c38c596a1e102a014ca13b7381c1de6ff20b93aca5f48c07c4eb208d86",
+        "policy": 2,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "1215cf68312dc4aa60daa0263eb6d052bb57c085c3f9360994778f01c2f588a9",
+        "selected": {
+          "kernel": 1,
+          "mode": 1,
+          "feasible": 1,
+          "roi_us": 70248.49629089396,
+          "decode_us": 57053.216834034254
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "feasible": 1,
+            "roi_us": 85313.64610651643,
+            "decode_us": 46801.16000000003
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "feasible": 1,
+            "roi_us": 67738.42026290543,
+            "decode_us": 55966.20249827969
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "feasible": 1,
+            "roi_us": 84993.51410651644,
+            "decode_us": 46801.16000000003
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "feasible": 1,
+            "roi_us": 70248.49629089396,
+            "decode_us": 57053.216834034254
+          }
+        ]
+      },
+      {
+        "catalog": "976744c38c596a1e102a014ca13b7381c1de6ff20b93aca5f48c07c4eb208d86",
+        "policy": 2,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "1215cf68312dc4aa60daa0263eb6d052bb57c085c3f9360994778f01c2f588a9",
+        "selected": {
+          "kernel": 1,
+          "mode": 0,
+          "feasible": 1,
+          "roi_us": 84993.51410651644,
+          "decode_us": 46801.16000000003
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "feasible": 1,
+            "roi_us": 85313.64610651643,
+            "decode_us": 46801.16000000003
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "feasible": 0,
+            "roi_us": 67738.42026290543,
+            "decode_us": 55966.20249827969
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "feasible": 1,
+            "roi_us": 84993.51410651644,
+            "decode_us": 46801.16000000003
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "feasible": 0,
+            "roi_us": 70248.49629089396,
+            "decode_us": 57053.216834034254
+          }
+        ]
+      }
+    ]
+  },
+  "driver": {
+    "cc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "flags": [
+      "-O2",
+      "-std=c11",
+      "-pthread",
+      "-static",
+      "-ffp-contract=off",
+      "-DACE_ADDRESSED_PIM",
+      "-DACE_INFERENCE_ROPE_RNE",
+      "-DACE_ASYNC_RING=1",
+      "-DACE_ENABLE_AVX10_OPS=1",
+      "-DACE_GEM5_DOORBELL",
+      "-DACE_DOORBELL_VA=137438953472ULL",
+      "-DACE_TENSOR_PARALLEL=4",
+      "-DACE_FFN_TENSOR_PARALLEL=8",
+      "-DACE_HAS_STAGE_PROFILE=1",
+      "-DACE_JOINT_PREFILL=1"
+    ],
+    "guest_sha256": "7861fbbc984b161cba6c7aae337315822b73c526fc80d869ee97b2f500fd9411",
+    "linked": {
+      "TF": {
+        "binaries": [
+          "qwen7b-tp-gem5"
+        ],
+        "functions_per_binary": 27,
+        "callback_sites_per_binary": 78,
+        "text_sha256": {
+          "tensor_m16.o": "df7716e575a18438a058bfb1c63544fbd1c424dc4ab467cdf03ce6ccc83f4530",
+          "tensor_m32.o": "59ac1ece302188bd7f8303f5e7a3e39e5932b56fde6208d9dffa541c91b78cff",
+          "tensor_m64.o": "bb72b75c9aa886ecffde0133a1706b646fa550776ba7764b2822d1f38bb58a6a"
+        }
+      },
+      "TFP": {
+        "binaries": [
+          "qwen7b-tp-gem5"
+        ],
+        "functions_per_binary": 27,
+        "callback_sites_per_binary": 78,
+        "text_sha256": {
+          "tensor_m16.o": "5880dbbd832030fd2bf684239f4112fc825b931f350b2b12e97e1fb85bd9dd80",
+          "tensor_m32.o": "6c9b20874a4bef6d51c25c00adc585d423dfd03ee5d782759df000850fa505b9",
+          "tensor_m64.o": "98160c0ac55613a11080ad580d8aaf42f473ddb5b2c0777e1f7e1e210631ae53"
+        }
+      }
+    }
+  },
+  "expected": {
+    "ace": {
+      "totals": {
+        "matrix_op": 29130752,
+        "pack_matrix_mov": 270336,
+        "output_matrix_mov": 544000,
+        "preload_matrix_mov": 188416,
+        "release_matrix_mov": 96,
+        "matrix_mov": 1002848
+      },
+      "per_core": {
+        "matrix_op": [
+          4100096,
+          4100096,
+          4100096,
+          4100096,
+          3182592,
+          3182592,
+          3182592,
+          3182592,
+          0
+        ],
+        "matrix_mov": [
+          151720,
+          151720,
+          151720,
+          151720,
+          98992,
+          98992,
+          98992,
+          98992,
+          0
+        ]
+      }
+    },
+    "pim_macs": 13564780544,
+    "commands": 644,
+    "publications": 56,
+    "kv_visible_bytes": 114688
+  },
+  "simulator_sha256": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+  "se_sha256": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+  "mapping": [
+    "--addressed-pim",
+    "--dram",
+    "ddr5_4ch",
+    "--placement",
+    "shared_ddr",
+    "--prefill-channels",
+    "2",
+    "--wide-pim",
+    "--wide-mmio",
+    "--pim-window-bytes",
+    "15032385536",
+    "--mem-size",
+    "32GiB",
+    "--num-cores",
+    "9",
+    "--private-l2",
+    "--max-ticks",
+    "4000000000000",
+    "--pim-detail",
+    "--pim-quantum-divisor",
+    "8",
+    "--pim-cacheable-io",
+    "--pim-window-base",
+    "19327352832"
+  ],
+  "args": {
+    "joint": [
+      "joint01",
+      "13",
+      "2",
+      "1536",
+      "64",
+      "8",
+      "1",
+      "fused",
+      "1",
+      "15032385536",
+      "0",
+      "24",
+      "4",
+      "28",
+      "1024,1536"
+    ],
+    "sequential": [
+      "joint02",
+      "13",
+      "2",
+      "1536",
+      "64",
+      "8",
+      "1",
+      "fused",
+      "1",
+      "15032385536",
+      "0",
+      "24",
+      "4",
+      "28",
+      "1024,1536"
+    ]
+  }
+}
