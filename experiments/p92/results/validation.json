@@ -1,0 +1,89 @@
+{
+  "scope": "engineering verification, no additional timing observations",
+  "code_version": "1acc98296581511bbd1b768fd4b6600b0b0a754b",
+  "framework": {
+    "run": 395,
+    "passed": 367,
+    "skipped": 28
+  },
+  "cross_request": {
+    "run": 2,
+    "passed": 2,
+    "skipped": 0
+  },
+  "schedule": {
+    "run": 3,
+    "passed": 3,
+    "skipped": 0
+  },
+  "offline_framework": {
+    "run": 395,
+    "passed": 298,
+    "skipped": 97
+  },
+  "p92_tests_in_framework": [
+    "test_calibrated_receipts_and_symbols",
+    "test_cpp20_policy_matches_c11",
+    "test_explain_reports_physical_functions_and_budget",
+    "test_frozen_primary_and_protection_decisions",
+    "test_gate_boundary_solo_and_infeasible",
+    "test_header_object_probe_and_bound_guest",
+    "test_incompatible_builds_fail_before_writing",
+    "test_integer_budget_ranges_follow_the_c_selector",
+    "test_invalid_windows",
+    "test_mechanism_and_restricted_actions",
+    "test_rebuilt_manifest_cannot_hide_divergent_profile",
+    "test_reject_inconsistent_guest_journal",
+    "test_single_owner_and_hardware_scope"
+  ],
+  "tensor_schedule": {
+    "run": 11,
+    "passed": 11,
+    "skipped": 0
+  },
+  "clean_rebuild": {
+    "matching_projection_objects": 12,
+    "matching_optimized_tensor_ir": 12,
+    "same_weights_and_numerical_references": true,
+    "matching_case_journals": 6,
+    "same_switch_replay_tokens": true,
+    "replay_binary_clock_compared": false,
+    "matching_model_explanation": true,
+    "matching_exact_element_count": 28672000,
+    "matching_o3_driver_sha256": "7861fbbc984b161cba6c7aae337315822b73c526fc80d869ee97b2f500fd9411",
+    "diagnostic_line_immediates": {
+      "t02": {
+        "ace-host": 112,
+        "ace-sde": 124,
+        "ace-gem5": 124,
+        "ace-joint-probe": 0
+      },
+      "nz01": {
+        "ace-host": 112,
+        "ace-sde": 124,
+        "ace-gem5": 124,
+        "ace-joint-probe": 0
+      }
+    },
+    "other_bundle_executable_differences_except_build_id": 0,
+    "projection_probe_identical_after_assert_file_path_mapping": true
+  },
+  "regenerated_nonzero_weights_and_independent_oracles": [
+    "e0-tf",
+    "switch-batch"
+  ],
+  "local_verification_sha256": {
+    "p92-archive.5457.log": "ef200b2f26f5b8c333bc23bec4c5aa7fb65bdcd2a95354ddbe3e0c9fc7a54a21",
+    "p92-env.F3LKZaUU.log": "c613e9b0253768c31926a5b9471c2aa51db683acbaa885f25ebccd4897df0114",
+    "p92-objects.5454.log": "2c6c6643e5b9b0a57c579cff2f020587cfc18bd952401dc58cb33874ee509dc1",
+    "p92-oracle.5459.log": "562ead1b5118d9113b74cf1074482e7104f5880dba7d7c540c7dca3ee73c8aff",
+    "p92-rebuild.5461.log": "4dda2160479e4c098fe0d0819985865255c240ca73f85df705960084c976cb4d",
+    "p92-regression.5458.log": "a44ebd596ab84a30c87b8d09d49eb0c4e22d9d245a044c4cd490e17770a63554",
+    "p92-verify.5455.log": "66657ab462935a050587b454d111f0de07c8a9fe2bca6a09680cb542f39b05bf",
+    "elf-diff.json": "d5b0812fe6b4b5014ef50cf83f3dded87bb827932e9459e3c94bdf9c34e2bf4e",
+    "compare_elf.py": "c9ad6fa6572c7388af822c15ec96839b49f74e2a2e30728b923ea89af944de85",
+    "relink_probe.sh": "d7a3d3c873df6025f4e9110dce4ce8cc3af0eb9f0e059bc5e3e9ebbf27e12387",
+    "relink_probe.out": "6c0ff53f7a0dd14ae78d7fde9f671bb0ce12ef65f3cd6b6e7e6411612a8514ae",
+    "summarize.py": "bc3a958e909eb63f782254977e17f1ad42180f51ca672903b839d478fdbf1408"
+  }
+}

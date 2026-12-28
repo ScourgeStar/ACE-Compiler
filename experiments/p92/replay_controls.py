@@ -61,7 +61,7 @@ def replay(bundle, wave):
         fastest = min(rows, key=lambda r: r["roi_us"])
         predicted = min(rows, key=lambda r: r["pred_roi_us"])
         out.append(dict(scope="in_sample" if indices[0] < 37 else "prior_TFP_only",
-                        joint=label(joint), sequential=label(seq), controls=rows,
+                        joint=label(joint), sequential=label(seq), controls=list(rows),
                         fastest_observed_index=fastest["index"],
                         fastest_predicted_among_observed_index=predicted["index"],
                         prediction_regret_us_within_controls=predicted["roi_us"]-fastest["roi_us"]))

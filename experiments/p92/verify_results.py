@@ -100,7 +100,17 @@ def portable():
             and frozen["transfer"] == plan["inputs"] == WINDOW and frozen["protection_check"] == BUDGET,
             "different experiment or protocol")
     env = read(RESULTS/"environment.json")
+    validation = read(RESULTS/"validation.json")
+    rebuilt = validation["clean_rebuild"]
+    require(rebuilt["matching_o3_driver_sha256"] == frozen["driver"]["guest_sha256"] and
+            rebuilt["matching_case_journals"] == len(cases["cases"]) and
+            rebuilt["matching_exact_element_count"] == objects["exact_elements"],
+            "rebuild and original experiments differ")
     require(env["source_commit"] == frozen["source_commit"]
+            and env["sha256"]["ace_opt"] == frozen["ace_opt_sha256"]
+            and env["sha256"]["transfer"] == frozen["script_sha256"]
+            and env["sha256"]["protocol"] == frozen["protocol_sha256"]
+            and env["sha256"]["se_ace_pim"] == frozen["se_sha256"]
             and env["sha256"]["freeze"] == digest(FROZEN/"freeze.json")
             and env["sha256"]["guest"] == frozen["driver"]["guest_sha256"]
             and env["sha256"]["gem5_fast"] == frozen["simulator_sha256"]
@@ -137,6 +147,12 @@ def raw(root):
     from check_tensor_objects import check
     timing, o3 = root/"t02", root/"o3"
     frozen = read(FROZEN/"freeze.json")
+    verification = root/"verification"
+    validation = read(RESULTS/"validation.json")
+    for name, expected in validation["local_verification_sha256"].items():
+        require(digest(verification/name) == expected, "verification record changed: " + name)
+    require(digest(verification/"rebuilt/qwen7b-tp-gem5") == frozen["driver"]["guest_sha256"],
+            "timed driver not reproduced")
     require(digest(o3/"freeze.json") == digest(FROZEN/"freeze.json") and
             digest(timing/"manifest.json") == frozen["bundle_sha256"] and
             linked_pair(timing, [o3/"qwen7b-tp-gem5"]) == frozen["driver"]["linked"],
