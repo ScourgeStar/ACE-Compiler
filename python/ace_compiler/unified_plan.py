@@ -45,8 +45,9 @@ def build_unified_compiler_plan(cfg: dict, target: CompileTarget, placement=None
                    "l2_bytes": target.l2_bytes},
         "prefill": {
             "engine": "ace_systolic",
-            "fusion": {"kv_epilogue": True, "linear_epilogue": True,
-                       "bf16_tcvtrow": True, "relu_in_register": True},
+            "fusion": {"kv_epilogue": True, "linear_epilogue": False,
+                       "bias_residual_tile": True, "bf16_tcvtrow": True,
+                       "relu_in_register": False},
             "blocking": {"k_block_source": "projection_shape_l2",
                          "n_block": 256, "tile_m_blocks": 4,
                          "tile_n_blocks": 2, "anti_alias_pad": True,
@@ -86,9 +87,11 @@ def pass_options(plan: dict, *, n_block: int | None = None, align_apack: bool = 
             f"snake-order={'true' if blk.get('snake_order', True) else 'false'}"]
     if align_apack:
         tile.append("align-apack=true")
+    fusion_cfg = pre.get("fusion", {})
     fusion = ["num-channels=4", "num-banks=16", "pim-granularity=1",
-              "use-tcvtrow=true", "fuse-kv-epilogue=true",
-              "fuse-linear-epilogue=true"]
+              f"use-tcvtrow={'true' if fusion_cfg.get('bf16_tcvtrow', True) else 'false'}",
+              f"fuse-kv-epilogue={'true' if fusion_cfg.get('kv_epilogue', True) else 'false'}",
+              f"fuse-linear-epilogue={'true' if fusion_cfg.get('linear_epilogue', False) else 'false'}"]
     sched = [f"sw-pipeline={'true' if swp.get('enabled', True) else 'false'}",
              f"interleave={'true' if swp.get('load_compute_interleave', True) else 'false'}",
              f"k-unroll={int(swp.get('k_unroll', 2))}",
