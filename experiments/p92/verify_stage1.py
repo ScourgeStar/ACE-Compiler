@@ -78,6 +78,28 @@ def check_case(root, bundle, cfg, plan, name):
                 requests_sha256=digest(folder/"requests.json"))
 
 
+def check_cases(cases):
+    for k, p in (("e0-tf", "tf"), ("e0-tfp", "tfp"), ("e0-seq", "sequential"), ("e0-budget", "joint")):
+        require(cases[k]["policy"] == p and cases[k]["tokens"] == cases["e0-tf"]["tokens"]
+                and cases[k]["requests_sha256"] == cases["e0-tf"]["requests_sha256"], "E0 token drift")
+    budget = cases["e0-budget"]
+    paired = [x for x in budget["journal"] if x["window"]["batch"]]
+    require(budget["paired_steps"] == 0 and len(paired) == 2 and
+            all(x["choice"]["mode"] == "serial" and x["choice"]["fallback"]
+                and not x["choice"]["feasible"] and x["window"]["budget_us"] == 1 for x in paired),
+            "infeasible fallback missing")
+    batch, replay = cases["switch-batch"], cases["switch-replay"]
+    require(batch["policy"] == replay["policy"] == "joint" and batch["verification"]["unsplit"]["passed"]
+            and batch["verification"]["serial_capture_equal"] and batch["paired_steps"] == replay["paired_steps"] == 4
+            and batch["journal"] == replay["journal"]
+            and batch["gates"] == replay["gates"] == 1 and batch["commands"] == replay["commands"] == 107
+            and batch["tokens"]+[[]] == replay["tokens"] and
+            batch["dispatch_checksum"] == replay["dispatch_checksum"], "stream and batch differ")
+    require([(x["choice"]["kernel"], x["choice"]["mode"]) for x in batch["journal"]] ==
+            [("TFP", "serial")] + [("TFP", "immediate")]*3 + [("TF", "gated"), (None, "serial")],
+            "did not execute the kernel and mode switch")
+
+
 def verify(root, nz, timing):
     cfg, plan, manifest = open_bundle(nz)
     _, target, timing_manifest = open_bundle(timing)
@@ -87,23 +109,7 @@ def verify(root, nz, timing):
     verify_functional(timing, nz, [root/f"e0-{k}"/"result.json" for k in ("tf", "tfp")])
     cases = {name: check_case(root, nz, cfg, plan, name) for name in
              ("e0-tf", "e0-tfp", "e0-seq", "e0-budget", "switch-batch", "switch-replay")}
-    for k, p in (("e0-tf", "tf"), ("e0-tfp", "tfp"), ("e0-seq", "sequential"), ("e0-budget", "joint")):
-        require(cases[k]["policy"] == p and cases[k]["tokens"] == cases["e0-tf"]["tokens"]
-                and cases[k]["requests_sha256"] == cases["e0-tf"]["requests_sha256"], "E0 token drift")
-    budget = cases["e0-budget"]
-    require(budget["paired_steps"] == 0 and sum(bool(x["window"]["batch"]) for x in budget["journal"]) == 2
-            and all(x["choice"]["mode"] == "serial" and
-            x["choice"]["fallback"] and not x["choice"]["feasible"] and x["window"]["budget_us"] == 1
-            for x in budget["journal"] if x["window"]["batch"]), "infeasible fallback missing")
-    batch, replay = cases["switch-batch"], cases["switch-replay"]
-    require(batch["policy"] == replay["policy"] == "joint" and batch["verification"]["unsplit"]["passed"]
-            and batch["journal"] == replay["journal"]
-            and batch["gates"] == replay["gates"] == 1 and batch["commands"] == replay["commands"] == 107
-            and batch["tokens"]+[[]] == replay["tokens"] and
-            batch["dispatch_checksum"] == replay["dispatch_checksum"], "stream and batch differ")
-    require([(x["choice"]["kernel"], x["choice"]["mode"]) for x in batch["journal"]] ==
-            [("TFP", "serial")] + [("TFP", "immediate")]*3 + [("TF", "gated"), (None, "serial")],
-            "did not execute the kernel and mode switch")
+    check_cases(cases)
     return dict(scope="nonzero synthetic BF16, 7B body width, one layer, vocab 256, SDE functionality",
                 config=cfg, ace_opt_sha256=manifest["ace_opt_sha256"],
                 weights_sha256=manifest["sha256"]["weights.bin"],
