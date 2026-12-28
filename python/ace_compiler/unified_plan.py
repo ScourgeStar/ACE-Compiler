@@ -34,6 +34,8 @@ def build_unified_compiler_plan(cfg: dict, target: CompileTarget, placement=None
             "n_block": 256 if (not is_kv and n > 256) else 0,
             "is_kv": is_kv,
         }
+    snake_enabled = any(spec["k_block"] < spec["k"] and spec["n"] > 256
+                        for spec in projections.values())
     plan = {
         "version": 1,
         "target": {"addressed_decode": target.addressed_decode,
@@ -51,7 +53,7 @@ def build_unified_compiler_plan(cfg: dict, target: CompileTarget, placement=None
             "blocking": {"k_block_source": "projection_shape_l2",
                          "n_block": 256, "tile_m_blocks": 4,
                          "tile_n_blocks": 2, "anti_alias_pad": True,
-                         "tile_transpose_pack": True, "snake_order": True},
+                         "tile_transpose_pack": True, "snake_order": snake_enabled},
             "software_pipeline": {"enabled": True, "k_unroll": 2,
                                   "prefetch_distance": 16,
                                   "double_buffer": True,
