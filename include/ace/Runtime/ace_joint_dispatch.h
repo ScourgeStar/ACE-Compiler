@@ -1,6 +1,7 @@
 #ifndef ACE_RUNTIME_JOINT_DISPATCH_H
 #define ACE_RUNTIME_JOINT_DISPATCH_H
 
+#ifdef ACE_JOINT_PREFILL
 /* Bundle-local bindings. Include only in a dual-kernel translation unit. */
 #include "joint_catalog.h"
 #include "tensor_kernels.h"
@@ -50,4 +51,5 @@ static inline int ace_joint_select(ace_joint_record_t *r, unsigned policy, ace_j
     r->profile = ace_joint_catalog.variants[d.selected.kernel].id;
     return 0;
 }
+#endif /* ACE_JOINT_PREFILL */
 #endif
