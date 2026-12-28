@@ -1,5 +1,7 @@
 #include "ace/Runtime/ace_hetero_runtime.h"
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 static ace_scheduler_ctx_t g_sched_ctx;
 _Thread_local int ace_tls_subworker = 0;
@@ -84,4 +86,45 @@ void ace_runtime_submit_ddr_pim_gemv(void *x, void *w, void *y,
     }
     ace_pim_submit_async((uint32_t)m, (uint32_t)n, (uint32_t)k,
                          (uint32_t)ch_mask, rank_mask, num_chunks, gap_ns);
+}
+
+/* The NPU/LPDDR extension has an IR and ABI shape but no hardware backend in
+ * the current ACEv1 runtime.  Define the symbols so experimental bundles fail
+ * at the execution boundary with an explicit diagnostic instead of a linker
+ * error or a silent no-op. */
+void ace_runtime_submit_npu_gemm(void *lhs, void *rhs, void *out,
+                                 int32_t m, int32_t n, int32_t k,
+                                 int32_t engine, int32_t ch_mask,
+                                 int32_t sram_bytes, int32_t fused_kv_dma) {
+    (void)lhs; (void)rhs; (void)out; (void)m; (void)n; (void)k;
+    (void)engine; (void)ch_mask; (void)sram_bytes; (void)fused_kv_dma;
+    g_sched_ctx.npu_submit_callbacks++;
+    g_sched_ctx.schedule_fallback_reason = 3;
+    fputs("ACE runtime: NPU backend is not executable on this target\n", stderr);
+    abort();
+}
+
+void ace_runtime_dma_barrier(int32_t engine_mask, int32_t dma_policy,
+                             int32_t layer_id, int64_t kv_bytes) {
+    (void)engine_mask; (void)dma_policy; (void)layer_id; (void)kv_bytes;
+    g_sched_ctx.dma_barrier_callbacks++;
+    g_sched_ctx.schedule_fallback_reason = 3;
+    fputs("ACE runtime: NPU DMA backend is not executable on this target\n", stderr);
+    abort();
+}
+
+void ace_runtime_apply_device_plan(int32_t host_engine, int32_t dram_kind,
+                                   int32_t pipeline_mode, int32_t prefill_mask,
+                                   int32_t pim_mask, int32_t sram_bytes,
+                                   int32_t dma_policy, int32_t link_gbps,
+                                   int64_t cpu_ns, int64_t npu_ns,
+                                   int64_t pim_ns, int64_t makespan_ns) {
+    (void)host_engine; (void)dram_kind; (void)pipeline_mode;
+    (void)prefill_mask; (void)pim_mask; (void)sram_bytes;
+    (void)dma_policy; (void)link_gbps; (void)cpu_ns; (void)npu_ns;
+    (void)pim_ns; (void)makespan_ns;
+    g_sched_ctx.device_plan_callbacks++;
+    g_sched_ctx.schedule_fallback_reason = 3;
+    fputs("ACE runtime: heterogeneous NPU device plan is not executable on this target\n", stderr);
+    abort();
 }
