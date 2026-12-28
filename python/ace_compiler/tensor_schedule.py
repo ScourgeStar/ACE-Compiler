@@ -72,34 +72,79 @@ def _check_outer_loops(func, body, s):
         raise ValueError(f"@{func} missing or unexpected transpose body for K tail")
 
 
+def _sibling_layout(m, name, widths, k, auto_spec):
+    """The emitter uses V's K block for QKV and Gate's for Gate+Up, with no N strip."""
+    kv = name == "qkv"
+    if auto_spec is not None:
+        local = auto_spec["by_local_m"][str(m)]
+        kb, pad = local["v" if kv else "gate"]["k_block"], local["q"]["anti_alias_pad"]
+    else:
+        kb, pad = compute_candidate3b_k_block(m, k, is_kv_proj=kv), m != 16
+    spec = dict(local_m=m, local_k=k, local_n=sum(widths), n_block=0,
+                k_block=kb, a_pack_cols=m // 16 + int(pad))
+    return projection_layout(spec), pad
+
+
+def _check_sibling_signature(func, body, m, k, widths, bias, kv):
+    """Validate each assembled panel and corresponding host-visible output."""
+    signature = body.split(")", 1)[0]
+    for j, width in enumerate(widths):
+        weight = f"memref<{width//32}x{k//2}x2x32xbf16> {{ace.weights_vnni2_{j}}}"
+        bias_arg = f"memref<{width}xf32> {{ace.bias_{j}}}"
+        if signature.count(weight) != 1 or (bias_arg in signature) != bias:
+            raise ValueError(f"@{func} invalid sibling {j} panel32 weight or bias")
+    marks = {
+        "ns": ("64", widths),
+        "bias_flags": ("32", [int(bias)] * len(widths)),
+        "kv_flags": ("32", [0] * (len(widths) - 1) + [int(kv)]),
+    }
+    for key, (bits, values) in marks.items():
+        actual = re.findall(r"\bace\.sibling_" + key + r" = array<i" + bits + r": ([\d, ]+)>", body)
+        if actual != [", ".join(map(str, values))]:
+            raise ValueError(f"@{func} incorrect sibling {key}")
+    if (f"ace.sibling_ways = {len(widths)} : i32" not in body
+            or (f"memref<{m*widths[-1]}xbf16> {{ace.kv_out}}" in signature) != kv):
+        raise ValueError(f"@{func} inconsistent sibling count or V output")
+
+
 def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, align_apack=False):
-    """Check all 21 variants, including those unused by the profile thread count."""
+    """Check base and sibling variants, including buckets unused by the current grid."""
     if set(variants) != set(BUCKET_ROWS):
         raise ValueError(f"expected all tensor MLIR variants {BUCKET_ROWS}")
     grid = hybrid_tensor_plan(cfg, tp, ftp)
     target = auto_spec["l2_bytes"] if auto_spec else DEFAULT_L2_BYTES
     groups = {}
+    fusion_cfg = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
+    siblings = {"qkv": ("q", "k", "v"), "gate_up": ("gate", "up")}
     for m, text in variants.items():
-        kernels = parse_mlir_access_profiles(text, require_movement=True)
+        kernels = parse_mlir_access_profiles(text, require_movement=True, include_fused=True)
+        if ("qkv" in kernels) != bool(fusion_cfg.get("sibling_shared_apack", False)):
+            raise ValueError(f"M={m} sibling kernels disagree with the planned dispatch")
         bodies = dict(mlir_projection_functions(text))
         for name, s in kernels.items():
             func = f"tensor_m{m}_{name}_proj"
             if s["func"] != func:
                 raise ValueError(f"expected @{func}, got @{s['func']}")
             body = bodies[func]
-            n = grid["local_widths"].get(name, cfg["hidden_size"])
+            names = siblings.get(name, (name,))
+            widths = [grid["local_widths"].get(key, cfg["hidden_size"]) for key in names]
+            n = sum(widths)
+            kv_width = widths[-1] if "v" in names else 0
             k = grid["k_splits"].get(name, cfg["hidden_size"])
-            fusion_cfg = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
             kv_fused_on = bool(fusion_cfg.get("kv_epilogue", True))
             bias_pre_on = bool(fusion_cfg.get("bias_residual_tile", True))
-            bias = cfg["qkv_bias"] and name in ("q", "k", "v")
+            bias = cfg["qkv_bias"] and name in ("q", "k", "v", "qkv")
             eff_bias = bias and bias_pre_on
             expected = dict(shape_m=m, shape_n=n, shape_k=k, flops=2 * m * n * k,
                             logical_read_bytes=2 * k * (m + n) + (4 * n if eff_bias else 0),
-                            logical_write_bytes=m * n * (2 if (name == "v" and kv_fused_on) else 4),
-                            kv_publish_bytes=2 * m * n if name == "v" else 0,
+                            logical_write_bytes=m * n * 4 - (m * kv_width * 2 if kv_fused_on else 0),
+                            kv_publish_bytes=2 * m * kv_width,
                             ddr_channel_mask=plan["prefill_channel_mask"])
-            if auto_spec:
+            if name in siblings:
+                layout, pad = _sibling_layout(m, name, widths, k, auto_spec)
+                expected.update(layout)
+                _check_sibling_signature(func, body, m, k, widths, bias, bool(kv_width))
+            elif auto_spec:
                 p = auto_spec["by_local_m"][str(m)][name]
                 expected.update(projection_layout(p))
                 pad = p["anti_alias_pad"]
@@ -110,7 +155,11 @@ def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, alig
                 raise ValueError(f"@{func} unexpected panel32 group")
             if "panel32_group" in expected:
                 groups.setdefault(str(m), {})[name] = expected["panel32_group"]
-            expected.update(_modeled_bytes(expected, target))
+            # The MLIR footprint sums all C outputs; only the widest sibling
+            # is updated at once when deciding whether partial C can spill.
+            active = dict(expected)
+            active["l2_working_set_bytes"] -= 4 * m * (n - max(widths))
+            expected.update(_modeled_bytes(active, target))
             for key, value in expected.items():
                 if s[key] != value:
                     raise ValueError(f"@{func} {key}={s[key]}, expected {value}")
@@ -126,9 +175,10 @@ def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, alig
             layout = f", strided<[{pitch}, 64, 32, 1]>" if pitch else ""
             signature = body.split(")", 1)[0]
             weight = f"memref<{n//32}x{k//2}x2x32xbf16{layout}> {{ace.weights_vnni2}}"
-            if (weight not in signature or ("{ace.bias}" in signature) != bias
-                    or ("{ace.kv_out}" in signature) != (name == "v")
-                    or ("ace.kv_fused = true" in body) != (name == "v" and kv_fused_on)):
+            if ((name not in siblings and (weight not in signature or ("{ace.bias}" in signature) != bias))
+                    or ("{ace.kv_out}" in signature) != bool(kv_width)
+                    or ("ace.kv_fused = true" in body) != (bool(kv_width) and kv_fused_on)
+                    or ("ace.bias_residual_preseeded = true" in body) != eff_bias):
                 raise ValueError(f"@{func} panel32 view or epilogue mismatch")
             cols = m // 16 + int(pad)
             alignment = "{alignment = 64 : i64} " if align_apack else ""

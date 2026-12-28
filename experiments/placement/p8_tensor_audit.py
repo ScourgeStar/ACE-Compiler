@@ -63,7 +63,7 @@ def retained(root):
     require(("auto" if mode is True else mode) == (spec["mode"] if spec else False),
             "P8 automatic schedule mode differs from driver receipt")
     verify_tensor_lowering(f["cfg"], plan, 4, 8, variants, auto_spec=spec, align_apack=align)
-    kernels = {m: parse_mlir_access_profiles(ir, require_movement=True) for m, ir in variants.items()}
+    kernels = {m: parse_mlir_access_profiles(ir, require_movement=True, include_fused=True) for m, ir in variants.items()}
     return f, plan, kernels, build, bound[cap.fx.ELF]
 
 

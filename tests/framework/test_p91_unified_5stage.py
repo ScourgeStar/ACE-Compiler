@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from ace_compiler.framework import OPT, build, open_bundle, read, run, write
+from ace_compiler.tensor_link import _elf, verify_linked_projections
 
 
 class FiveStageArgumentTests(unittest.TestCase):
@@ -59,6 +60,19 @@ class UnifiedFiveStageTests(unittest.TestCase):
                       ffn_tensor_parallel=8, **kw)
                 _, plan, _ = open_bundle(bdir)
                 plans[name] = plan
+                linked = verify_linked_projections(bdir, fused=kw["tensor_fuse_siblings"])
+                self.assertEqual(linked["functions_per_binary"], 27 if kw["tensor_fuse_siblings"] else 21)
+                if name == "TFP":
+                    # A damaged linked sibling must be detected even if all seven
+                    # base projections still match their source objects.
+                    guest = bdir / "ace-sde"
+                    data = guest.read_bytes()
+                    code = _elf(guest, relocatable=False)[0]["tensor_m16_qkv_proj"][1]
+                    offset = data.index(code)
+                    damaged = base / "damaged"
+                    damaged.write_bytes(data[:offset] + bytes([data[offset] ^ 1]) + data[offset+1:])
+                    with self.assertRaisesRegex(ValueError, "linked function mismatch.*qkv"):
+                        verify_linked_projections(bdir, [damaged], fused=True)
 
             self.assertEqual(plans["U"]["compiler_lowering"]["kv_fused"], 0)
             self.assertEqual(plans["U"]["compiler_lowering"]["scheduled_swp"], 0)

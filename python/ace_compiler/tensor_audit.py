@@ -29,6 +29,9 @@ def predict_instructions(cfg, plan, kernels, epochs, workers):
     """Sum local instructions across actual slices, including a cancelled partial chunk."""
     tp = plan["tensor"]["degree"]
     ftp = plan["tensor"].get("ffn_degree", tp)
+    fusion = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
+    fused = fusion.get("sibling_shared_apack", False)
+    preseed = cfg["qkv_bias"] and fusion.get("bias_residual_tile", True)
     per_core = dict(matrix_op=[0] * workers, matrix_mov=[0] * workers)
     totals = {}
     for epoch in epochs:
@@ -37,8 +40,15 @@ def predict_instructions(cfg, plan, kernels, epochs, workers):
         layers = epoch.get("layer_end", plan["layers"]) - epoch.get("layer_begin", 0)
         for name, active, m in projection_grid(tp, ftp, epoch["prefill_dispatch"]):
             require(active <= workers, "tensor work exceeds available workers")
+            # One shared activation transpose and one release per physical
+            # function. K, V and Up are already included in the sibling N.
+            if fused:
+                if name in ("k", "v", "up"):
+                    continue
+                name = {"q": "qkv", "gate": "gate_up"}.get(name, name)
+            require(name in kernels[m], f"missing dispatched tensor_m{m}_{name}_proj")
             s = kernels[m][name]
-            counts = projection_instructions(s, cfg["qkv_bias"] and name in ("q", "k", "v"))
+            counts = projection_instructions(s, preseed and name in ("q", "k", "v", "qkv"))
             for key, count in counts.items():
                 totals[key] = totals.get(key, 0) + layers * active * count
                 if key in per_core:
@@ -64,7 +74,7 @@ def verify_execution(bundle, cfg, plan, path):
     requests = read(inputs)
     graph = expand_execution(plan, requests, report)
     kernels = {m: parse_mlir_access_profiles((bundle / f"tensor_m{m}.opt.mlir").read_text(encoding="utf-8"),
-                                               require_movement=True) for m in BUCKET_ROWS}
+                                               require_movement=True, include_fused=True) for m in BUCKET_ROWS}
     workers = layout["num_cores"] if engine == "gem5" else layout["prefill_threads"]
     expected = predict_instructions(cfg, plan, kernels, graph["epochs"], workers)
     result = dict(engine=engine, result_sha256=digest(path), epochs=len(graph["epochs"]),
@@ -90,10 +100,11 @@ def verify_execution(bundle, cfg, plan, path):
 def verify_tensor(bundle, result=None):
     cfg, plan, manifest = open_bundle(bundle)
     require("tensor_lowering" in plan, "this build has no verified tensor lowering receipt")
+    fused = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {}).get("sibling_shared_apack", False)
     response = dict(model=cfg["model_name"], source=manifest["source"],
                     l2_bytes=plan["stage_profile"]["l2_capacity_bytes"],
                     mode=plan.get("tensor_auto_plan", {}).get("mode", "manual"),
-                    lowering=plan["tensor_lowering"], linked=verify_linked_projections(bundle))
+                    lowering=plan["tensor_lowering"], linked=verify_linked_projections(bundle, fused=fused))
     if result is not None:
         response["execution"] = verify_execution(bundle, cfg, plan, result)
     return response

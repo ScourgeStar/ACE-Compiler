@@ -69,8 +69,8 @@ def _elf(path, *, relocatable):
     return functions, fixups, sha256(text).hexdigest()
 
 
-def verify_linked_projections(bundle, binaries=None):
-    """Return object text identities only after all 21 functions match each executable."""
+def verify_linked_projections(bundle, binaries=None, *, fused=None):
+    """Reconcile the seven base projections and any two sibling kernels at each M."""
     if binaries is None:
         binaries = (bundle / "ace-sde", bundle / "ace-gem5")
     images = {path.name: _elf(path, relocatable=False)[0] for path in binaries}
@@ -82,14 +82,22 @@ def verify_linked_projections(bundle, binaries=None):
     for m in BUCKET_ROWS:
         obj = bundle / f"tensor_m{m}.o"
         source, fixups, hashes[obj.name] = _elf(obj, relocatable=True)
-        for projection in ("q", "k", "v", "gate", "up", "o", "down"):
+        projections = ("q", "k", "v", "gate", "up", "o", "down")
+        siblings = ("qkv", "gate_up")
+        present = [f"tensor_m{m}_{n}_proj" in source for n in siblings]
+        if fused is None:
+            fused = any(present)
+        if any(has != fused for has in present):
+            raise ValueError(f"unexpected or missing sibling kernels in {obj.name}")
+        for projection in projections + (siblings if fused else ()):
             name = f"tensor_m{m}_{projection}_proj"
             if name not in source:
                 raise ValueError(f"missing @{name} in {obj.name}")
             addr, code = source[name]
             sites = [(at - addr, target) for at, target in fixups if addr <= at < addr + len(code)]
-            callbacks = ["ace_runtime_record_access_profile", "ace_runtime_apply_schedule_plan"]
-            if projection == "v":
+            ways = {"qkv": 3, "gate_up": 2}.get(projection, 1)
+            callbacks = ["ace_runtime_record_access_profile", "ace_runtime_apply_schedule_plan"] * ways
+            if projection in ("v", "qkv"):
                 callbacks.append("ace_runtime_kv_publish")
             if sorted(target for _, target in sites) != sorted(callbacks):
                 raise ValueError(f"unexpected callback relocations in @{name}")

@@ -133,13 +133,45 @@ class LiveTensorScheduleTests(unittest.TestCase):
         cls.ir = {m: cls.lower(m, cls.spec) for m in (16, 32, 64)}
 
     @staticmethod
-    def lower(m, spec, align=False):
-        funcs = _tensor_funcs(CFG, m, PLAN, 4, 8, proj_overrides=spec["by_local_m"][str(m)])
+    def lower(m, spec, align=False, *, fused=False):
+        funcs = _tensor_funcs(CFG, m, PLAN, 4, 8, proj_overrides=spec["by_local_m"][str(m)],
+                              fuse_siblings=fused)
         blocking = "--ace-prefill-tile-blocking" + ("=align-apack=true" if align else "")
         return subprocess.check_output(
             [OPT, "-", blocking, "--ace-kv-layout-fusion", "--ace-schedule-prefetch=prefetch-dist=16",
              _access_profile_flag(spec["l2_bytes"])], input="module {\n" + "\n".join(funcs) + "}\n",
             text=True)
+
+    def test_sibling_kernel_layout_and_dispatch(self):
+        ir = {m: self.lower(m, self.spec, fused=True) for m in self.ir}
+        fusion = dict(sibling_shared_apack=True, bias_residual_tile=True, kv_epilogue=True)
+        plan = dict(PLAN, compiler_plan=dict(prefill=dict(fusion=fusion)),
+                    tensor=dict(degree=4, ffn_degree=8), layers=28)
+        verify_tensor_lowering(CFG, plan, 4, 8, ir, auto_spec=self.spec)
+        with self.assertRaisesRegex(ValueError, "sibling kernels"):
+            verify_tensor_lowering(CFG, plan, 4, 8, self.ir, auto_spec=self.spec)
+        for old, new in (("ace.weights_vnni2_2", "ace.weights_vnni2_0"),
+                         ("ace.sibling_ns = array<i64: 896", "ace.sibling_ns = array<i64: 128"),
+                         ("ace.sibling_ways = 2", "ace.sibling_ways = 3"),
+                         ("ace.sibling_kv_flags = array<i32: 0, 0, 1>",
+                          "ace.sibling_kv_flags = array<i32: 1, 0, 0>")):
+            with self.subTest(field=old):
+                self.assertIn(old, ir[64])
+                with self.assertRaisesRegex(ValueError, "sibling"):
+                    verify_tensor_lowering(CFG, plan, 4, 8, {**ir, 64: ir[64].replace(old, new, 1)},
+                                           auto_spec=self.spec)
+        kernels = {m: parse_mlir_access_profiles(t, require_movement=True, include_fused=True)
+                   for m, t in ir.items()}
+        # First ROI counters from the archived P91 one-layer driver runs.
+        for m, expected in ((16, 250712), (32, 619680), (64, 1864480)):
+            grid = dict(active_threads=4 if m == 16 else 8, ffn_active_threads=8, padded_rows=m)
+            epoch = dict(prefill=1, layer_end=1, prefill_dispatch=grid)
+            counts = predict_instructions(CFG, plan, kernels, [epoch], 9)
+            self.assertEqual(counts["totals"]["matrix_mov"], expected)
+            self.assertEqual(counts["per_core"]["matrix_mov"][-1], 0)
+        fusion.update(sibling_shared_apack=False, bias_residual_tile=False, kv_epilogue=False)
+        self.assertEqual(predict_instructions(CFG, plan, kernels, [epoch], 9)
+                         ["totals"]["matrix_mov"], 2082616)
 
     def test_all_projections_and_custom_target(self):
         verify_tensor_lowering(CFG, PLAN, 4, 8, self.ir, auto_spec=self.spec)
