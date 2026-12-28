@@ -967,6 +967,20 @@ struct ACEDDRPIMPartitionPass
         int64_t chosenKBlk = std::min<int64_t>(s.K, 512);
         if ((chosenKBlk % 2) != 0)
           chosenKBlk = s.K;
+        // Preserve the projection-specific reduction block selected by the
+        // frontend. The stage profile and tile loop must describe the same K.
+        if (op->hasAttr("ace.k_block")) {
+          auto block = op->getAttrOfType<IntegerAttr>("ace.k_block");
+          if (!block || block.getInt() <= 0 || block.getInt() > s.K ||
+              (block.getInt() % 2) != 0 ||
+              (op->hasAttr("ace.kv_proj") && s.K % block.getInt() != 0)) {
+            op->emitError("expected a positive even ace.k_block within K "
+                          "and an exact divisor for the fused KV projection");
+            signalPassFailure();
+            return;
+          }
+          chosenKBlk = block.getInt();
+        }
 
         stage->setAttr("ace.ddr_channel_mask", builder.getI32IntegerAttr(plan.prefillChMask));
         stage->setAttr("ace.tile_m_blocks", builder.getI32IntegerAttr(mb));

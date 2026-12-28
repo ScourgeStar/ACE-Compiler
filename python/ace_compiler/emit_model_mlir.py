@@ -43,6 +43,7 @@ def emit_kernel_func(
     has_residual: bool = False,
     is_kv_proj: bool = False,
     force_nb: int | None = None,
+    lowering_attrs: dict | None = None,
 ) -> str:
     mb, nb = tile_geometry(m, n, force_nb=force_nb)
     n_tile = nb * 16
@@ -71,6 +72,14 @@ def emit_kernel_func(
     ]
     if is_kv_proj:
         attrs.insert(0, "ace.kv_proj")
+    if lowering_attrs:
+        if lowering_attrs.get("k_block") is not None:
+            attrs.append(f"ace.k_block = {int(lowering_attrs['k_block'])} : i64")
+        if lowering_attrs.get("n_block") is not None:
+            attrs.append(f"ace.n_block = {int(lowering_attrs['n_block'])} : i64")
+        if "anti_alias_pad" in lowering_attrs:
+            pad = "true" if lowering_attrs["anti_alias_pad"] else "false"
+            attrs.append(f"ace.anti_alias_pad = {pad}")
 
     arg_str = ",\n      ".join(args)
     attr_str = ", ".join(attrs)

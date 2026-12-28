@@ -4,8 +4,36 @@ from __future__ import annotations
 import hashlib
 import json
 
-from .stage_profile import compute_candidate3b_k_block
+from .auto_plan import (L2_BUDGET_DIVISOR, normalize_auto_mode,
+                        plan_tensor_projections, select_projection_plan)
 from .compile_target import CompileTarget
+
+
+def projection_specs(cfg: dict):
+    d = int(cfg["hidden_size"])
+    f = int(cfg["intermediate_size"])
+    kv = int(cfg["num_key_value_heads"]) * int(cfg["head_dim"])
+    if any(n <= 0 or n % 32 for n in (d, kv, f)):
+        raise ValueError("addressed ACE kernels require D, KV width and FFN width divisible by 32")
+    return (("q", d, d, False), ("k", kv, d, False),
+            ("v", kv, d, True), ("o", d, d, False),
+            ("gate", f, d, False), ("up", f, d, False),
+            ("down", d, f, False))
+
+
+def _full_layer_projection_plan(cfg: dict, *, l2_bytes: int) -> dict:
+    """Use the same per-projection selector as tensor auto planning.
+
+    The addressed M=64 path has one worker.  Keeping the selector here gives
+    the full-layer compiler the same L2 budget, anti-alias decision and N-strip
+    rule as tensor variants, instead of maintaining a second K-block formula.
+    """
+    return {
+        name: select_projection_plan(name, 64, n, k, active_workers=1,
+                                     is_kv_proj=is_kv, l2_bytes=l2_bytes,
+                                     mode="auto")
+        for name, n, k, is_kv in projection_specs(cfg)
+    }
 
 
 def build_unified_compiler_plan(
@@ -18,47 +46,56 @@ def build_unified_compiler_plan(
     sibling_apack_fusion: bool = False,
     sw_pipeline: bool = True,
     prefetch_distance: int = 16,
+    tensor_parallel: int = 1,
+    ffn_tensor_parallel: int | None = None,
+    tensor_auto_mode: bool | str | None = None,
 ) -> dict:
     target.validate_for_cfg(cfg)
-    d = int(cfg["hidden_size"])
-    f = int(cfg["intermediate_size"])
-    kv = int(cfg["num_key_value_heads"]) * int(cfg["head_dim"])
-    projections = {}
-    for name, m, n, k, is_kv in (
-        ("q", 64, d, d, False), ("k", 64, kv, d, False),
-        ("v", 64, kv, d, True), ("o", 64, d, d, False),
-        ("gate", 64, f, d, False), ("up", 64, f, d, False),
-        ("down", 64, d, f, False),
-    ):
-        projections[name] = {
-            "m": m, "n": n, "k": k,
-            "k_block": compute_candidate3b_k_block(m, k, is_kv_proj=is_kv),
-            "n_block": 256 if (not is_kv and n > 256) else 0,
-            "is_kv": is_kv,
-        }
-    snake_enabled = any(spec["k_block"] < spec["k"] and spec["n"] > 256
+    l2_bytes = int(target.l2_bytes)
+    projections = _full_layer_projection_plan(cfg, l2_bytes=l2_bytes)
+    tensor_variants = None
+    if tensor_parallel > 1 and tensor_auto_mode:
+        mode = normalize_auto_mode(tensor_auto_mode)
+        tensor_variants = plan_tensor_projections(
+            cfg, tensor_parallel, ffn_tensor_parallel,
+            mode=mode, l2_bytes=l2_bytes)
+    snake_enabled = any(spec["k_block"] < spec["local_k"] and spec["local_n"] > 32
                         for spec in projections.values())
+    # Keep the common pass option conservative.  Per-projection attrs carry the
+    # authoritative K/N choices and are checked against this receipt downstream.
+    n_blocks = {int(spec["n_block"]) for spec in projections.values()}
+    common_n_block = n_blocks.pop() if len(n_blocks) == 1 else 0
     eff_pf = int(prefetch_distance) if sw_pipeline else 0
     eff_unroll = 2 if sw_pipeline else 1
     plan = {
-        "version": 1,
+        "version": 2,
         "target": {"addressed_decode": target.addressed_decode,
                    "pipeline_mode": target.pipeline_mode,
                    "prefill_channel_mask": target.prefill_channel_mask,
                    "pim_channel_mask": target.pim_channel_mask,
                    "epoch_staged_kv": target.epoch_staged_kv,
                    "ddr_channels": target.ddr_channels,
-                   "l2_bytes": target.l2_bytes},
+                   "l2_bytes": l2_bytes},
         "prefill": {
             "engine": "ace_systolic",
             "fusion": {"kv_epilogue": bool(kv_fusion), "linear_epilogue": False,
                        "bias_residual_tile": bool(bias_residual_tile), "bf16_tcvtrow": True,
                        "relu_in_register": False,
                        "sibling_shared_apack": bool(sibling_apack_fusion)},
-            "blocking": {"k_block_source": "projection_shape_l2",
-                         "n_block": 256, "tile_m_blocks": 4,
-                         "tile_n_blocks": 2, "anti_alias_pad": True,
-                         "tile_transpose_pack": True, "snake_order": snake_enabled},
+            "blocking": {"k_block_source": "auto_plan.select_projection_plan",
+                         "k_block_by_projection": {k: v["k_block"] for k, v in projections.items()},
+                         "n_block": common_n_block,
+                         "n_block_by_projection": {k: v["n_block"] for k, v in projections.items()},
+                         "anti_alias_pad_by_projection": {k: v["anti_alias_pad"] for k, v in projections.items()},
+                         "tile_m_blocks": 4, "tile_n_blocks": 2,
+                         "anti_alias_pad": any(v["anti_alias_pad"] for v in projections.values()),
+                         "tile_transpose_pack": True, "snake_order": snake_enabled,
+                         "l2_budget_bytes": l2_bytes,
+                         "l2_budget_divisor": L2_BUDGET_DIVISOR,
+                         # The MLIR attribute on every matmul is authoritative.
+                         # This pass option is only a safe fallback for hand-written ops.
+                         "k_block_option_fallback": 512,
+                         "per_projection_attrs": True},
             "software_pipeline": {"enabled": bool(sw_pipeline), "k_unroll": eff_unroll,
                                   "prefetch_distance": eff_pf,
                                   "double_buffer": bool(sw_pipeline),
@@ -74,12 +111,16 @@ def build_unified_compiler_plan(
                       "fallback": "serial_on_profile_mismatch",
                       "placement": placement.get("policy") if isinstance(placement, dict) else None},
     }
-    if not sibling_apack_fusion:
-        if kv_fusion and bias_residual_tile and sw_pipeline and eff_pf == 16:
-            plan["prefill"]["fusion"].pop("sibling_shared_apack", None)
-    canonical = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
-    plan["sha256"] = hashlib.sha256(canonical).hexdigest()
+    if tensor_variants is not None:
+        plan["prefill"]["tensor_variants"] = tensor_variants
+    plan["sha256"] = plan_digest(plan)
     return plan
+
+
+def plan_digest(plan: dict) -> str:
+    payload = {key: value for key, value in plan.items() if key != "sha256"}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(canonical).hexdigest()
 
 
 def pass_options(plan: dict, *, n_block: int | None = None, align_apack: bool = False) -> tuple[str, str, str]:
@@ -89,7 +130,7 @@ def pass_options(plan: dict, *, n_block: int | None = None, align_apack: bool = 
     swp = pre.get("software_pipeline", {})
     fusion_cfg = pre.get("fusion", {})
     nb = blk.get("n_block", 256) if n_block is None else n_block
-    tile = ["k-block=512", f"n-block={int(nb)}",
+    tile = [f"k-block={int(blk.get('k_block_option_fallback', 512))}", f"n-block={int(nb)}",
             f"tile-m-blocks={int(blk.get('tile_m_blocks', 4))}",
             f"tile-n-blocks={int(blk.get('tile_n_blocks', 2))}",
             f"on-demand-pack={'true' if blk.get('tile_transpose_pack', True) else 'false'}",
