@@ -155,8 +155,10 @@ static int report(const ace_batch_t *batch, const ace_result_t *r) {
     for (size_t i = 0; i < r->epochs; ++i)
         printf("%s[%u,%u]", i ? "," : "", r->events[i].layer_begin, r->events[i].layer_end);
     printf("],\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64
-           ",\"pim_gate_windows\":%" PRIu64 ",\"pim_gate_wait_ticks\":%" PRIu64 "}\n",
-           r->dispatch_windows, r->dispatch_checksum, r->pim_gate_windows, r->pim_gate_wait_ticks);
+           ",\"pim_gate_windows\":%" PRIu64 ",\"pim_gate_wait_ticks\":%" PRIu64
+           ",\"selected_pipeline_mode\":%" PRIu32 ",\"schedule_fallback_reason\":%" PRIu32 "}\n",
+           r->dispatch_windows, r->dispatch_checksum, r->pim_gate_windows, r->pim_gate_wait_ticks,
+           r->selected_pipeline_mode, r->schedule_fallback_reason);
     return fflush(stdout) || ferror(stdout) ? -1 : 0;
 }
 
