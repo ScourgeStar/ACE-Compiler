@@ -89,7 +89,8 @@ def _profile(cfg, plan, tp, ftp, variants, *, movement_timing, auto_spec, align_
         cfg, tp=tp, ffn_tp=ftp, prefill_threads=max(2 * tp, ftp),
         prefill_ch_mask=plan["prefill_channel_mask"], pim_ch_mask=plan["pim_channel_mask"],
         decode_micro_batch=int(plan.get("decode_micro_batch", 0) or 0),
-        mlir_variants=variants, include_movement=movement_timing, l2_bytes=target)
+        mlir_variants=variants, include_movement=movement_timing, l2_bytes=target,
+        compiler_plan=plan.get("compiler_plan"))
     return movement_profile(profile) if movement_timing else profile
 
 

@@ -322,6 +322,7 @@ def build_compiled_stage_profile(
     n_block_opt: int = 256,
     l2_bytes: int = 512 * 1024,
     include_movement: bool = False,
+    compiler_plan: Optional[dict] = None,
 ) -> dict:
     """Build a three-bucket stage profile.
 
@@ -554,6 +555,11 @@ def build_compiled_stage_profile(
         "buckets": buckets,
         "decode": decode_desc,
     }
+    if compiler_plan is not None:
+        digest = compiler_plan.get("sha256") if isinstance(compiler_plan, dict) else None
+        if not digest:
+            raise ValueError("compiler_plan must contain a lowering-plan sha256")
+        prof["compiler_plan_sha256"] = str(digest)
     canonical = json.dumps(prof, sort_keys=True, separators=(",", ":")).encode("utf-8")
     prof["profile_sha256"] = hashlib.sha256(canonical).hexdigest()
     return prof
