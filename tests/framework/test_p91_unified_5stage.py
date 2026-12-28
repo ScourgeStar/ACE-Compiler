@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +12,19 @@ import unittest
 from ace_compiler.framework import OPT, build, open_bundle, read, run, write
 
 
-@unittest.skipUnless(OPT.is_file(), "requires built ace-opt")
+class FiveStageArgumentTests(unittest.TestCase):
+    def test_dense_build_rejects_tensor_only_fusion_options_before_writing(self):
+        cfg = Path(__file__).resolve().parents[2] / "models/qwen-tiny-cross.json"
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "bundle"
+            for kw in (dict(tensor_kv_fusion=False), dict(tensor_fuse_siblings=True)):
+                with self.subTest(kw=kw), self.assertRaisesRegex(ValueError, "tensor parallelism"):
+                    build(cfg, None, out, **kw)
+                self.assertFalse(out.exists())
+
+
+@unittest.skipUnless(OPT.is_file() and os.getenv("ACE_MLIR_TRANSLATE") and os.getenv("ACE_LLC"),
+                     "requires built ace-opt, MLIR and LLVM")
 class UnifiedFiveStageTests(unittest.TestCase):
     def _tiny_gqa_cfg(self) -> dict:
         root = Path(__file__).resolve().parents[2]

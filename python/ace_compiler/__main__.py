@@ -38,7 +38,7 @@ def main():
     compile_model.add_argument("--tensor-l2-bytes", type=int,
                                help="private L2 capacity in bytes for auto planning and gem5")
     compile_model.add_argument("--no-tensor-kv-fusion", action="store_true",
-                               help="disable in-tile Bias/Residual preseed and V BF16 epilogue fusion for ablation")
+                               help="disable in-tile Bias/Residual and V BF16 fusion for a tensor-parallel ablation")
     compile_model.add_argument("--tensor-fuse-siblings", action="store_true",
                                help="enable intra-Kb shared-aPack fusion across Q+K+V and Gate+Up")
     compile_model.add_argument("--no-tensor-sw-pipeline", action="store_true",

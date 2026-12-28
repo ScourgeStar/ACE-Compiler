@@ -139,6 +139,12 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         fast_runtime = tail_tiles = True
     eff_ffn_tp = tensor_parallel if ffn_tensor_parallel is None else ffn_tensor_parallel
     tensor = hybrid_tensor_plan(cfg, tensor_parallel, eff_ffn_tp if tensor_parallel > 1 else ffn_tensor_parallel)
+    # The fallback bias addition and FP32 -> BF16 V packing live in the
+    # tensor worker. A dense model has neither fallback on this ABI.
+    require(type(tensor_kv_fusion) is bool and (tensor or tensor_kv_fusion),
+            "disabling tensor_kv_fusion requires tensor parallelism for bias and V packing")
+    require(type(tensor_fuse_siblings) is bool and (tensor or not tensor_fuse_siblings),
+            "tensor_fuse_siblings requires tensor parallelism")
     require(type(tensor_movement_timing) is bool and (not tensor_movement_timing or
             (tensor and deployment is None and placement == "shared" and not tensor_group_panels
              and (tensor_parallel, eff_ffn_tp) == (4, 8)
