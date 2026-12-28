@@ -25,6 +25,13 @@ void ace_runtime_apply_schedule_plan(int32_t pipeline_mode, int32_t prefill_ch_m
     g_sched_ctx.active_plan.est_ace_ns = (uint64_t)est_ace_ns;
     g_sched_ctx.active_plan.est_pim_ns = (uint64_t)est_pim_ns;
     g_sched_ctx.active_plan.est_makespan_ns = (uint64_t)est_makespan_ns;
+    // The compiler callback is the runtime's selected action.  Keep an
+    // explicit decision record so replay and production runs expose whether
+    // the critical-path plan was accepted or had to fall back.
+    g_sched_ctx.selected_pipeline_mode = (uint32_t)(pipeline_mode >= 0 ? pipeline_mode : 0);
+    g_sched_ctx.schedule_fallback_reason = 0;
+    if (!prefill_ch_mask || !pim_ch_mask || !epoch_staged_kv)
+        g_sched_ctx.schedule_fallback_reason = 1; /* invalid overlap contract */
 }
 
 void ace_runtime_record_access_profile(int32_t chunk_id, int64_t flops,
@@ -61,7 +68,20 @@ void ace_runtime_kv_publish(void *kv_ptr, int32_t layer_id, int32_t head_begin,
 void ace_runtime_submit_ddr_pim_gemv(void *x, void *w, void *y,
                                      int32_t m, int32_t n, int32_t k,
                                      int32_t part, int32_t ch_mask) {
-    (void)x; (void)w; (void)y; (void)part;
+    (void)x; (void)w; (void)y;
     g_sched_ctx.pim_submit_callbacks++;
-    ace_pim_submit_async((uint32_t)m, (uint32_t)n, (uint32_t)k, (uint32_t)ch_mask, 0x3u, 16u, 200u);
+    // Preserve the compiler partition granularity in the doorbell descriptor.
+    // The old path silently discarded `part` and always used a rank/16-chunk
+    // descriptor, making channel/rank plans observationally identical.
+    uint32_t rank_mask = 0x3u, num_chunks = 16u, gap_ns = 200u;
+    switch (part) {
+    case 0: rank_mask = 0x1u; num_chunks = 4u;  gap_ns = 100u; break; /* channel */
+    case 1: rank_mask = 0x3u; num_chunks = 16u; gap_ns = 200u; break; /* rank */
+    case 2: rank_mask = 0xFu; num_chunks = 32u; gap_ns = 100u; break; /* bank group */
+    default:
+        g_sched_ctx.schedule_fallback_reason = 2; /* unknown partition */
+        break;
+    }
+    ace_pim_submit_async((uint32_t)m, (uint32_t)n, (uint32_t)k,
+                         (uint32_t)ch_mask, rank_mask, num_chunks, gap_ns);
 }

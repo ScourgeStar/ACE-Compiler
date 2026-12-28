@@ -166,6 +166,8 @@ typedef struct ace_scheduler_ctx {
     uint32_t last_ch_mask;
     uint32_t preemptible_callbacks;
     uint32_t overlap_ok_callbacks;
+    uint32_t selected_pipeline_mode;
+    uint32_t schedule_fallback_reason;
 } ace_scheduler_ctx_t;
 
 extern ACE_THREAD_LOCAL int ace_tls_subworker;

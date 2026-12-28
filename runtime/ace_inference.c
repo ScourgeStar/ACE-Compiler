@@ -1612,6 +1612,8 @@ static int finish(session_t *s) {
 #ifndef ACE_HOST_REFERENCE
     const ace_scheduler_ctx_t *ctx = ace_scheduler_global();
     r->plan_callbacks = ctx->plan_callbacks;
+    r->selected_pipeline_mode = ctx->selected_pipeline_mode;
+    r->schedule_fallback_reason = ctx->schedule_fallback_reason;
     REQUIRE(ctx->profile_callbacks == r->plan_callbacks &&
             r->plan_callbacks == r->prefill_layers*7);
     if (r->chunks)
