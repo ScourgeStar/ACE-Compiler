@@ -13,6 +13,7 @@ from .graph import graph_header, read_graph
 from .placement import compile_adaptive_policy
 from .stage_profile import compute_candidate3b_k_block
 from .compile_target import CompileTarget, target_for_build
+from .unified_plan import build_unified_compiler_plan, pass_options
 
 
 _CHUNK = 64
@@ -174,6 +175,26 @@ def _access_profile_flag(l2_bytes, ddr_channels=4):
     return flag
 
 
+def _compiler_lowering_receipt(text: str) -> dict:
+    """Extract the actual fusion/SWP decisions emitted by ace-opt."""
+    def ints(name):
+        return [int(v) for v in re.findall(r"\b" + re.escape(name) + r"\s*=\s*(\d+)", text)]
+    def bools(name):
+        return [v == "true" for v in re.findall(r"\b" + re.escape(name) + r"\s*=\s*(true|false)", text)]
+    prefetch = ints("ace.prefetch_dist")
+    unroll = ints("ace.k_unroll")
+    return {
+        "scheduled_swp": sum(bools("ace.scheduled_swp")),
+        "kv_fused": sum(bools("ace.kv_fused")),
+        "linear_fused": sum(bools("ace.bf16_out")),
+        "prefetch_dist": sorted(set(prefetch)),
+        "k_unroll": sorted(set(unroll)),
+        "tile_transpose_pack": sum(bools("ace.tile_transpose_pack")),
+        "anti_alias_pad": sum(bools("ace.anti_alias_pad")),
+        "snake_order": sum(bools("ace.snake_order")),
+    }
+
+
 def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, deployment=None,
                     l2_bytes=DEFAULT_L2_BYTES, target=None) -> dict:
     """Compile normalized cfg into an existing directory and return its verified plan.
@@ -200,14 +221,18 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
         _emit(cfg, build, placement)
+        compiler_plan = build_unified_compiler_plan(cfg, target, placement)
+        tile_opt, fusion_opt, schedule_opt = pass_options(compiler_plan)
         subprocess.run([
             ace_opt, build / "model.mlir", "--ace-ddr-pim-partition=" + options,
-            "--ace-prefill-tile-blocking", "--ace-kv-layout-fusion", "--ace-schedule-prefetch",
+            tile_opt, fusion_opt, schedule_opt,
             _access_profile_flag(target.l2_bytes, target.ddr_channels),
             "-o", build / "opt.mlir"], check=True)
-        plan = _parse_plan(cfg, (build / "opt.mlir").read_text(encoding="utf-8"),
-                           placement, target)
+        optimized_text = (build / "opt.mlir").read_text(encoding="utf-8")
+        plan = _parse_plan(cfg, optimized_text, placement, target)
         plan["compile_target"] = target.as_dict()
+        plan["compiler_plan"] = compiler_plan
+        plan["compiler_lowering"] = _compiler_lowering_receipt(optimized_text)
         if deployment is None:
             plan["adaptive_policy"] = compile_adaptive_policy(cfg, placement)
         else:
@@ -377,14 +402,13 @@ def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix, *, n_blo
     ll = build / f"{stem}.ll"
     obj = build / f"{stem}.o"
     mlir.write_text("module {\n" + "\n".join(funcs) + "}\n", encoding="utf-8")
-    blocking = [] if n_block is None else [f"n-block={n_block}"]
-    if align_apack:
-        blocking.append("align-apack=true")
+    # Reuse the bundle's unified lowering policy.  Tensor variants may override
+    # only N-block/alignment, while fusion and SWP stay identical to model.o.
+    tile_opt, fusion_opt, schedule_opt = pass_options(plan.get("compiler_plan", {}),
+                                                      n_block=n_block,
+                                                      align_apack=align_apack)
     subprocess.run([
-        ace_opt, mlir,
-        "--ace-prefill-tile-blocking" + ("=" + " ".join(blocking) if blocking else ""),
-        "--ace-kv-layout-fusion",
-        "--ace-schedule-prefetch=prefetch-dist=16",
+        ace_opt, mlir, tile_opt, fusion_opt, schedule_opt,
         _access_profile_flag(l2_bytes),
         "-o", opt], check=True)
     subprocess.run([ace_opt, opt, "--convert-ace-to-llvm", "-o", llvm], check=True)
