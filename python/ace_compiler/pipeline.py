@@ -199,6 +199,21 @@ def _compiler_lowering_receipt(text: str) -> dict:
     }
 
 
+def _verify_compiler_lowering(compiler_plan: dict, receipt: dict) -> None:
+    """Reject a bundle when ace-opt ignored a requested unified lowering choice."""
+    pre = compiler_plan.get("prefill", {})
+    swp = pre.get("software_pipeline", {})
+    expected_dist = int(swp.get("prefetch_distance", 16))
+    if receipt.get("scheduled_swp", 0) <= 0 or receipt.get("k_unroll") != [int(swp.get("k_unroll", 2))]:
+        raise ValueError("ace-opt did not emit the requested software pipeline")
+    if receipt.get("prefetch_dist") != [expected_dist]:
+        raise ValueError("ace-opt prefetch distance disagrees with unified compiler plan")
+    if pre.get("fusion", {}).get("kv_epilogue", True) and receipt.get("kv_fused", 0) <= 0:
+        raise ValueError("ace-opt did not emit the requested KV epilogue fusion")
+    if pre.get("blocking", {}).get("tile_transpose_pack", True) and receipt.get("tile_transpose_pack", 0) <= 0:
+        raise ValueError("ace-opt did not emit tile transpose packing")
+
+
 def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, deployment=None,
                     l2_bytes=DEFAULT_L2_BYTES, target=None) -> dict:
     """Compile normalized cfg into an existing directory and return its verified plan.
@@ -237,8 +252,10 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
         plan = _parse_plan(cfg, optimized_text, placement, target)
         if explicit_target:
             plan["compile_target"] = target.as_dict()
-            plan["compiler_plan"] = compiler_plan
-            plan["compiler_lowering"] = _compiler_lowering_receipt(optimized_text)
+                plan["compiler_plan"] = compiler_plan
+            receipt = _compiler_lowering_receipt(optimized_text)
+            _verify_compiler_lowering(compiler_plan, receipt)
+            plan["compiler_lowering"] = receipt
         if deployment is None:
             plan["adaptive_policy"] = compile_adaptive_policy(cfg, placement)
         else:
