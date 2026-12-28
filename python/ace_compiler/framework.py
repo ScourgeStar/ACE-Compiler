@@ -189,6 +189,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     if tensor:
         plan["tensor"] = tensor
     plan["dispatch_version"] = 1
+    # Version the compiler contract independently from runtime dispatch.  This
+    # lets loaders reject bundles whose lowering receipt is newer while keeping
+    # the existing queue ABI stable.
+    plan["compiler_plan_schema"] = 1
     if tensor and fast_runtime and placement == "shared" and deployment is None:
         plan["pim_phase_version"] = 1
     write(out / "plan.json", plan)
@@ -256,6 +260,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     subprocess.run([*base, "-static", "-DACE_GEM5_DOORBELL", f"-DACE_DOORBELL_VA={WIDE_DOORBELL}ULL",
                     "-o", out / "ace-gem5"], check=True)
     manifest = dict(abi=2, source="checkpoint" if model else "synthetic",
+                   compiler_plan_schema=plan.get("compiler_plan_schema", 0),
+                   compiler_target_version=1 if "compile_target" in plan else 0,
                     doorbell_va=WIDE_DOORBELL,
                     rope="fp64-pow-sin-cos-rounded-to-fp32",
                     graph_version=plan["graph"]["version"], stream_version=1, prefill_slice_version=1,
