@@ -204,6 +204,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
     """
     if not os.getenv("ACE_MLIR_TRANSLATE") or not os.getenv("ACE_LLC"):
         raise RuntimeError("set ACE_MLIR_TRANSLATE and ACE_LLC or source scripts/env_13950hx.sh")
+    explicit_target = target is not None
     target = target or target_for_build(cfg, placement, deployment, l2_bytes=l2_bytes)
     if not isinstance(target, CompileTarget):
         raise TypeError("target must be a CompileTarget")
@@ -230,9 +231,10 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
             "-o", build / "opt.mlir"], check=True)
         optimized_text = (build / "opt.mlir").read_text(encoding="utf-8")
         plan = _parse_plan(cfg, optimized_text, placement, target)
-        plan["compile_target"] = target.as_dict()
-        plan["compiler_plan"] = compiler_plan
-        plan["compiler_lowering"] = _compiler_lowering_receipt(optimized_text)
+        if explicit_target:
+            plan["compile_target"] = target.as_dict()
+            plan["compiler_plan"] = compiler_plan
+            plan["compiler_lowering"] = _compiler_lowering_receipt(optimized_text)
         if deployment is None:
             plan["adaptive_policy"] = compile_adaptive_policy(cfg, placement)
         else:
