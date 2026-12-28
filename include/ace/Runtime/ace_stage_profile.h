@@ -894,6 +894,91 @@ static inline ace_joint_action_t ace_profile_select_k_fixed_gate(
         max_itl_age_us, pre_wait_us, tpot_slo_us, ttft_slo_us, perm_shift, 1u);
 }
 
+
+enum ace_exec_mode_kind {
+    ACE_EXEC_SERIAL          = 0,
+    ACE_EXEC_CROSS_IMMEDIATE = 1,
+    ACE_EXEC_CROSS_GATED     = 2
+};
+
+typedef struct ace_exec_mode_decision {
+    uint32_t mode;             /* 0=serial, 1=cross_immediate, 2=cross_gated */
+    uint32_t fallback_reason;  /* 0=none, 1=tpot_slo_protect, 2=short_kv_overhead */
+    double   pred_serial_us;
+    double   pred_basic_us;
+    double   pred_aware_us;
+    double   pred_decode_clean_us;
+    double   pred_decode_basic_us;
+    double   pred_decode_aware_us;
+} ace_exec_mode_decision_t;
+
+static inline ace_exec_mode_decision_t ace_profile_select_execution_mode(
+        const ace_compiled_model_profile_t *prof,
+        const ace_hw_stage_calib_t *hw,
+        uint32_t valid_rows,
+        uint32_t pos_offset,
+        uint32_t p_layers,
+        uint32_t d_layers,
+        uint32_t batch_size,
+        uint64_t kv_sum,
+        double tpot_slo_us) {
+    ace_exec_mode_decision_t dec;
+    ace_joint_epoch_pred_t pb = ace_profile_predict_joint_epoch_us(
+        prof, hw, valid_rows, pos_offset, p_layers, d_layers, batch_size, kv_sum, 0u, 0u);
+    int gate_elig = (pos_offset >= 128u && p_layers > 0u && d_layers > 0u && batch_size > 0u);
+    ace_joint_epoch_pred_t pa = gate_elig
+        ? ace_profile_predict_joint_epoch_us(
+              prof, hw, valid_rows, pos_offset, p_layers, d_layers, batch_size, kv_sum, 1u, 0u)
+        : pb;
+
+    dec.pred_serial_us       = pb.prefill_clean_us + pb.decode_clean_us;
+    dec.pred_basic_us        = pb.roi_us;
+    dec.pred_aware_us        = pa.roi_us;
+    dec.pred_decode_clean_us = pb.decode_clean_us;
+    dec.pred_decode_basic_us = pb.decode_cont_us;
+    dec.pred_decode_aware_us = pa.decode_cont_us;
+    dec.fallback_reason      = 0u;
+
+    if (p_layers == 0u || d_layers == 0u || batch_size == 0u) {
+        dec.mode = ACE_EXEC_SERIAL;
+        return dec;
+    }
+
+    int basic_ok = (tpot_slo_us <= 0.0) || (pb.decode_cont_us <= tpot_slo_us);
+    int aware_ok = gate_elig && ((tpot_slo_us <= 0.0) || (pa.decode_cont_us <= tpot_slo_us));
+
+    if (!basic_ok && !aware_ok) {
+        dec.mode = ACE_EXEC_SERIAL;
+        dec.fallback_reason = 1u; /* Protect Decode TPOT deadline via Decode-first Serial */
+        return dec;
+    }
+
+    const double cross_overhead_us = 250.0;
+    const double gate_deadband_us  = 1000.0;
+    const int has_prefill_slack    = (pb.decode_clean_us > 0.0) &&
+                                     (pb.prefill_clean_us >= 1.35 * pb.decode_clean_us);
+
+    uint32_t best_cross = ACE_EXEC_CROSS_IMMEDIATE;
+    double best_cross_us = pb.roi_us;
+    if (!basic_ok && aware_ok) {
+        best_cross = ACE_EXEC_CROSS_GATED;
+        best_cross_us = pa.roi_us;
+    } else if (basic_ok && aware_ok && has_prefill_slack &&
+               (pb.roi_us - pa.roi_us > gate_deadband_us)) {
+        best_cross = ACE_EXEC_CROSS_GATED;
+        best_cross_us = pa.roi_us;
+    }
+
+    if (best_cross_us + cross_overhead_us >= dec.pred_serial_us) {
+        dec.mode = ACE_EXEC_SERIAL;
+        dec.fallback_reason = 2u; /* Short-KV / tiny overlap window: Serial avoids contention overhead */
+        return dec;
+    }
+
+    dec.mode = best_cross;
+    return dec;
+}
+
 #ifdef __cplusplus
 }
 #endif

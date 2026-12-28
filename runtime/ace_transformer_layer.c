@@ -356,37 +356,106 @@ void ace_prefill_slice_phase_a(const ace_model_config_t *sub_cfg,
                   local_valid, k_local, v_local, emit_events);
 }
 
-void ace_slice_qkv(const ace_model_config_t *sub_cfg, const ace_layer_kernel_table_t *sub_kt,
-                   const ace_layer_weights_t *w, ace_layer_workspace_t *ws,
-                   ace_prefill_prefix_t *prefix, int pos_offset, int local_valid,
-                   uint16_t *k_local, uint16_t *v_local, int emit_events) {
+static void add_bias_rows_fp32(float *dst, const float *bias, int rows, int cols) {
+    for (int r = 0; r < rows; ++r) {
+        float *row = dst + (size_t)r * cols;
+        for (int j = 0; j < cols; ++j)
+            row[j] += bias[j];
+    }
+}
+
+void ace_slice_qkv_tensor(const ace_model_config_t *sub_cfg, const ace_tensor_kernels_t *tk,
+                          const ace_layer_weights_t *w, ace_layer_workspace_t *ws,
+                          ace_prefill_prefix_t *prefix, int pos_offset, int local_valid,
+                          uint16_t *k_local, uint16_t *v_local, int emit_events) {
+    const ace_layer_kernel_table_t *sub_kt = &tk->projections;
     const int M = sub_cfg->chunk_m;
     const int Hq = sub_cfg->num_q_heads;
     const int Hkv = sub_cfg->num_kv_heads;
     const int dh = sub_cfg->head_dim;
+    const int q_dim = Hq * dh;
     const int kv_dim = Hkv * dh;
     uint16_t *x_norm_s = ws->x_norm_bf16;
     float *q_s = ws->q_fp32;
     float *k_s = ws->k_fp32;
     float *v_scr_s = ws->v_scratch_fp32;
 
-    if (sub_cfg->has_qkv_bias && sub_kt->q_proj_bias)
-        sub_kt->q_proj_bias(x_norm_s, x_norm_s, q_s, w->w_q_vnni, w->b_q);
-    else
-        sub_kt->q_proj_nobias(x_norm_s, x_norm_s, q_s, w->w_q_vnni);
-    if (emit_events) PREFILL_EVENT(Q);
+    if (sub_cfg->has_qkv_bias && tk->qkv_fused_bias) {
+        tk->qkv_fused_bias(x_norm_s,
+                           q_s, w->w_q_vnni, w->b_q,
+                           k_s, w->w_k_vnni, w->b_k,
+                           v_scr_s, w->w_v_vnni, w->b_v, v_local);
+        if (emit_events) { PREFILL_EVENT(Q); PREFILL_EVENT(K); PREFILL_EVENT(V); }
+    } else if (!sub_cfg->has_qkv_bias && tk->qkv_fused_nobias) {
+        tk->qkv_fused_nobias(x_norm_s,
+                             q_s, w->w_q_vnni,
+                             k_s, w->w_k_vnni,
+                             v_scr_s, w->w_v_vnni, v_local);
+        if (emit_events) { PREFILL_EVENT(Q); PREFILL_EVENT(K); PREFILL_EVENT(V); }
+    } else {
+        if (sub_cfg->has_qkv_bias && sub_kt->q_proj_bias)
+            sub_kt->q_proj_bias(x_norm_s, x_norm_s, q_s, w->w_q_vnni, w->b_q);
+        else
+            sub_kt->q_proj_nobias(x_norm_s, x_norm_s, q_s, w->w_q_vnni);
+        if (emit_events) PREFILL_EVENT(Q);
 
-    if (sub_cfg->has_qkv_bias && sub_kt->k_proj_bias)
-        sub_kt->k_proj_bias(x_norm_s, x_norm_s, k_s, w->w_k_vnni, w->b_k);
-    else
-        sub_kt->k_proj_nobias(x_norm_s, x_norm_s, k_s, w->w_k_vnni);
-    if (emit_events) PREFILL_EVENT(K);
+        if (sub_cfg->has_qkv_bias && sub_kt->k_proj_bias)
+            sub_kt->k_proj_bias(x_norm_s, x_norm_s, k_s, w->w_k_vnni, w->b_k);
+        else
+            sub_kt->k_proj_nobias(x_norm_s, x_norm_s, k_s, w->w_k_vnni);
+        if (emit_events) PREFILL_EVENT(K);
 
-    if (sub_cfg->has_qkv_bias && sub_kt->v_proj_bias)
-        sub_kt->v_proj_bias(x_norm_s, x_norm_s, v_scr_s, w->w_v_vnni, w->b_v, v_local);
-    else
-        sub_kt->v_proj_nobias(x_norm_s, x_norm_s, v_scr_s, w->w_v_vnni, v_local);
-    if (emit_events) PREFILL_EVENT(V);
+        if (sub_cfg->has_qkv_bias && sub_kt->v_proj_bias)
+            sub_kt->v_proj_bias(x_norm_s, x_norm_s, v_scr_s, w->w_v_vnni, w->b_v, v_local);
+        else
+            sub_kt->v_proj_nobias(x_norm_s, x_norm_s, v_scr_s, w->w_v_vnni, v_local);
+        if (emit_events) PREFILL_EVENT(V);
+    }
+
+    if (tk->unfused_qkv_bias && sub_cfg->has_qkv_bias) {
+        add_bias_rows_fp32(q_s, w->b_q, M, q_dim);
+        add_bias_rows_fp32(k_s, w->b_k, M, kv_dim);
+        add_bias_rows_fp32(v_scr_s, w->b_v, M, kv_dim);
+    }
+    if (tk->unfused_v_epilogue) {
+#ifdef ACE_ENABLE_AVX10_OPS
+        ace_pack_fp32_to_pim_vnni2_avx10(v_scr_s, v_local, M, kv_dim, 2);
+#else
+        ace_pack_fp32_to_pim_vnni2(v_scr_s, v_local, M, kv_dim, 2);
+#endif
+    }
+
+    ace_rope_inplace_fp32(q_s, M, Hq, dh, pos_offset, sub_cfg->rope_theta);
+    ace_rope_inplace_fp32(k_s, M, Hkv, dh, pos_offset, sub_cfg->rope_theta);
+    if (emit_events) PREFILL_EVENT(ROPE);
+
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_pack_fp32_to_pim_vnni2_avx10(k_s, k_local, M, kv_dim, 2);
+#else
+    ace_pack_fp32_to_pim_vnni2(k_s, k_local, M, kv_dim, 2);
+#endif
+    if (emit_events) PREFILL_EVENT(KPACK);
+
+    for (int i = 0; i < local_valid; ++i) {
+        int t = pos_offset + i;
+        for (int n = 0; n < kv_dim; ++n) {
+            size_t src = ace_panel32_index(M, i, n);
+            size_t dst = ace_panel32_index(prefix->capacity, t, n);
+            prefix->k[dst] = k_local[src];
+            prefix->v[dst] = v_local[src];
+        }
+    }
+}
+
+void ace_slice_qkv(const ace_model_config_t *sub_cfg, const ace_layer_kernel_table_t *sub_kt,
+                   const ace_layer_weights_t *w, ace_layer_workspace_t *ws,
+                   ace_prefill_prefix_t *prefix, int pos_offset, int local_valid,
+                   uint16_t *k_local, uint16_t *v_local, int emit_events) {
+    ace_tensor_kernels_t wrap = {.projections = *sub_kt};
+    ace_slice_qkv_tensor(sub_cfg, &wrap, w, ws, prefix, pos_offset, local_valid,
+                         k_local, v_local, emit_events);
+    return;
+#if 0
 
     ace_rope_inplace_fp32(q_s, M, Hq, dh, pos_offset, sub_cfg->rope_theta);
     ace_rope_inplace_fp32(k_s, M, Hkv, dh, pos_offset, sub_cfg->rope_theta);
@@ -409,6 +478,7 @@ void ace_slice_qkv(const ace_model_config_t *sub_cfg, const ace_layer_kernel_tab
             prefix->v[dst] = v_local[src];
         }
     }
+#endif
 }
 
 static void attention_row(const ace_model_config_t *sub_cfg, ace_layer_workspace_t *ws,

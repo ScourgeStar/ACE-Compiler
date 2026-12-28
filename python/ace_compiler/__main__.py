@@ -37,6 +37,12 @@ def main():
                                help="automatically select per-projection odd-stride aPack, N-block and K-block")
     compile_model.add_argument("--tensor-l2-bytes", type=int,
                                help="private L2 capacity in bytes for auto planning and gem5")
+    compile_model.add_argument("--no-tensor-kv-fusion", action="store_true",
+                               help="disable in-tile Bias/Residual preseed and V BF16 epilogue fusion for ablation")
+    compile_model.add_argument("--tensor-fuse-siblings", action="store_true",
+                               help="enable intra-Kb shared-aPack fusion across Q+K+V and Gate+Up")
+    compile_model.add_argument("--no-tensor-sw-pipeline", action="store_true",
+                               help="disable double-buffered ZMM software pipelining and prefetch for ablation")
     compile_model.add_argument("--tensor-align-apack", action="store_true",
                                help="request 64-byte alignment of tensor activation scratch buffers")
     explain = actions.add_parser("tensor-plan", help="explain static work for one Prefill layer")
@@ -273,7 +279,10 @@ def main():
                              tensor_prefer_single_k=a.tensor_prefer_single_k,
                              tensor_movement_timing=a.tensor_movement_timing,
                              tensor_auto_plan=a.tensor_auto_plan, tensor_l2_bytes=a.tensor_l2_bytes,
-                             tensor_align_apack=a.tensor_align_apack)
+                             tensor_align_apack=a.tensor_align_apack,
+                             tensor_kv_fusion=not a.no_tensor_kv_fusion,
+                             tensor_fuse_siblings=a.tensor_fuse_siblings,
+                             tensor_sw_pipeline=not a.no_tensor_sw_pipeline)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             if a.pim_lm_head and (a.placement != "shared" or not a.fast_runtime or cfg["vocab_size"] % 32):

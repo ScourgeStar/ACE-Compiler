@@ -8,10 +8,10 @@ import tempfile
 from .auto_plan import (normalize_auto_mode, plan_tensor_projections, tensor_target,
                         validate_tensor_grid)
 from .tensor_schedule import verify_tensor_lowering
-from .pipeline import _compile_prefill_variant, _emit_tail_func
+from .pipeline import _compile_prefill_variant, _emit_sibling_pack_func, _emit_tail_func
 from .movement import movement_profile
-from .stage_profile import (BUCKET_ROWS, build_compiled_stage_profile, emit_stage_profile_header,
-                            parse_mlir_access_profiles)
+from .stage_profile import (BUCKET_ROWS, build_compiled_stage_profile, compute_candidate3b_k_block,
+                            emit_stage_profile_header, parse_mlir_access_profiles)
 
 
 _ROWS = BUCKET_ROWS
@@ -25,7 +25,7 @@ _SCHEDULE_KEYS = ("tensor_prefer_single_k", "tensor_n_block", "tensor_auto_plan"
 
 
 def _tensor_funcs(cfg, m, plan, tp, ffn_tp=None, *, group_panels=False, prefer_single_k=False,
-                  proj_overrides=None):
+                  proj_overrides=None, fuse_siblings=False):
     ftp = tp if ffn_tp is None else ffn_tp
     d, f = cfg["hidden_size"], cfg["intermediate_size"]
     kv = cfg["num_key_value_heads"] * cfg["head_dim"]
@@ -51,10 +51,28 @@ def _tensor_funcs(cfg, m, plan, tp, ffn_tp=None, *, group_panels=False, prefer_s
         funcs.append(_emit_tail_func(
             f"{prefix}_{name}_proj", m, d, k // deg, plan, panel_k=k,
             group_panels=group_panels, prefer_single_k=prefer_single_k, **_ov(name)))
+    if fuse_siblings:
+        pad_ov = proj_overrides["q"]["anti_alias_pad"] if proj_overrides else (False if m == 16 else True)
+        k_qkv = proj_overrides["v"]["k_block"] if proj_overrides else compute_candidate3b_k_block(m, d, is_kv_proj=True)
+        k_gu = proj_overrides["gate"]["k_block"] if proj_overrides else compute_candidate3b_k_block(m, d, is_kv_proj=False)
+        hb = bool(cfg["qkv_bias"])
+        funcs.append(_emit_sibling_pack_func(
+            f"{prefix}_qkv_proj", m, d,
+            [dict(n=d // tp, has_bias=hb, is_kv_proj=False),
+             dict(n=kv // tp, has_bias=hb, is_kv_proj=False),
+             dict(n=kv // tp, has_bias=hb, is_kv_proj=True)],
+            plan, k_block=k_qkv, anti_alias_pad=pad_ov,
+        ))
+        funcs.append(_emit_sibling_pack_func(
+            f"{prefix}_gate_up_proj", m, d,
+            [dict(n=f // ftp, has_bias=False, is_kv_proj=False),
+             dict(n=f // ftp, has_bias=False, is_kv_proj=False)],
+            plan, k_block=k_gu, anti_alias_pad=pad_ov,
+        ))
     return funcs
 
 
-def _tensor_header(qkv_bias):
+def _tensor_header(qkv_bias, *, fuse_siblings=False, unfused_qkv_bias=False, unfused_v_epilogue=False):
     lines = ["#pragma once", '#include "ace/Runtime/ace_tensor.h"']
     for m in _ROWS:
         prefix = f"tensor_m{m}"
@@ -65,6 +83,25 @@ def _tensor_header(qkv_bias):
             if name == "v":
                 args += ", uint16_t *"
             lines.append(f"extern void {prefix}_{name}_proj({args});")
+        if fuse_siblings:
+            if qkv_bias:
+                lines.append(
+                    f"extern void {prefix}_qkv_proj(const uint16_t *, "
+                    "float *, const uint16_t *, const float *, "
+                    "float *, const uint16_t *, const float *, "
+                    "float *, const uint16_t *, const float *, uint16_t *);"
+                )
+            else:
+                lines.append(
+                    f"extern void {prefix}_qkv_proj(const uint16_t *, "
+                    "float *, const uint16_t *, "
+                    "float *, const uint16_t *, "
+                    "float *, const uint16_t *, uint16_t *);"
+                )
+            lines.append(
+                f"extern void {prefix}_gate_up_proj(const uint16_t *, "
+                "float *, const uint16_t *, float *, const uint16_t *);"
+            )
         lines.extend([f"static const ace_tensor_kernels_t ace_{prefix} = {{",
                       "    .projections = {"])
         for name in _COLUMNS:
@@ -75,6 +112,14 @@ def _tensor_header(qkv_bias):
         lines.append("    },")
         for name in _PARTIALS:
             lines.append(f"    .{name}_partial = {prefix}_{name}_proj,")
+        if fuse_siblings:
+            qkv_field = "qkv_fused_bias" if qkv_bias else "qkv_fused_nobias"
+            lines.append(f"    .{qkv_field} = {prefix}_qkv_proj,")
+            lines.append(f"    .gate_up_fused = {prefix}_gate_up_proj,")
+        if unfused_qkv_bias:
+            lines.append("    .unfused_qkv_bias = 1,")
+        if unfused_v_epilogue:
+            lines.append("    .unfused_v_epilogue = 1,")
         lines.append("};")
     return "\n".join(lines) + "\n"
 
@@ -129,9 +174,16 @@ def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp):
         raise ValueError("missing tensor stage profile")
     profile = _profile(cfg, plan, tp, ftp, variants, movement_timing=recorded.get("version") == 3,
                        auto_spec=auto, align_apack=align)
+    f_cfg = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
+    exp_hdr = _tensor_header(
+        cfg["qkv_bias"],
+        fuse_siblings=bool(f_cfg.get("sibling_shared_apack", False)),
+        unfused_qkv_bias=not bool(f_cfg.get("bias_residual_tile", True)),
+        unfused_v_epilogue=not bool(f_cfg.get("kv_epilogue", True)),
+    )
     if (profile != recorded or
             (bundle / "stage_profile.h").read_text(encoding="utf-8") != emit_stage_profile_header(profile)
-            or (bundle / "tensor_kernels.h").read_text(encoding="utf-8") != _tensor_header(cfg["qkv_bias"])):
+            or (bundle / "tensor_kernels.h").read_text(encoding="utf-8") != exp_hdr):
         raise ValueError("tensor stage profile or generated headers disagree with lowering")
     return actual
 
@@ -139,7 +191,8 @@ def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp):
 def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                            tp: int, ffn_tp: int | None = None, *, n_block=None,
                            group_panels=False, prefer_single_k=False, movement_timing=False,
-                           auto_plan: bool | str = False, l2_bytes=None, align_apack=False) -> list[Path]:
+                           auto_plan: bool | str = False, l2_bytes=None, align_apack=False,
+                           fuse_siblings: bool = False) -> list[Path]:
     """Publish the kernels and associated plan only after all variants pass verification."""
     validate_tensor_grid(cfg, tp, ffn_tp)
     if not all(type(x) is bool for x in (group_panels, prefer_single_k, movement_timing, align_apack)):
@@ -169,7 +222,8 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
             prefix = f"tensor_m{m}"
             ov = auto_spec["by_local_m"][str(m)] if auto_spec is not None else None
             funcs = _tensor_funcs(cfg, m, plan, tp, ftp, group_panels=group_panels,
-                                  prefer_single_k=prefer_single_k, proj_overrides=ov)
+                                  prefer_single_k=prefer_single_k, proj_overrides=ov,
+                                  fuse_siblings=fuse_siblings)
             objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, plan, prefix,
                                                  n_block=n_block, l2_bytes=target, align_apack=align_apack))
             variants[m] = (build / f"{prefix}.opt.mlir").read_text(encoding="utf-8")
@@ -188,7 +242,16 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                               auto_spec=auto_spec, align_apack=align_apack)
         updates["stage_profile"] = stage_prof
         header = build / "tensor_kernels.h"
-        header.write_text(_tensor_header(cfg["qkv_bias"]), encoding="utf-8")
+        f_cfg = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
+        header.write_text(
+            _tensor_header(
+                cfg["qkv_bias"],
+                fuse_siblings=fuse_siblings,
+                unfused_qkv_bias=not bool(f_cfg.get("bias_residual_tile", True)),
+                unfused_v_epilogue=not bool(f_cfg.get("kv_epilogue", True)),
+            ),
+            encoding="utf-8",
+        )
         prof_header = build / "stage_profile.h"
         prof_header.write_text(emit_stage_profile_header(stage_prof), encoding="utf-8")
         if auto_spec is not None or align_apack:

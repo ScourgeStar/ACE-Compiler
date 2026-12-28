@@ -149,8 +149,8 @@ static void attention(const ace_tensor_job_t *job, int phase, unsigned tid, int 
             w.b_k += rank * kv;
             w.b_v += rank * kv;
         }
-        ace_slice_qkv(&c, &job->kernels->projections, &w, &ws, &prefix, pos, valid,
-                      k_local, v_local, tid == 0);
+        ace_slice_qkv_tensor(&c, job->kernels, &w, &ws, &prefix, pos, valid,
+                             k_local, v_local, tid == 0);
         /* Only another row group can own earlier rows of these heads. */
         if (job->groups > 1) return;
     }
@@ -187,10 +187,17 @@ static void ffn(const ace_tensor_job_t *job, unsigned tid, int rank, int r0, flo
     float *gate = job->ws->gate_fp32 + base;
     float *up = job->ws->up_fp32 + base;
     uint16_t *swiglu = job->ws->swiglu_bf16 + base;
-    kt->gate_proj(x, x, gate, job->weights->w_gate_vnni + col_offset);
-    TP_EVENT(GATE);
-    kt->up_proj(x, x, up, job->weights->w_up_vnni + col_offset);
-    TP_EVENT(UP);
+    if (fk->gate_up_fused) {
+        fk->gate_up_fused(x, gate, job->weights->w_gate_vnni + col_offset,
+                          up, job->weights->w_up_vnni + col_offset);
+        TP_EVENT(GATE);
+        TP_EVENT(UP);
+    } else {
+        kt->gate_proj(x, x, gate, job->weights->w_gate_vnni + col_offset);
+        TP_EVENT(GATE);
+        kt->up_proj(x, x, up, job->weights->w_up_vnni + col_offset);
+        TP_EVENT(UP);
+    }
 #ifdef ACE_ENABLE_AVX10_OPS
     ace_swiglu_fp32_to_bf16_avx10(gate, up, swiglu, rows, width);
 #else

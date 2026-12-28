@@ -1054,6 +1054,418 @@ static void emitAceTileTransposePack(OpBuilder &b, Location loc,
   }
 }
 
+
+// Helper: Lower a multi-matmul sibling stage (`ace.sibling_pack_group`) sharing
+// `%A` and `kBlk` into a single K-blocked outer loop that packs `A -> aPack`
+// ONCE per `(mp, kb)` segment in private L2 and immediately sweeps all sibling
+// `panel32` weight streams (`Gate + Up` or `Q + K + V`) while `aPack` stays L2-hot.
+static LogicalResult lowerSiblingSharedPackStage(
+    func::FuncOp func, ace::HeteroStageOp stage,
+    unsigned defaultMb, unsigned defaultNb, unsigned maxTilesOpt,
+    unsigned defaultKBlk, bool enableOnDemandPack, bool enableTileTransposePack,
+    bool alignAPack, bool enableAntiAliasPad, bool enableSnakeOrder,
+    bool enableBiasResPreseed) {
+  SmallVector<Operation *> ops;
+  for (Operation &inner : stage.getBody().front()) {
+    if (isa<linalg::MatmulTransposeBOp, linalg::MatmulOp>(&inner))
+      ops.push_back(&inner);
+  }
+  if (ops.size() < 2)
+    return success();
+
+  SmallVector<MatmulShape> shapes;
+  for (Operation *op : ops) {
+    auto ms = extractStaticMatmul(op);
+    if (!ms)
+      return stage.emitError("sibling pack group requires static 2D matmuls");
+    shapes.push_back(*ms);
+  }
+
+  const int64_t M = shapes[0].M;
+  const int64_t K = shapes[0].K;
+  Value sharedLhs = shapes[0].lhs;
+  for (size_t j = 1; j < shapes.size(); ++j) {
+    if (shapes[j].lhs != sharedLhs || shapes[j].M != M || shapes[j].K != K)
+      return stage.emitError("sibling pack group requires identical shared activation A[M, K]");
+  }
+
+  unsigned mbBlocks = defaultMb;
+  unsigned nbBlocks = defaultNb;
+  if (auto aMb = ops[0]->getAttrOfType<IntegerAttr>("ace.tile_m_blocks"))
+    mbBlocks = static_cast<unsigned>(aMb.getInt());
+  if (auto aNb = ops[0]->getAttrOfType<IntegerAttr>("ace.tile_n_blocks"))
+    nbBlocks = static_cast<unsigned>(aNb.getInt());
+  if (mbBlocks * nbBlocks > maxTilesOpt || mbBlocks == 0 || nbBlocks != 2) {
+    mbBlocks = std::max<unsigned>(1u, std::min<unsigned>(4u, static_cast<unsigned>(M / 16)));
+    nbBlocks = 2;
+  }
+  const int64_t mTile = static_cast<int64_t>(mbBlocks) * 16;
+  const int64_t nTile = static_cast<int64_t>(nbBlocks) * 16;
+  if ((M % mTile) != 0 || (K % 2) != 0)
+    return stage.emitError("sibling pack group M/K tile alignment invalid");
+  for (const auto &sh : shapes) {
+    if ((sh.N % nTile) != 0)
+      return stage.emitError("sibling pack group N must be divisible by 32");
+  }
+
+  int64_t kBlk = static_cast<int64_t>(defaultKBlk);
+  if (auto aKb = ops[0]->getAttrOfType<IntegerAttr>("ace.k_block"))
+    kBlk = aKb.getInt();
+  if (kBlk <= 0 || kBlk > K || (kBlk % 2) != 0)
+    kBlk = K;
+  bool anyKvProj = false;
+  int64_t kvOutCols = 0;
+  SmallVector<int64_t> sibNs;
+  SmallVector<int32_t> sibKvFlags;
+  for (size_t j = 0; j < ops.size(); ++j) {
+    sibNs.push_back(shapes[j].N);
+    bool isKv = ops[j]->hasAttr("ace.kv_proj");
+    sibKvFlags.push_back(isKv ? 1 : 0);
+    if (isKv) {
+      anyKvProj = true;
+      kvOutCols += shapes[j].N;
+    }
+  }
+  if (anyKvProj && (K % kBlk) != 0)
+    kBlk = K;
+
+  const int64_t kMainEnd = (K / kBlk) * kBlk;
+  const int64_t kTail = K - kMainEnd;
+  const int64_t kPairsMax = kBlk / 2;
+  const int64_t numTiles = static_cast<int64_t>(mbBlocks * nbBlocks);
+
+  const bool opAntiAliasPad =
+      ops[0]->hasAttr("ace.anti_alias_pad")
+          ? ops[0]->getAttrOfType<BoolAttr>("ace.anti_alias_pad").getValue()
+          : enableAntiAliasPad;
+  const int64_t aPackCols =
+      (opAntiAliasPad && isPowerOfTwo(mbBlocks))
+          ? static_cast<int64_t>(mbBlocks + 1)
+          : static_cast<int64_t>(mbBlocks);
+
+  SmallVector<Value> wArgs(ops.size(), Value());
+  SmallVector<Value> biasArgs(ops.size(), Value());
+  SmallVector<int32_t> sibBiasFlags;
+  for (size_t j = 0; j < ops.size(); ++j) {
+    std::string wTag = "ace.weights_vnni2_" + std::to_string(j);
+    wArgs[j] = findTaggedFuncArg(func, wTag);
+    if (!wArgs[j] && j == 0)
+      wArgs[j] = findTaggedFuncArg(func, "ace.weights_vnni2");
+    if (!wArgs[j])
+      return stage.emitError("missing tagged VNNI2 weight arg for sibling ") << j;
+    if (enableBiasResPreseed) {
+      std::string bTag = "ace.bias_" + std::to_string(j);
+      biasArgs[j] = findTaggedFuncArg(func, bTag);
+      if (!biasArgs[j] && j == 0)
+        biasArgs[j] = findTaggedFuncArg(func, "ace.bias");
+    }
+    sibBiasFlags.push_back(biasArgs[j] ? 1 : 0);
+  }
+
+  OpBuilder b(ops[0]);
+  Location loc = ops[0]->getLoc();
+  Type bf16Ty = b.getBF16Type();
+  Type f32Ty = b.getF32Type();
+  Type i32Ty = b.getI32Type();
+  auto tileTy = ace::TileType::get(b.getContext(), 16, 64, f32Ty);
+  auto vec32Bf16Ty = VectorType::get({32}, bf16Ty);
+  auto vec16F32Ty = VectorType::get({16}, f32Ty);
+  auto i16Rows = b.getI16IntegerAttr(16);
+  auto i16ColBytes = b.getI16IntegerAttr(64);
+
+  Value c0 = b.create<arith::ConstantIndexOp>(loc, 0);
+  Value c1 = b.create<arith::ConstantIndexOp>(loc, 1);
+  Value c2 = b.create<arith::ConstantIndexOp>(loc, 2);
+  Value c16 = b.create<arith::ConstantIndexOp>(loc, 16);
+  Value cM = b.create<arith::ConstantIndexOp>(loc, M);
+  Value cMTile = b.create<arith::ConstantIndexOp>(loc, mTile);
+  Value cNTile = b.create<arith::ConstantIndexOp>(loc, nTile);
+  Value cKBlk = b.create<arith::ConstantIndexOp>(loc, kBlk);
+  Value cKMainEnd = b.create<arith::ConstantIndexOp>(loc, kMainEnd);
+  Value cKLastMain = b.create<arith::ConstantIndexOp>(loc, kMainEnd - kBlk);
+  Value cMbCnt = b.create<arith::ConstantIndexOp>(loc, mbBlocks);
+
+  auto aPackTy = MemRefType::get({kPairsMax, aPackCols, 32}, bf16Ty);
+  Value aPack = alignAPack
+                    ? b.create<memref::AllocaOp>(loc, aPackTy, b.getI64IntegerAttr(64))
+                    : b.create<memref::AllocaOp>(loc, aPackTy);
+
+  bool anySnake = false;
+  bool anyBiasPreseeded = false;
+  int64_t totalN = 0;
+  for (size_t j = 0; j < ops.size(); ++j) {
+    totalN += shapes[j].N;
+    if (enableSnakeOrder && (kBlk < K) && ((shapes[j].N / nTile) > 1))
+      anySnake = true;
+    if (biasArgs[j])
+      anyBiasPreseeded = true;
+  }
+
+  auto mpLoop = b.create<scf::ForOp>(loc, c0, cM, cMTile);
+  OpBuilder mbB = OpBuilder::atBlockBegin(mpLoop.getBody());
+  Value mBase = mpLoop.getInductionVar();
+
+  auto emitSiblingKBlock = [&](OpBuilder &kbB, Value kBase, int64_t thisKBlk,
+                               Value isFirst, Value isLast, Value isOdd) {
+    const int64_t thisKPairs = thisKBlk / 2;
+    const bool thisTilePack = enableTileTransposePack && ((thisKBlk % 32) == 0);
+    Value cThisKPairs = kbB.create<arith::ConstantIndexOp>(loc, thisKPairs);
+    Value kPairBase = kbB.create<arith::DivUIOp>(loc, kBase, c2);
+
+    // Pack shared source activation A[mBase..mBase+mTile, kBase..kBase+thisKBlk] ONCE!
+    if (thisTilePack) {
+      emitAceTileTransposePack(kbB, loc, sharedLhs, aPack, mBase, kBase, mbBlocks, thisKBlk);
+    } else {
+      auto paMb = kbB.create<scf::ForOp>(loc, c0, cMbCnt, c1);
+      OpBuilder pB = OpBuilder::atBlockBegin(paMb.getBody());
+      Value mbIdx = paMb.getInductionVar();
+      Value mbRowOff = pB.create<arith::MulIOp>(loc, mbIdx, c16);
+      auto paMr = pB.create<scf::ForOp>(loc, c0, c16, c1);
+      OpBuilder pMrB = OpBuilder::atBlockBegin(paMr.getBody());
+      Value mrIdx = paMr.getInductionVar();
+      Value mIdx = pMrB.create<arith::AddIOp>(
+          loc, mBase, pMrB.create<arith::AddIOp>(loc, mbRowOff, mrIdx));
+      Value lane0 = pMrB.create<arith::MulIOp>(loc, mrIdx, c2);
+      Value lane1 = pMrB.create<arith::AddIOp>(loc, lane0, c1);
+      auto paKp = pMrB.create<scf::ForOp>(loc, c0, cThisKPairs, c1);
+      OpBuilder pKpB = OpBuilder::atBlockBegin(paKp.getBody());
+      Value kpIdx = paKp.getInductionVar();
+      Value kRel0 = pKpB.create<arith::MulIOp>(loc, kpIdx, c2);
+      Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, kRel0);
+      Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
+      Value v0 = pKpB.create<memref::LoadOp>(loc, sharedLhs, ValueRange{mIdx, k0});
+      Value v1 = pKpB.create<memref::LoadOp>(loc, sharedLhs, ValueRange{mIdx, k1});
+      pKpB.create<memref::StoreOp>(loc, v0, aPack, ValueRange{kpIdx, mbIdx, lane0});
+      pKpB.create<memref::StoreOp>(loc, v1, aPack, ValueRange{kpIdx, mbIdx, lane1});
+    }
+
+    for (size_t j = 0; j < ops.size(); ++j) {
+      const MatmulShape &sj = shapes[j];
+      Operation *opj = ops[j];
+      const bool isKv = opj->hasAttr("ace.kv_proj");
+      const int32_t layerId = opj->hasAttr("ace.layer_id")
+                                  ? opj->getAttrOfType<IntegerAttr>("ace.layer_id").getInt()
+                                  : 0;
+      const bool useSnakeJ = enableSnakeOrder && (kBlk < K) && ((sj.N / nTile) > 1);
+      const bool hasBiasJ = static_cast<bool>(biasArgs[j]);
+      Value cNj = kbB.create<arith::ConstantIndexOp>(loc, sj.N);
+
+      auto npLoop = kbB.create<scf::ForOp>(loc, c0, cNj, cNTile);
+      if (useSnakeJ) {
+        npLoop->setAttr("ace.snake_order", b.getUnitAttr());
+        npLoop->setAttr("ace.n_last_start", b.getI64IntegerAttr(sj.N - nTile));
+        npLoop->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
+      }
+      OpBuilder npB = OpBuilder::atBlockBegin(npLoop.getBody());
+      Value npRaw = npLoop.getInductionVar();
+      Value nBase = npRaw;
+      if (useSnakeJ) {
+        Value nLast = npB.create<arith::SubIOp>(loc, cNj, cNTile);
+        Value nRev = npB.create<arith::SubIOp>(loc, nLast, npRaw);
+        nBase = npB.create<arith::SelectOp>(loc, isOdd, nRev, npRaw);
+      }
+      Value npIdx = npB.create<arith::DivUIOp>(loc, nBase, cNTile);
+
+      SmallVector<Value> zeroTiles;
+      zeroTiles.reserve(numTiles);
+      for (int64_t t = 0; t < numTiles; ++t)
+        zeroTiles.push_back(npB.create<ace::TileZeroOp>(loc, tileTy, i16Rows, i16ColBytes));
+
+      auto emitPreloadJ = [&](OpBuilder &pb, ValueRange seedTiles, bool loadBias) {
+        auto loadLoop = pb.create<scf::ForOp>(loc, c0, c16, c1, seedTiles);
+        OpBuilder lB = OpBuilder::atBlockBegin(loadLoop.getBody());
+        Value r = loadLoop.getInductionVar();
+        Value r32 = lB.create<arith::IndexCastOp>(loc, i32Ty, r);
+        SmallVector<Value> nextTiles;
+        nextTiles.reserve(numTiles);
+        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+          Value rowM = lB.create<arith::AddIOp>(
+              loc, mBase,
+              lB.create<arith::AddIOp>(loc, lB.create<arith::ConstantIndexOp>(loc, mbi * 16), r));
+          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+            unsigned tidx = mbi * nbBlocks + nbi;
+            Value colN = lB.create<arith::AddIOp>(
+                loc, nBase, lB.create<arith::ConstantIndexOp>(loc, nbi * 16));
+            Value rowVec = loadBias
+                               ? lB.create<vector::LoadOp>(loc, vec16F32Ty, biasArgs[j], ValueRange{colN})
+                               : lB.create<vector::LoadOp>(loc, vec16F32Ty, sj.out, ValueRange{rowM, colN});
+            Value upd = lB.create<ace::TileMovRowInsertOp>(
+                loc, tileTy, i16Rows, i16ColBytes, loadLoop.getRegionIterArg(tidx), rowVec, r32);
+            nextTiles.push_back(upd);
+          }
+        }
+        lB.create<scf::YieldOp>(loc, nextTiles);
+        return SmallVector<Value>(loadLoop.getResults().begin(), loadLoop.getResults().end());
+      };
+
+      SmallVector<Value> initTiles;
+      if (thisKBlk < K) {
+        if (!isFirst) {
+          initTiles = emitPreloadJ(npB, zeroTiles, /*loadBias=*/false);
+        } else {
+          SmallVector<Type> tileResultTys(numTiles, tileTy);
+          auto reloadIf = npB.create<scf::IfOp>(loc, tileResultTys, isFirst, /*withElseRegion=*/true);
+          {
+            OpBuilder thenB = reloadIf.getThenBodyBuilder();
+            if (hasBiasJ) {
+              auto pre = emitPreloadJ(thenB, zeroTiles, /*loadBias=*/true);
+              thenB.create<scf::YieldOp>(loc, pre);
+            } else {
+              thenB.create<scf::YieldOp>(loc, zeroTiles);
+            }
+          }
+          {
+            OpBuilder elseB = reloadIf.getElseBodyBuilder();
+            auto rel = emitPreloadJ(elseB, zeroTiles, /*loadBias=*/false);
+            elseB.create<scf::YieldOp>(loc, rel);
+          }
+          initTiles.assign(reloadIf.getResults().begin(), reloadIf.getResults().end());
+        }
+      } else if (hasBiasJ) {
+        initTiles = emitPreloadJ(npB, zeroTiles, /*loadBias=*/true);
+      } else {
+        initTiles = zeroTiles;
+      }
+
+      auto kLoop = npB.create<scf::ForOp>(loc, c0, cThisKPairs, c1, initTiles);
+      kLoop->setAttr("ace.k_reduction_loop", b.getUnitAttr());
+      kLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+      kLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+      kLoop->setAttr("ace.k_pairs", b.getI64IntegerAttr(thisKPairs));
+      {
+        OpBuilder kB = OpBuilder::atBlockBegin(kLoop.getBody());
+        Value kp = kLoop.getInductionVar();
+        SmallVector<Value> aVecs;
+        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+          Value mbC = kB.create<arith::ConstantIndexOp>(loc, mbi);
+          auto ld = kB.create<vector::LoadOp>(loc, vec32Bf16Ty, aPack, ValueRange{kp, mbC, c0});
+          ld->setAttr("ace.load_role", b.getStringAttr("A"));
+          ld->setAttr("ace.block_idx", b.getI32IntegerAttr(mbi));
+          aVecs.push_back(ld);
+        }
+        SmallVector<Value> wVecs;
+        Value kpGlobal = kB.create<arith::AddIOp>(loc, kPairBase, kp);
+        for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+          Value nbC = kB.create<arith::ConstantIndexOp>(loc, nbi);
+          auto ld = kB.create<vector::LoadOp>(loc, vec32Bf16Ty, wArgs[j],
+                                              ValueRange{npIdx, kpGlobal, nbC, c0});
+          ld->setAttr("ace.load_role", b.getStringAttr("W"));
+          ld->setAttr("ace.block_idx", b.getI32IntegerAttr(nbi));
+          wVecs.push_back(ld);
+        }
+        SmallVector<Value> accNext;
+        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+            unsigned tidx = mbi * nbBlocks + nbi;
+            accNext.push_back(kB.create<ace::Top2BF16PSOp>(
+                loc, tileTy, i16Rows, i16ColBytes,
+                kLoop.getRegionIterArg(tidx), aVecs[mbi], wVecs[nbi]));
+          }
+        }
+        kB.create<scf::YieldOp>(loc, accNext);
+      }
+
+      auto emitFp32StoreJ = [&](OpBuilder &eb, ValueRange finalTiles) -> scf::ForOp {
+        auto rLoop = eb.create<scf::ForOp>(loc, c0, c16, c1);
+        OpBuilder rB = OpBuilder::atBlockBegin(rLoop.getBody());
+        Value r = rLoop.getInductionVar();
+        Value r32 = rB.create<arith::IndexCastOp>(loc, i32Ty, r);
+        for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+          Value rowM = rB.create<arith::AddIOp>(
+              loc, mBase,
+              rB.create<arith::AddIOp>(loc, rB.create<arith::ConstantIndexOp>(loc, mbi * 16), r));
+          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+            unsigned tidx = mbi * nbBlocks + nbi;
+            Value colN = rB.create<arith::AddIOp>(
+                loc, nBase, rB.create<arith::ConstantIndexOp>(loc, nbi * 16));
+            Value rowVec = rB.create<ace::TileMovRowOp>(
+                loc, vec16F32Ty, i16Rows, i16ColBytes, finalTiles[tidx], r32);
+            rB.create<vector::StoreOp>(loc, rowVec, sj.out, ValueRange{rowM, colN});
+          }
+        }
+        return rLoop;
+      };
+
+      auto tagKvJ = [&](scf::ForOp storeLoop) {
+        storeLoop->setAttr("ace.kv_epilogue_candidate", b.getUnitAttr());
+        storeLoop->setAttr("ace.shape_m", b.getI64IntegerAttr(sj.M));
+        storeLoop->setAttr("ace.shape_n", b.getI64IntegerAttr(sj.N));
+        storeLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+        storeLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+        storeLoop->setAttr("ace.layer_id", b.getI32IntegerAttr(layerId));
+      };
+
+      if (isKv && thisKBlk < K) {
+        auto epiIf = npB.create<scf::IfOp>(loc, isLast, /*withElseRegion=*/true);
+        OpBuilder lastB = epiIf.getThenBodyBuilder();
+        tagKvJ(emitFp32StoreJ(lastB, kLoop.getResults()));
+        OpBuilder midB = epiIf.getElseBodyBuilder();
+        emitFp32StoreJ(midB, kLoop.getResults());
+      } else {
+        auto st = emitFp32StoreJ(npB, kLoop.getResults());
+        if (isKv)
+          tagKvJ(st);
+      }
+    }
+  };
+
+  auto kbLoop = mbB.create<scf::ForOp>(loc, c0, cKMainEnd, cKBlk);
+  {
+    OpBuilder kbB = OpBuilder::atBlockBegin(kbLoop.getBody());
+    Value kBase = kbLoop.getInductionVar();
+    Value isFirstKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, c0);
+    Value isLastKb = (kTail == 0)
+                         ? kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, cKLastMain).getResult()
+                         : Value();
+    Value isOddKb;
+    if (anySnake) {
+      Value kbIdx = kbB.create<arith::DivUIOp>(loc, kBase, cKBlk);
+      Value kbParity = kbB.create<arith::AndIOp>(loc, kbIdx, c1);
+      isOddKb = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ne, kbParity, c0);
+    }
+    emitSiblingKBlock(kbB, kBase, kBlk, isFirstKb, isLastKb, isOddKb);
+  }
+  if (kTail > 0) {
+    Value isOddTail;
+    if (anySnake) {
+      bool odd = (((kMainEnd / kBlk) & 1) != 0);
+      isOddTail = mbB.create<arith::ConstantIntOp>(loc, odd ? 1 : 0, 1);
+    }
+    emitSiblingKBlock(mbB, cKMainEnd, kTail, Value(), Value(), isOddTail);
+  }
+
+  stage->setAttr("ace.sibling_ways", b.getI32IntegerAttr(static_cast<int32_t>(ops.size())));
+  stage->setAttr("ace.sibling_ns", b.getDenseI64ArrayAttr(sibNs));
+  stage->setAttr("ace.sibling_kv_flags", b.getDenseI32ArrayAttr(sibKvFlags));
+  stage->setAttr("ace.sibling_bias_flags", b.getDenseI32ArrayAttr(sibBiasFlags));
+  stage->setAttr("ace.shape_m", b.getI64IntegerAttr(M));
+  stage->setAttr("ace.shape_n", b.getI64IntegerAttr(totalN));
+  stage->setAttr("ace.shape_k", b.getI64IntegerAttr(K));
+  stage->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
+  stage->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+  stage->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+  stage->setAttr("ace.on_demand_pack", b.getBoolAttr(enableOnDemandPack));
+  stage->setAttr("ace.tile_transpose_pack",
+                 b.getBoolAttr(enableTileTransposePack && ((kBlk % 32) == 0)));
+  stage->setAttr("ace.anti_alias_pad", b.getBoolAttr(opAntiAliasPad));
+  stage->setAttr("ace.snake_order", b.getBoolAttr(anySnake));
+  if (anyBiasPreseeded)
+    stage->setAttr("ace.bias_residual_preseeded", b.getBoolAttr(true));
+  if (kvOutCols > 0)
+    stage->setAttr("ace.kv_out_cols", b.getI64IntegerAttr(kvOutCols));
+
+  for (Operation *op : ops)
+    op->erase();
+  SmallVector<Operation *> deadCasts;
+  for (Operation &inner : stage.getBody().front()) {
+    if (isa<memref::ReinterpretCastOp>(&inner) && inner.use_empty())
+      deadCasts.push_back(&inner);
+  }
+  for (Operation *dc : deadCasts)
+    dc->erase();
+  return success();
+}
+
 // ============================================================================
 // Pass 2: ACEPrefillTileBlockingPass
 //   - Lowers BF16->FP32 Prefill linalg.matmul into an executable 8-tile (T0..T7)
@@ -1071,10 +1483,26 @@ struct ACEPrefillTileBlockingPass
   void runOnOperation() override {
     func::FuncOp func = getOperation();
 
+    // First lower any multi-matmul sibling shared-aPack stages (`Q+K+V`, `Gate+Up`).
+    SmallVector<ace::HeteroStageOp> siblingStages;
+    func.walk([&](ace::HeteroStageOp stg) {
+      if (stg->hasAttr("ace.sibling_pack_group"))
+        siblingStages.push_back(stg);
+    });
+    for (ace::HeteroStageOp stg : siblingStages) {
+      if (failed(lowerSiblingSharedPackStage(
+              func, stg, tileMBlocks, tileNBlocks, maxTiles, kBlock,
+              enableOnDemandPack, enableTileTransposePack, alignAPack,
+              enableAntiAliasPad, enableSnakeOrder, enableBiasResPreseed))) {
+        signalPassFailure();
+        return;
+      }
+    }
+
     // Optional compiler-managed fusion / pre-packed weight operands on function boundary
     Value wVnniArg = findTaggedFuncArg(func, "ace.weights_vnni2");
-    Value biasArg = findTaggedFuncArg(func, "ace.bias");
-    Value residualArg = findTaggedFuncArg(func, "ace.residual");
+    Value biasArg = enableBiasResPreseed ? findTaggedFuncArg(func, "ace.bias") : Value();
+    Value residualArg = enableBiasResPreseed ? findTaggedFuncArg(func, "ace.residual") : Value();
 
     SmallVector<Operation *> matmuls;
     func.walk([&](Operation *op) {
@@ -2242,20 +2670,40 @@ struct ACEAccessProfileEmissionPass
       const int64_t kSplits = std::max<int64_t>(1, (K + kBlk - 1) / kBlk);
       const int64_t aPackRepacks = useNBlk ? nBlocks : 1;
 
-      const bool hasBias = static_cast<bool>(findTaggedFuncArg(func, "ace.bias"));
-      const bool hasResidual = static_cast<bool>(findTaggedFuncArg(func, "ace.residual"));
+      const bool biasPreseeded = stage->hasAttr("ace.bias_residual_preseeded") &&
+                                 stage->getAttrOfType<BoolAttr>("ace.bias_residual_preseeded").getValue();
+      const bool hasBias = biasPreseeded &&
+                           (static_cast<bool>(findTaggedFuncArg(func, "ace.bias")) ||
+                            static_cast<bool>(findTaggedFuncArg(func, "ace.bias_0")));
+      const bool hasResidual = biasPreseeded && static_cast<bool>(findTaggedFuncArg(func, "ace.residual"));
+      const int64_t kvOutCols = stage->hasAttr("ace.kv_out_cols")
+                                    ? stage->getAttrOfType<IntegerAttr>("ace.kv_out_cols").getInt()
+                                    : (isKvProj ? N : 0);
       const int64_t logicalReadBytes = N * K * 2 + M * K * 2 +
                                        (hasBias ? (N * 4) : 0) +
                                        (hasResidual ? (M * N * 4) : 0);
-      const int64_t logicalWriteBytes = (kvFused || bf16LinearFused) ? (M * N * 2) : (M * N * 4);
+      const int64_t logicalWriteBytes =
+          bf16LinearFused
+              ? (M * N * 2)
+              : (kvFused && kvOutCols > 0
+                     ? (M * (N - kvOutCols) * 4 + M * kvOutCols * 2)
+                     : (M * N * 4));
 
+      int64_t activeEffN = effN;
+      if (auto sibNsAttr = stage->getAttrOfType<DenseI64ArrayAttr>("ace.sibling_ns")) {
+        activeEffN = 0;
+        for (int64_t nj : sibNsAttr.asArrayRef())
+          activeEffN = std::max<int64_t>(activeEffN, nj);
+      }
       const int64_t cSubBytes = mTile * effN * 4;
+      const int64_t activeCSubBytes = mTile * activeEffN * 4;
       const int64_t wPanelBytes = nTile * kBlk * 2;
       const int64_t workingSet = aPackBytes + cSubBytes + wPanelBytes;
+      const int64_t activeWorkingSet = aPackBytes + activeCSubBytes + wPanelBytes;
 
       int64_t dramReadBytes = logicalReadBytes;
       int64_t dramWriteBytes = logicalWriteBytes;
-      if (kSplits > 1 && workingSet > static_cast<int64_t>(l2Bytes)) {
+      if (kSplits > 1 && activeWorkingSet > static_cast<int64_t>(l2Bytes)) {
         // Output-stationary C sub-block spills private L2 across K-splits: reload/write FP32 partial C.
         dramReadBytes += (kSplits - 1) * (M * N * 4);
         dramWriteBytes += (kSplits - 1) * (M * N * 4);
@@ -2266,7 +2714,7 @@ struct ACEAccessProfileEmissionPass
             std::min<int64_t>(M * K * 2, (M * K * 2 + cSubBytes + aPackBytes) - static_cast<int64_t>(l2Bytes));
         dramReadBytes += (aPackRepacks - 1) * aSpillPerBlock;
       }
-      const int64_t kvPubBytes = isKvProj ? (M * N * 2) : 0;
+      const int64_t kvPubBytes = (kvOutCols > 0) ? (M * kvOutCols * 2) : 0;
 
       OpBuilder attrB(stage.getContext());
       stage->setAttr("ace.logical_read_bytes", attrB.getI64IntegerAttr(logicalReadBytes));
@@ -2293,51 +2741,87 @@ struct ACEAccessProfileEmissionPass
           (ddrChannels >= 2) && (isDecode ? (estPim >= 100000.0) : (estAce >= 100000.0));
 
       OpBuilder b = OpBuilder::atBlockBegin(&stage.getBody().front());
-      b.create<ace::AccessProfileOp>(
-          stage.getLoc(),
-          b.getI32IntegerAttr(nextChunkId++),
-          b.getI64IntegerAttr(flops),
-          b.getI64IntegerAttr(dramReadBytes),
-          b.getI64IntegerAttr(dramWriteBytes),
-          b.getI64IntegerAttr(kvPubBytes),
-          b.getI32IntegerAttr(chMask),
-          b.getBoolAttr(true),
-          b.getBoolAttr(overlapBeneficial));
-
-      if (emitSchedulePlan) {
-        int32_t pMode = stage->hasAttr("ace.selected_pipeline_mode")
+      int32_t pMode = stage->hasAttr("ace.selected_pipeline_mode")
+                          ? static_cast<int32_t>(
+                                stage->getAttrOfType<IntegerAttr>("ace.selected_pipeline_mode").getInt())
+                          : static_cast<int32_t>(stage.getPipelineMode());
+      int32_t preMask = stage->hasAttr("ace.prefill_ch_mask")
                             ? static_cast<int32_t>(
-                                  stage->getAttrOfType<IntegerAttr>("ace.selected_pipeline_mode").getInt())
-                            : static_cast<int32_t>(stage.getPipelineMode());
-        int32_t preMask = stage->hasAttr("ace.prefill_ch_mask")
-                              ? static_cast<int32_t>(
-                                    stage->getAttrOfType<IntegerAttr>("ace.prefill_ch_mask").getInt())
-                              : chMask;
-        int32_t pimMask = stage->hasAttr("ace.pim_ch_mask")
-                              ? static_cast<int32_t>(
-                                    stage->getAttrOfType<IntegerAttr>("ace.pim_ch_mask").getInt())
-                              : chMask;
-        bool staged = stage->hasAttr("ace.epoch_staged_kv") &&
-                      stage->getAttrOfType<BoolAttr>("ace.epoch_staged_kv").getValue();
-        int64_t pAceNs = stage->hasAttr("ace.est_plan_ace_ns")
-                             ? stage->getAttrOfType<IntegerAttr>("ace.est_plan_ace_ns").getInt()
-                             : static_cast<int64_t>(std::llround(estAce));
-        int64_t pPimNs = stage->hasAttr("ace.est_plan_pim_ns")
-                             ? stage->getAttrOfType<IntegerAttr>("ace.est_plan_pim_ns").getInt()
-                             : static_cast<int64_t>(std::llround(estPim));
-        int64_t pMsNs = stage->hasAttr("ace.est_makespan_ns")
-                            ? stage->getAttrOfType<IntegerAttr>("ace.est_makespan_ns").getInt()
-                            : (pAceNs + pPimNs);
-        b.create<ace::SchedulePlanOp>(
+                                  stage->getAttrOfType<IntegerAttr>("ace.prefill_ch_mask").getInt())
+                            : chMask;
+      int32_t pimMask = stage->hasAttr("ace.pim_ch_mask")
+                            ? static_cast<int32_t>(
+                                  stage->getAttrOfType<IntegerAttr>("ace.pim_ch_mask").getInt())
+                            : chMask;
+      bool staged = stage->hasAttr("ace.epoch_staged_kv") &&
+                    stage->getAttrOfType<BoolAttr>("ace.epoch_staged_kv").getValue();
+      int64_t pAceNs = stage->hasAttr("ace.est_plan_ace_ns")
+                           ? stage->getAttrOfType<IntegerAttr>("ace.est_plan_ace_ns").getInt()
+                           : static_cast<int64_t>(std::llround(estAce));
+      int64_t pPimNs = stage->hasAttr("ace.est_plan_pim_ns")
+                           ? stage->getAttrOfType<IntegerAttr>("ace.est_plan_pim_ns").getInt()
+                           : static_cast<int64_t>(std::llround(estPim));
+      int64_t pMsNs = stage->hasAttr("ace.est_makespan_ns")
+                          ? stage->getAttrOfType<IntegerAttr>("ace.est_makespan_ns").getInt()
+                          : (pAceNs + pPimNs);
+
+      if (auto sibNsAttr = stage->getAttrOfType<DenseI64ArrayAttr>("ace.sibling_ns")) {
+        auto sibKvAttr = stage->getAttrOfType<DenseI32ArrayAttr>("ace.sibling_kv_flags");
+        auto sibBiasAttr = stage->getAttrOfType<DenseI32ArrayAttr>("ace.sibling_bias_flags");
+        ArrayRef<int64_t> ns = sibNsAttr.asArrayRef();
+        int64_t remRd = dramReadBytes, remWr = dramWriteBytes;
+        for (size_t j = 0; j < ns.size(); ++j) {
+          int64_t nj = ns[j];
+          bool kvj = sibKvAttr && j < sibKvAttr.size() && sibKvAttr[j] != 0;
+          bool bj = hasBias && sibBiasAttr && j < sibBiasAttr.size() && sibBiasAttr[j] != 0;
+          int64_t flj = 2 * M * nj * K;
+          int64_t rdj = (j + 1 == ns.size())
+                            ? remRd
+                            : (nj * K * 2 + (j == 0 ? M * K * 2 : 0) + (bj ? nj * 4 : 0));
+          int64_t wrj = (j + 1 == ns.size())
+                            ? remWr
+                            : (M * nj * ((kvj && kvFused) ? 2 : 4));
+          remRd -= rdj;
+          remWr -= wrj;
+          int64_t pubj = kvj ? (M * nj * 2) : 0;
+          b.create<ace::AccessProfileOp>(
+              stage.getLoc(), b.getI32IntegerAttr(nextChunkId++),
+              b.getI64IntegerAttr(flj), b.getI64IntegerAttr(rdj),
+              b.getI64IntegerAttr(wrj), b.getI64IntegerAttr(pubj),
+              b.getI32IntegerAttr(chMask), b.getBoolAttr(true),
+              b.getBoolAttr(overlapBeneficial));
+          if (emitSchedulePlan) {
+            b.create<ace::SchedulePlanOp>(
+                stage.getLoc(), b.getI32IntegerAttr(pMode),
+                b.getI32IntegerAttr(preMask), b.getI32IntegerAttr(pimMask),
+                b.getBoolAttr(staged), b.getBoolAttr(kvj && kvFused),
+                b.getI64IntegerAttr(pAceNs), b.getI64IntegerAttr(pPimNs),
+                b.getI64IntegerAttr(pMsNs));
+          }
+        }
+      } else {
+        b.create<ace::AccessProfileOp>(
             stage.getLoc(),
-            b.getI32IntegerAttr(pMode),
-            b.getI32IntegerAttr(preMask),
-            b.getI32IntegerAttr(pimMask),
-            b.getBoolAttr(staged),
-            b.getBoolAttr(kvFused),
-            b.getI64IntegerAttr(pAceNs),
-            b.getI64IntegerAttr(pPimNs),
-            b.getI64IntegerAttr(pMsNs));
+            b.getI32IntegerAttr(nextChunkId++),
+            b.getI64IntegerAttr(flops),
+            b.getI64IntegerAttr(dramReadBytes),
+            b.getI64IntegerAttr(dramWriteBytes),
+            b.getI64IntegerAttr(kvPubBytes),
+            b.getI32IntegerAttr(chMask),
+            b.getBoolAttr(true),
+            b.getBoolAttr(overlapBeneficial));
+        if (emitSchedulePlan) {
+          b.create<ace::SchedulePlanOp>(
+              stage.getLoc(),
+              b.getI32IntegerAttr(pMode),
+              b.getI32IntegerAttr(preMask),
+              b.getI32IntegerAttr(pimMask),
+              b.getBoolAttr(staged),
+              b.getBoolAttr(kvFused),
+              b.getI64IntegerAttr(pAceNs),
+              b.getI64IntegerAttr(pPimNs),
+              b.getI64IntegerAttr(pMsNs));
+        }
       }
 
       if (emitDevicePlan) {

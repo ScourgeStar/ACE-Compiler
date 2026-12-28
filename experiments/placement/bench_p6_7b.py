@@ -56,7 +56,9 @@ MEM_BYTES = MEM_GIB << 30
 
 
 def build_drivers(root, cfg_path, names, *, tensor_n_block=None, tensor_group_panels=False,
-                  tensor_prefer_single_k=False, tensor_auto_plan=False, tensor_align_apack=False):
+                  tensor_prefer_single_k=False, tensor_auto_plan=False, tensor_align_apack=False,
+                  tensor_kv_fusion=True, tensor_fuse_siblings=False, tensor_sw_pipeline=True,
+                  tensor_l2_bytes=None):
     driver_src = Path(__file__).resolve().parent / "qwen7b_tp_driver.c"
     for name in sorted(names):
         kw = dict(BUNDLES[name])
@@ -70,16 +72,26 @@ def build_drivers(root, cfg_path, names, *, tensor_n_block=None, tensor_group_pa
             kw["tensor_auto_plan"] = tensor_auto_plan
         if tensor_align_apack:
             kw["tensor_align_apack"] = tensor_align_apack
+        if not tensor_kv_fusion:
+            kw["tensor_kv_fusion"] = False
+        if tensor_fuse_siblings:
+            kw["tensor_fuse_siblings"] = True
+        if not tensor_sw_pipeline:
+            kw["tensor_sw_pipeline"] = False
+        if tensor_l2_bytes is not None:
+            kw["tensor_l2_bytes"] = tensor_l2_bytes
         b = root / f"bundle_{name}"
         tp = kw["tensor_parallel"]
         ftp = kw["ffn_tensor_parallel"]
         elf = b / "qwen7b-tp-gem5"
         inputs = dict(provenance=digest(root / "provenance.json"), config=digest(cfg_path), build=kw)
         files = ["manifest.json", "config.json", "plan.json", elf.name]
-        if tensor_align_apack or tensor_auto_plan:
+        has_custom = (not tensor_kv_fusion or tensor_fuse_siblings or not tensor_sw_pipeline
+                      or tensor_l2_bytes is not None)
+        if tensor_align_apack or tensor_auto_plan or has_custom:
             files.append("tensor_kernels.h")
         if (tensor_n_block is not None or tensor_group_panels or tensor_prefer_single_k
-                or tensor_auto_plan or tensor_align_apack):
+                or tensor_auto_plan or tensor_align_apack or has_custom):
             files.extend(["stage_profile.h", *(f"tensor_m{m}{s}" for m in (16, 32, 64)
                                                for s in (".o", ".opt.mlir"))])
         if not cache.reuse(b, inputs, files):
@@ -93,6 +105,8 @@ def build_drivers(root, cfg_path, names, *, tensor_n_block=None, tensor_group_pa
             objs = [b / "model.o", b / "tensor_m16.o", b / "tensor_m32.o",
                     b / "tensor_m64.o", avx_obj]
             tp_flags = [f"-DACE_TENSOR_PARALLEL={tp}", f"-DACE_FFN_TENSOR_PARALLEL={ftp}"]
+            if (b / "stage_profile.h").exists():
+                tp_flags.append("-DACE_HAS_STAGE_PROFILE=1")
             cmd = [
                 os.environ.get("ACE_X86_CC", "gcc"), "-O2", "-std=c11", "-pthread", "-static", "-ffp-contract=off",
                 "-DACE_ADDRESSED_PIM", "-DACE_INFERENCE_ROPE_RNE",

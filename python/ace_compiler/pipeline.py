@@ -128,18 +128,33 @@ def _parse_plan(cfg, text, placement=None, target=None):
 def _verify_callbacks(text, schedule=_SCHEDULE, prefix="model"):
     functions = re.findall(r"^define void @" + re.escape(prefix) + r"_(\w+)_proj\((.*?)^\}",
                            text, re.M | re.S)
-    if sorted(name for name, _ in functions) != ["down", "gate", "k", "o", "q", "up", "v"]:
-        raise ValueError("LLVM IR is missing a projection or has a duplicate")
-    if (text.count("call void @ace_runtime_apply_schedule_plan(") != 7 or
-            text.count("call void @ace_runtime_record_access_profile(") != 7):
-        raise ValueError("expected seven LLVM schedule and profile callbacks")
+    names = sorted(name for name, _ in functions)
+    base_names = ["down", "gate", "k", "o", "q", "up", "v"]
+    fused_names = ["down", "gate", "gate_up", "k", "o", "q", "qkv", "up", "v"]
+    if names not in (base_names, fused_names):
+        raise ValueError(f"LLVM IR is missing a projection or has an unexpected set: {names}")
+    exp_cb = 12 if names == fused_names else 7
+    if (text.count("call void @ace_runtime_apply_schedule_plan(") != exp_cb or
+            text.count("call void @ace_runtime_record_access_profile(") != exp_cb):
+        raise ValueError(f"expected {exp_cb} LLVM schedule and profile callbacks")
+    kv_ep_on = True
+    if isinstance(schedule, dict) and "compiler_plan" in schedule:
+        kv_ep_on = bool(schedule["compiler_plan"].get("prefill", {}).get("fusion", {}).get("kv_epilogue", True))
     for name, body in functions:
-        # V alone fuses the BF16 KV epilogue. The old aggregated timing
-        # estimates must not leak into the addressed runtime ABI.
-        args = (f"i32 1, i32 {schedule['prefill_channel_mask']}, i32 {schedule['pim_channel_mask']}, "
-                f"i32 1, i32 {int(name == 'v')}, i64 0, i64 0, i64 0")
+        def fmt_arg(kv_flag: bool) -> str:
+            return (f"i32 1, i32 {schedule['prefill_channel_mask']}, i32 {schedule['pim_channel_mask']}, "
+                    f"i32 1, i32 {int(kv_flag)}, i64 0, i64 0, i64 0")
+        if name == "qkv":
+            exp_plans = [fmt_arg(False), fmt_arg(False), fmt_arg(kv_ep_on)]
+            exp_prof = 3
+        elif name == "gate_up":
+            exp_plans = [fmt_arg(False), fmt_arg(False)]
+            exp_prof = 2
+        else:
+            exp_plans = [fmt_arg(name == "v" and kv_ep_on)]
+            exp_prof = 1
         plans = re.findall(r"call void @ace_runtime_apply_schedule_plan\(([^)]*)\)", body)
-        if plans != [args] or body.count("call void @ace_runtime_record_access_profile(") != 1:
+        if plans != exp_plans or body.count("call void @ace_runtime_record_access_profile(") != exp_prof:
             raise ValueError(f"invalid LLVM schedule or profile callback in {prefix}_{name}_proj")
 
 
@@ -203,19 +218,28 @@ def _verify_compiler_lowering(compiler_plan: dict, receipt: dict) -> None:
     """Reject a bundle when ace-opt ignored a requested unified lowering choice."""
     pre = compiler_plan.get("prefill", {})
     swp = pre.get("software_pipeline", {})
-    expected_dist = int(swp.get("prefetch_distance", 16))
-    if receipt.get("scheduled_swp", 0) <= 0 or receipt.get("k_unroll") != [int(swp.get("k_unroll", 2))]:
-        raise ValueError("ace-opt did not emit the requested software pipeline")
-    if receipt.get("prefetch_dist") != [expected_dist]:
-        raise ValueError("ace-opt prefetch distance disagrees with unified compiler plan")
-    if pre.get("fusion", {}).get("kv_epilogue", True) and receipt.get("kv_fused", 0) <= 0:
+    swp_enabled = bool(swp.get("enabled", True))
+    expected_dist = int(swp.get("prefetch_distance", 16 if swp_enabled else 0))
+    if swp_enabled:
+        if receipt.get("scheduled_swp", 0) <= 0 or receipt.get("k_unroll") != [int(swp.get("k_unroll", 2))]:
+            raise ValueError("ace-opt did not emit the requested software pipeline")
+        if receipt.get("prefetch_dist") != [expected_dist]:
+            raise ValueError("ace-opt prefetch distance disagrees with unified compiler plan")
+    else:
+        if receipt.get("scheduled_swp", 0) != 0:
+            raise ValueError("ace-opt emitted software pipelining despite enabled=False")
+    kv_ep = bool(pre.get("fusion", {}).get("kv_epilogue", True))
+    if kv_ep and receipt.get("kv_fused", 0) <= 0:
         raise ValueError("ace-opt did not emit the requested KV epilogue fusion")
+    if not kv_ep and receipt.get("kv_fused", 0) != 0:
+        raise ValueError("ace-opt fused KV epilogue despite kv_epilogue=False")
     if pre.get("blocking", {}).get("tile_transpose_pack", True) and receipt.get("tile_transpose_pack", 0) <= 0:
         raise ValueError("ace-opt did not emit tile transpose packing")
 
 
 def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, deployment=None,
-                    l2_bytes=DEFAULT_L2_BYTES, target=None) -> dict:
+                    l2_bytes=DEFAULT_L2_BYTES, target=None, allow_alt_l2=False,
+                    compiler_plan_overrides=None) -> dict:
     """Compile normalized cfg into an existing directory and return its verified plan.
 
     Source scripts/env_13950hx.sh or set ACE_MLIR_TRANSLATE and ACE_LLC first.
@@ -230,7 +254,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
     target.validate_for_cfg(cfg)
     if not target.addressed_decode:
         raise ValueError("non-addressed Decode lowering is not implemented")
-    if target.full_layer and target.l2_bytes != DEFAULT_L2_BYTES:
+    if target.full_layer and target.l2_bytes != DEFAULT_L2_BYTES and not allow_alt_l2:
         raise ValueError(
             "addressed full-layer lowering currently requires the calibrated 512 KiB L2; "
             "use tensor_auto_plan for alternate L2 targets")
@@ -241,7 +265,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
         _emit(cfg, build, placement)
-        compiler_plan = build_unified_compiler_plan(cfg, target, placement)
+        compiler_plan = build_unified_compiler_plan(cfg, target, placement, **(compiler_plan_overrides or {}))
         tile_opt, fusion_opt, schedule_opt = pass_options(compiler_plan)
         subprocess.run([
             ace_opt, build / "model.mlir", "--ace-ddr-pim-partition=" + options,
@@ -266,7 +290,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
                         "-o", build / "llvm.mlir"], check=True)
         subprocess.run([os.environ["ACE_MLIR_TRANSLATE"], "--mlir-to-llvmir", build / "llvm.mlir",
                         "-o", build / "model.ll"], check=True)
-        _verify_callbacks((build / "model.ll").read_text(encoding="utf-8"), plan)
+        _verify_callbacks((build / "model.ll").read_text(encoding="utf-8"), dict(plan, compiler_plan=compiler_plan))
         subprocess.run([os.environ["ACE_LLC"], "-O=3", "-mtriple=x86_64-unknown-linux-gnu",
                         "-mattr=+acev1,+avx10.2", "-verify-machineinstrs", "-filetype=obj",
                         build / "model.ll", "-o", build / "model.o"], check=True)
@@ -522,3 +546,77 @@ def compile_decode_ace_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict) 
         header.extend(["#endif", ""])
         (out / "decode_ace_m16.h").write_text("\n".join(header), encoding="utf-8")
     return dst
+
+
+def _emit_sibling_pack_func(name, m, k, siblings, plan, *, k_block, anti_alias_pad=None):
+    """Emit a multi-matmul `ace.hetero_stage {ace.sibling_pack_group}` sharing `%A` and `aPack`."""
+    mb = m // 16
+    nb = 2
+    k_pairs = k // 2
+    pre_m = plan["prefill_channel_mask"]
+    pim_m = plan["pim_channel_mask"]
+    args = [f"%A: memref<{m}x{k}xbf16>"]
+    body_ops = []
+    has_kv = False
+    for idx, sib in enumerate(siblings):
+        n = sib["n"]
+        n_panels = n // 32
+        args.append(f"%C_{idx}: memref<{m}x{n}xf32>")
+        args.append(f"%W_{idx}: memref<{n_panels}x{k_pairs}x{nb}x32xbf16> {{ace.weights_vnni2_{idx}}}")
+        if sib.get("has_bias"):
+            args.append(f"%B_{idx}: memref<{n}xf32> {{ace.bias_{idx}}}")
+        if sib.get("is_kv_proj"):
+            args.append(f"%KV_pim: memref<{m * n}xbf16> {{ace.kv_out}}")
+            has_kv = True
+        mat_attrs = [
+            "ace.layer_id = 0 : i32",
+            "ace.force_cpu_ace",
+            f"ace.tile_m_blocks = {mb} : i32",
+            f"ace.tile_n_blocks = {nb} : i32",
+            f"ace.k_block = {int(k_block)} : i64",
+            "ace.n_block = 0 : i64",
+            f"ace.ddr_channel_mask = {pre_m} : i32",
+        ]
+        if sib.get("is_kv_proj"):
+            mat_attrs.insert(0, "ace.kv_proj")
+        if anti_alias_pad is not None:
+            mat_attrs.append(f"ace.anti_alias_pad = {'true' if anti_alias_pad else 'false'}")
+        body_ops.append(
+            f"      %B_unused_{idx} = memref.reinterpret_cast %W_{idx} to offset: [0], sizes: [{k}, {n}], strides: [{n}, 1] "
+            f": memref<{n_panels}x{k_pairs}x{nb}x32xbf16> to memref<{k}x{n}xbf16>\n"
+            f"      linalg.matmul {{{', '.join(mat_attrs)}}}\n"
+            f"        ins(%A, %B_unused_{idx} : memref<{m}x{k}xbf16>, memref<{k}x{n}xbf16>)\n"
+            f"        outs(%C_{idx} : memref<{m}x{n}xf32>)"
+        )
+    total_n = sum(s["n"] for s in siblings)
+    stg_attrs = [
+        "ace.sibling_pack_group",
+        f"ace.ddr_channel_mask = {pre_m} : i32",
+        "ace.epoch_staged_kv = true",
+        "ace.est_makespan_ns = 0 : i64",
+        "ace.est_plan_ace_ns = 0 : i64",
+        "ace.est_plan_pim_ns = 0 : i64",
+        f"ace.k_block = {int(k_block)} : i64",
+        f"ace.pim_ch_mask = {pim_m} : i32",
+        f"ace.prefill_ch_mask = {pre_m} : i32",
+        f"ace.selected_pipeline_mode = {plan['pipeline_mode']} : i32",
+        f"ace.shape_k = {k} : i64",
+        f"ace.shape_m = {m} : i64",
+        f"ace.shape_n = {total_n} : i64",
+        f"ace.tile_m_blocks = {mb} : i32",
+        f"ace.tile_n_blocks = {nb} : i32",
+    ]
+    if has_kv:
+        stg_attrs.insert(0, "ace.kv_proj")
+    arg_str = ",\n      ".join(args)
+    ops_str = "\n".join(body_ops)
+    return (
+        f"  func.func @{name}(\n"
+        f"      {arg_str}) {{\n"
+        f"    \"ace.hetero_stage\"() <{{pipeline_mode = {plan['pipeline_mode']} : i32, stage_kind = 0 : i32}}> ({{\n"
+        f"{ops_str}\n"
+        f"      \"ace.yield\"() : () -> ()\n"
+        f"    }}) {{{', '.join(stg_attrs)}}} : () -> ()\n"
+        f"    return\n"
+        f"  }}\n"
+    )

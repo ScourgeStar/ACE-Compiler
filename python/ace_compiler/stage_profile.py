@@ -161,13 +161,15 @@ def mlir_projection_functions(opt_mlir_text: str):
     return funcs
 
 
-def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = False) -> dict[str, dict]:
+def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = False, include_fused: bool = False) -> dict[str, dict]:
     """Parse per-projection `ace.access_profile` and tile-blocking attributes from `opt.mlir`."""
     parsed: dict[str, dict] = {}
     for fname, func in mlir_projection_functions(opt_mlir_text):
         profiles = re.findall(r'"ace\.access_profile"\(\)\s*<\{([^}]+)\}>', func)
-        if len(profiles) != 1:
-            raise ValueError(f"expected one ace.access_profile op in @{fname}")
+        is_sib_fn = fname.endswith("_gate_up_proj") or fname.endswith("_qkv_proj")
+        exp_p_cnt = (2 if fname.endswith("_gate_up_proj") else 3) if is_sib_fn else 1
+        if len(profiles) != exp_p_cnt:
+            raise ValueError(f"expected {exp_p_cnt} ace.access_profile ops in @{fname}, got {len(profiles)}")
         p_attrs = profiles[0]
         # Nested snake loops may also carry ace.k_block. Read the stage
         # attributes so a missing or stale stage value is observable.
@@ -195,12 +197,19 @@ def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = F
         default_ws = apack_bytes + (mb * 16) * min(n, n_blk) * 4 + (nb * 16) * k_blk * 2
         l2_ws = _int_attr(body, "ace.l2_working_set_bytes", None if require_movement else default_ws)
 
-        rd_bytes = _int_attr(p_attrs, "dram_read_bytes")
-        wr_bytes = _int_attr(p_attrs, "dram_write_bytes")
+        rd_bytes = sum(_int_attr(pa, "dram_read_bytes") for pa in profiles)
+        wr_bytes = sum(_int_attr(pa, "dram_write_bytes") for pa in profiles)
+        fl_total = sum(_int_attr(pa, "flops") for pa in profiles)
+        kv_pub_total = sum(_int_attr(pa, "kv_publish_bytes") for pa in profiles)
         log_rd = _int_attr(body, "ace.logical_read_bytes", None if require_movement else 2 * m * k + 2 * k * n)
         log_wr = _int_attr(body, "ace.logical_write_bytes", None if require_movement else wr_bytes)
 
-        short = fname.rsplit("_", 2)[-2] if fname.endswith("_proj") else fname
+        if fname.endswith("_gate_up_proj"):
+            short = "gate_up"
+        elif fname.endswith("_qkv_proj"):
+            short = "qkv"
+        else:
+            short = fname.rsplit("_", 2)[-2] if fname.endswith("_proj") else fname
         if short in parsed:
             raise ValueError(f"duplicate projection {short} in opt.mlir")
         if require_movement:
@@ -231,8 +240,8 @@ def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = F
             "ddr_channel_mask": _int_attr(p_attrs, "ddr_channel_mask"),
             "dram_read_bytes": rd_bytes,
             "dram_write_bytes": wr_bytes,
-            "flops": _int_attr(p_attrs, "flops"),
-            "kv_publish_bytes": _int_attr(p_attrs, "kv_publish_bytes"),
+            "flops": fl_total,
+            "kv_publish_bytes": kv_pub_total,
             "overlap_beneficial": bool(_int_attr(p_attrs, "overlap_beneficial")),
             "preemptible_boundary": bool(_int_attr(p_attrs, "preemptible_boundary")),
             "source": "opt_mlir",
@@ -244,8 +253,12 @@ def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = F
                 raise ValueError(f"inconsistent panel32 register grid in @{fname}")
             parsed[short]["panel32_group"] = group
     expected = {"q", "k", "v", "o", "gate", "up", "down"}
-    if set(parsed.keys()) != expected:
-        raise ValueError(f"expected projections {sorted(expected)}, got {sorted(parsed.keys())}")
+    extra_fused = {"qkv", "gate_up"}
+    keys = set(parsed.keys())
+    if keys not in (expected, expected | extra_fused):
+        raise ValueError(f"expected projections {sorted(expected)} (+optional {sorted(extra_fused)}), got {sorted(keys)}")
+    if not include_fused and extra_fused & keys:
+        return {k: v for k, v in parsed.items() if k in expected}
     return parsed
 
 
@@ -350,7 +363,7 @@ def build_compiled_stage_profile(
             im = int(loc_m)
             if im not in BUCKET_ROWS:
                 raise ValueError(f"unexpected local_m {im}; expected subset of {BUCKET_ROWS}")
-            parsed = parse_mlir_access_profiles(text, require_movement=include_movement)
+            parsed = parse_mlir_access_profiles(text, require_movement=include_movement, include_fused=True)
             if include_movement and any(p["shape_m"] != im for p in parsed.values()):
                 raise ValueError(f"MLIR shape_m mismatch for movement variant M={im}")
             parsed_by_local_m[im] = parsed
@@ -410,15 +423,16 @@ def build_compiled_stage_profile(
         u_w = worker_desc("up", loc_m_ffn, inter // eff_ftp, d)
         dn_w = worker_desc("down", loc_m_ffn, d, inter // eff_ftp, res=(eff_ftp == 1))
 
+        qkv_f = parsed_by_local_m.get(loc_m_attn, {}).get("qkv")
         qkv_stage = {
-            "source": q_w["source"],
+            "source": qkv_f["source"] if qkv_f else q_w["source"],
             "local_m": loc_m_attn,
-            "logical_read_bytes": attn_workers * (q_w["logical_read_bytes"] + k_w["logical_read_bytes"] + v_w["logical_read_bytes"]),
-            "logical_write_bytes": attn_workers * (q_w["logical_write_bytes"] + k_w["logical_write_bytes"] + v_w["logical_write_bytes"]),
-            "dram_read_bytes": attn_workers * (q_w["dram_read_bytes"] + k_w["dram_read_bytes"] + v_w["dram_read_bytes"]),
-            "dram_write_bytes": attn_workers * (q_w["dram_write_bytes"] + k_w["dram_write_bytes"] + v_w["dram_write_bytes"]),
-            "l2_working_set_bytes": max(q_w["l2_working_set_bytes"], k_w["l2_working_set_bytes"], v_w["l2_working_set_bytes"]),
-            "apack_repacks": q_w["apack_repacks"] + k_w["apack_repacks"] + v_w["apack_repacks"],
+            "logical_read_bytes": attn_workers * (qkv_f["logical_read_bytes"] if qkv_f else (q_w["logical_read_bytes"] + k_w["logical_read_bytes"] + v_w["logical_read_bytes"])),
+            "logical_write_bytes": attn_workers * (qkv_f["logical_write_bytes"] if qkv_f else (q_w["logical_write_bytes"] + k_w["logical_write_bytes"] + v_w["logical_write_bytes"])),
+            "dram_read_bytes": attn_workers * (qkv_f["dram_read_bytes"] if qkv_f else (q_w["dram_read_bytes"] + k_w["dram_read_bytes"] + v_w["dram_read_bytes"])),
+            "dram_write_bytes": attn_workers * (qkv_f["dram_write_bytes"] if qkv_f else (q_w["dram_write_bytes"] + k_w["dram_write_bytes"] + v_w["dram_write_bytes"])),
+            "l2_working_set_bytes": qkv_f["l2_working_set_bytes"] if qkv_f else max(q_w["l2_working_set_bytes"], k_w["l2_working_set_bytes"], v_w["l2_working_set_bytes"]),
+            "apack_repacks": qkv_f["apack_repacks"] if qkv_f else (q_w["apack_repacks"] + k_w["apack_repacks"] + v_w["apack_repacks"]),
             "flops": attn_workers * (q_w["flops"] + k_w["flops"] + v_w["flops"]),
             "kv_publish_bytes": attn_workers * v_w["kv_publish_bytes"],
             "k_block": min(q_w["k_block"], k_w["k_block"], v_w["k_block"]),
@@ -429,7 +443,7 @@ def build_compiled_stage_profile(
             "row_groups": attn_groups,
             "weight_bytes_unique": 2 * d * (d + 2 * kv),
             "weight_bytes_sharded_reads": attn_groups * 2 * d * (d + 2 * kv),
-            "projections": {"q": q_w, "k": k_w, "v": v_w},
+            "projections": {"qkv": qkv_f} if qkv_f else {"q": q_w, "k": k_w, "v": v_w},
         }
         # Runtime non-GEMM Attention + RoPE + K-pack + prefix staging (not an ace-opt GEMM kernel)
         attn_kv_stage = {
@@ -477,15 +491,16 @@ def build_compiled_stage_profile(
         }
         dn_reduce_rd = (eff_ftp * padded_m * d * 4 + padded_m * d * 4) if eff_ftp > 1 else 0
         dn_reduce_wr = (padded_m * d * 4) if eff_ftp > 1 else 0
+        gu_f = parsed_by_local_m.get(loc_m_ffn, {}).get("gate_up")
         ffn_stage = {
-            "source": g_w["source"],
+            "source": gu_f["source"] if gu_f else g_w["source"],
             "local_m": loc_m_ffn,
-            "logical_read_bytes": ffn_workers * (g_w["logical_read_bytes"] + u_w["logical_read_bytes"] + dn_w["logical_read_bytes"]) + dn_reduce_rd,
-            "logical_write_bytes": ffn_workers * (g_w["logical_write_bytes"] + u_w["logical_write_bytes"] + dn_w["logical_write_bytes"]) + dn_reduce_wr,
-            "dram_read_bytes": ffn_workers * (g_w["dram_read_bytes"] + u_w["dram_read_bytes"] + dn_w["dram_read_bytes"]) + dn_reduce_rd,
-            "dram_write_bytes": ffn_workers * (g_w["dram_write_bytes"] + u_w["dram_write_bytes"] + dn_w["dram_write_bytes"]) + dn_reduce_wr,
-            "l2_working_set_bytes": max(g_w["l2_working_set_bytes"], u_w["l2_working_set_bytes"], dn_w["l2_working_set_bytes"]),
-            "apack_repacks": g_w["apack_repacks"] + u_w["apack_repacks"] + dn_w["apack_repacks"],
+            "logical_read_bytes": ffn_workers * ((gu_f["logical_read_bytes"] if gu_f else (g_w["logical_read_bytes"] + u_w["logical_read_bytes"])) + dn_w["logical_read_bytes"]) + dn_reduce_rd,
+            "logical_write_bytes": ffn_workers * ((gu_f["logical_write_bytes"] if gu_f else (g_w["logical_write_bytes"] + u_w["logical_write_bytes"])) + dn_w["logical_write_bytes"]) + dn_reduce_wr,
+            "dram_read_bytes": ffn_workers * ((gu_f["dram_read_bytes"] if gu_f else (g_w["dram_read_bytes"] + u_w["dram_read_bytes"])) + dn_w["dram_read_bytes"]) + dn_reduce_rd,
+            "dram_write_bytes": ffn_workers * ((gu_f["dram_write_bytes"] if gu_f else (g_w["dram_write_bytes"] + u_w["dram_write_bytes"])) + dn_w["dram_write_bytes"]) + dn_reduce_wr,
+            "l2_working_set_bytes": max(gu_f["l2_working_set_bytes"] if gu_f else max(g_w["l2_working_set_bytes"], u_w["l2_working_set_bytes"]), dn_w["l2_working_set_bytes"]),
+            "apack_repacks": (gu_f["apack_repacks"] if gu_f else (g_w["apack_repacks"] + u_w["apack_repacks"])) + dn_w["apack_repacks"],
             "flops": ffn_workers * (g_w["flops"] + u_w["flops"] + dn_w["flops"]),
             "kv_publish_bytes": 0,
             "k_block": min(g_w["k_block"], u_w["k_block"], dn_w["k_block"]),
@@ -496,7 +511,7 @@ def build_compiled_stage_profile(
             "row_groups": ffn_groups,
             "weight_bytes_unique": 6 * d * inter,
             "weight_bytes_sharded_reads": ffn_groups * 6 * d * inter,
-            "projections": {"gate": g_w, "up": u_w, "down": dn_w},
+            "projections": {"gate_up": gu_f, "down": dn_w} if gu_f else {"gate": g_w, "up": u_w, "down": dn_w},
         }
         if include_movement:
             for stage in (qkv_stage, attn_kv_stage, o_stage, ffn_stage):

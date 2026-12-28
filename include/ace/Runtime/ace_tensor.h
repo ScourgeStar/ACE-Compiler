@@ -11,9 +11,31 @@ extern "C" {
 /* Q/K/V and Gate/Up have contiguous output-column shards. O/Down consume
  * a local K slice but retain the physical full-K stride between panels.
  * Both write a full-width FP32 partial sum without any residual. */
+typedef void (*ace_qkv_fused_bias_fn_t)(
+    const uint16_t *A,
+    float *C_q, const uint16_t *W_q, const float *B_q,
+    float *C_k, const uint16_t *W_k, const float *B_k,
+    float *C_v, const uint16_t *W_v, const float *B_v, uint16_t *V_pim);
+
+typedef void (*ace_qkv_fused_nobias_fn_t)(
+    const uint16_t *A,
+    float *C_q, const uint16_t *W_q,
+    float *C_k, const uint16_t *W_k,
+    float *C_v, const uint16_t *W_v, uint16_t *V_pim);
+
+typedef void (*ace_gate_up_fused_fn_t)(
+    const uint16_t *A,
+    float *C_gate, const uint16_t *W_gate,
+    float *C_up, const uint16_t *W_up);
+
 typedef struct {
     ace_layer_kernel_table_t projections;
     ace_proj_nobias_fn_t o_partial, down_partial;
+    ace_qkv_fused_bias_fn_t qkv_fused_bias;
+    ace_qkv_fused_nobias_fn_t qkv_fused_nobias;
+    ace_gate_up_fused_fn_t gate_up_fused;
+    int unfused_qkv_bias;
+    int unfused_v_epilogue;
 } ace_tensor_kernels_t;
 
 typedef struct {
@@ -58,6 +80,10 @@ void ace_slice_qkv(const ace_model_config_t *cfg, const ace_layer_kernel_table_t
                    const ace_layer_weights_t *weights, ace_layer_workspace_t *ws,
                    ace_prefill_prefix_t *prefix, int pos_offset, int valid,
                    uint16_t *k_local, uint16_t *v_local, int emit_events);
+void ace_slice_qkv_tensor(const ace_model_config_t *cfg, const ace_tensor_kernels_t *tk,
+                          const ace_layer_weights_t *weights, ace_layer_workspace_t *ws,
+                          ace_prefill_prefix_t *prefix, int pos_offset, int valid,
+                          uint16_t *k_local, uint16_t *v_local, int emit_events);
 void ace_slice_attention(const ace_model_config_t *cfg, ace_layer_workspace_t *ws,
                          const ace_prefill_prefix_t *prefix, int pos_offset,
                          int valid, float *scores, int emit_events);

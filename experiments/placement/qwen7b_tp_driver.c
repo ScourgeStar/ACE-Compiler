@@ -22,6 +22,16 @@
 #include "ace/Runtime/ace_tensor.h"
 #include "ace/Runtime/ace_phase.h"
 #include "model_kernels.h"
+#ifdef ACE_HAS_STAGE_PROFILE
+#include "stage_profile.h"
+#endif
+#if ACE_CPU_ACE_DECODE
+#include "decode_ace_m16.h"
+static const ace_proj_nobias_fn_t g_dec_m16_table[7] = {
+    model_dec16_q_proj, model_dec16_k_proj, model_dec16_v_proj, model_dec16_o_proj,
+    model_dec16_gate_proj, model_dec16_up_proj, model_dec16_down_proj
+};
+#endif
 #ifdef ACE_TENSOR_PARALLEL
 #include "tensor_kernels.h"
 #elif defined(ACE_TAIL_KERNELS)
@@ -549,11 +559,13 @@ int main(int argc, char **argv) {
         return 1;
     }
     const char *mode = argv[1];
+    int use_profile_selector = 0;
     if (p8) {
         if (!strcmp(mode, "preonly")) mode = "prefill";
         else if (!strcmp(mode, "deconly")) mode = "decode";
         else if (!strcmp(mode, "serial0")) mode = "serial";
         else if (!strcmp(mode, "cross00")) mode = "cross";
+        else if (!strcmp(mode, "profsel")) { mode = "cross"; use_profile_selector = 1; }
         for (int i = 2; i <= 14; ++i)
             if (i != 8 && (!argv[i][0] || argv[i][strspn(argv[i], "0123456789")])) return 2;
     }
@@ -581,7 +593,8 @@ int main(int argc, char **argv) {
     size_t window_bytes = (size_t)strtoull(argv[10], NULL, 10);
     if (p8 && (errno || !window_bytes || window_bytes > ACE_MAX_OPERAND_BYTES || window_bytes % 4096))
         return 2;
-    c.phase_mode = (argc >= 12) ? (int)value(argv[11], 4) : 0;
+    if (!strcmp(mode, "profile")) { mode = "cross"; use_profile_selector = 1; }
+    c.phase_mode = (argc >= 12) ? (int)value(argv[11], 10000000) : 0;
     if (!c.chunk_m || !c.s_kv || !c.b_dec || !c.dec_batches ||
         !c.p_threads || (c.p_threads & (c.p_threads-1u)) ||
         (uint64_t)c.pos_offset + c.chunk_m > ACE_MAX_POSITIONS ||
@@ -800,9 +813,43 @@ int main(int argc, char **argv) {
         .y_attn = c.ring_y_attn, .y_attn_cap = c.ring_y_cap,
         .x_batch = c.ring_x_batch, .x_batch_cap = c.ring_x_cap
     };
+#if ACE_CPU_ACE_DECODE
+    batch.dec_m16 = g_dec_m16_table;
+    batch.dec_ace_x = (uint16_t *)alloc_lazy64((size_t)16u * vcap * 2u);
+    batch.dec_ace_y = (float *)alloc_lazy64((size_t)16u * vcap * 4u);
+#endif
     c.dev.completed = 0;
     ace_scheduler_reset();
     int gate_enabled = 0;
+    uint32_t prof_sel_mode = 99u, prof_fb_reason = 0u;
+    double prof_pred_ser = 0.0, prof_pred_bas = 0.0, prof_pred_awr = 0.0;
+#ifdef ACE_HAS_STAGE_PROFILE
+    if (use_profile_selector) {
+        double tpot_slo_us = (c.phase_mode > 4) ? (double)c.phase_mode : 0.0;
+        uint64_t kv_sum_sel = 0ULL;
+        for (unsigned j = 0; j < c.b_dec; ++j) kv_sum_sel += (uint64_t)(c.input_kv[j] + 1u);
+        ace_hw_stage_calib_t hw_cal = ace_default_hw_stage_calib();
+        ace_exec_mode_decision_t d = ace_profile_select_execution_mode(
+            &ace_compiled_stage_profile, &hw_cal,
+            c.chunk_m, c.pos_offset, c.p_end - c.p_begin,
+            c.d_end * c.dec_batches, c.b_dec, kv_sum_sel, tpot_slo_us);
+        prof_sel_mode  = d.mode;
+        prof_fb_reason = d.fallback_reason;
+        prof_pred_ser  = d.pred_serial_us;
+        prof_pred_bas  = d.pred_basic_us;
+        prof_pred_awr  = d.pred_aware_us;
+        if (d.mode == ACE_EXEC_SERIAL) {
+            mode = "serial";
+            c.phase_mode = 0;
+        } else if (d.mode == ACE_EXEC_CROSS_IMMEDIATE) {
+            mode = "cross";
+            c.phase_mode = 0;
+        } else {
+            mode = "cross";
+            c.phase_mode = 1;
+        }
+    }
+#endif
 
     ace_m5_work_begin();
     c.roi_t0_tick = ace_hw_cur_tick();
@@ -977,6 +1024,11 @@ int main(int argc, char **argv) {
         for (unsigned j = 0; j < c.b_dec; ++j)
             printf("%s%u", j ? "," : "", c.input_kv[j]);
         putchar(']');
+    }
+    if (use_profile_selector) {
+        printf(",\"profile_decision\":{\"selected_mode\":%u,\"fallback_reason\":%u,"
+               "\"pred_serial_us\":%.3f,\"pred_basic_us\":%.3f,\"pred_aware_us\":%.3f}",
+               prof_sel_mode, prof_fb_reason, prof_pred_ser, prof_pred_bas, prof_pred_awr);
     }
     printf(",\"c2\":{\"stream_pv\":%u,\"nonstream_pv\":%u,\"defer_triggers\":%u,\"defer_cmds\":%u}",
            c.c2_stream_pv_calls, c.c2_nonstream_pv_calls,

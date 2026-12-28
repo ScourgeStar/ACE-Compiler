@@ -89,10 +89,14 @@ def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, alig
             body = bodies[func]
             n = grid["local_widths"].get(name, cfg["hidden_size"])
             k = grid["k_splits"].get(name, cfg["hidden_size"])
+            fusion_cfg = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
+            kv_fused_on = bool(fusion_cfg.get("kv_epilogue", True))
+            bias_pre_on = bool(fusion_cfg.get("bias_residual_tile", True))
             bias = cfg["qkv_bias"] and name in ("q", "k", "v")
+            eff_bias = bias and bias_pre_on
             expected = dict(shape_m=m, shape_n=n, shape_k=k, flops=2 * m * n * k,
-                            logical_read_bytes=2 * k * (m + n) + (4 * n if bias else 0),
-                            logical_write_bytes=m * n * (2 if name == "v" else 4),
+                            logical_read_bytes=2 * k * (m + n) + (4 * n if eff_bias else 0),
+                            logical_write_bytes=m * n * (2 if (name == "v" and kv_fused_on) else 4),
                             kv_publish_bytes=2 * m * n if name == "v" else 0,
                             ddr_channel_mask=plan["prefill_channel_mask"])
             if auto_spec:
@@ -124,7 +128,7 @@ def verify_tensor_lowering(cfg, plan, tp, ftp, variants, *, auto_spec=None, alig
             weight = f"memref<{n//32}x{k//2}x2x32xbf16{layout}> {{ace.weights_vnni2}}"
             if (weight not in signature or ("{ace.bias}" in signature) != bias
                     or ("{ace.kv_out}" in signature) != (name == "v")
-                    or ("ace.kv_fused = true" in body) != (name == "v")):
+                    or ("ace.kv_fused = true" in body) != (name == "v" and kv_fused_on)):
                 raise ValueError(f"@{func} panel32 view or epilogue mismatch")
             cols = m // 16 + int(pad)
             alignment = "{alignment = 64 : i64} " if align_apack else ""
