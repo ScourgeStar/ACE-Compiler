@@ -57,11 +57,13 @@ int ace_live(const ace_program_t *program, const char *weights) {
                    "\"graph_events\":%" PRIu64 ",\"commands\":%" PRIu64 ",\"publications\":%" PRIu64
                    ",\"arena_bytes\":%zu,\"plan_callbacks\":%" PRIu64 ",\"paired_in_flight_ticks\":%" PRIu64
                    ",\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64
-                   ",\"pim_gate_windows\":%" PRIu64 ",\"pim_gate_wait_ticks\":%" PRIu64 "}\n",
+                   ",\"pim_gate_windows\":%" PRIu64 ",\"pim_gate_wait_ticks\":%" PRIu64
+                   ",\"selected_pipeline_mode\":%" PRIu32 ",\"schedule_fallback_reason\":%" PRIu32 "}\n",
                    r.epochs,r.chunks,r.prefill_layers,r.decode_steps,r.paired_steps,
                    r.graph_events,r.commands,r.publications,
                    r.arena_bytes,r.plan_callbacks,r.paired_in_flight_ticks,
-                   r.dispatch_windows,r.dispatch_checksum,r.pim_gate_windows,r.pim_gate_wait_ticks);
+                   r.dispatch_windows,r.dispatch_checksum,r.pim_gate_windows,r.pim_gate_wait_ticks,
+                   r.selected_pipeline_mode,r.schedule_fallback_reason);
             rc = fflush(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
             break;
         } else break;
