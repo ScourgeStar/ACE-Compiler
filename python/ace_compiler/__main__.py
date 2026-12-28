@@ -55,6 +55,15 @@ def main():
     explain.add_argument("--valid-rows", type=int, help="one chunk of 1 to 64 rows, omit for all buckets")
     explain.add_argument("--tensor-auto-plan", choices=AUTO_PLAN_MODES, default="auto")
     explain.add_argument("--tensor-l2-bytes", type=int, default=DEFAULT_L2_BYTES)
+    window = actions.add_parser("joint-plan", help="explain kernel and schedule choices for one paired window")
+    window.add_argument("--bundle", type=Path, required=True)
+    window.add_argument("--rows", type=int, required=True, help="valid prompt rows in this chunk")
+    window.add_argument("--pos", type=int, required=True, help="previously committed prompt rows")
+    window.add_argument("--prefill-layers", type=int, required=True)
+    window.add_argument("--decode-layers", type=int, required=True)
+    window.add_argument("--kv-before", type=int, nargs="+", required=True,
+                        help="rows per Decode request before appending the current token")
+    window.add_argument("--decode-budget-us", type=int, default=0)
     audit = actions.add_parser("verify-tensor", help="verify a retained automatic or aligned tensor build")
     audit.add_argument("--bundle", type=Path, required=True)
     audit.add_argument("--result", type=Path, help="also check saved dispatch and gem5 ROI counters if present")
@@ -261,6 +270,10 @@ def main():
         if a.action == "verify-tensor":
             from .tensor_audit import verify_tensor
             response = verify_tensor(a.bundle, a.result)
+        elif a.action == "joint-plan":
+            from .joint import explain
+            response = explain(a.bundle, a.rows, a.pos, a.prefill_layers, a.decode_layers,
+                               a.kv_before, a.decode_budget_us)
         elif a.action == "tensor-plan":
             from .tensor_schedule import explain_tensor_plan
             response = explain_tensor_plan(normalize_config(read(a.config)), a.tensor_parallel,

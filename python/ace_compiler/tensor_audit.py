@@ -38,14 +38,8 @@ def predict_instructions(cfg, plan, kernels, epochs, workers):
         if not epoch["prefill"]:
             continue
         layers = epoch.get("layer_end", plan["layers"]) - epoch.get("layer_begin", 0)
-        for name, active, m in projection_grid(tp, ftp, epoch["prefill_dispatch"]):
+        for name, active, m in projection_grid(tp, ftp, epoch["prefill_dispatch"], fused=fused):
             require(active <= workers, "tensor work exceeds available workers")
-            # One shared activation transpose and one release per physical
-            # function. K, V and Up are already included in the sibling N.
-            if fused:
-                if name in ("k", "v", "up"):
-                    continue
-                name = {"q": "qkv", "gate": "gate_up"}.get(name, name)
             require(name in kernels[m], f"missing dispatched tensor_m{m}_{name}_proj")
             s = kernels[m][name]
             counts = projection_instructions(s, preseed and name in ("q", "k", "v", "qkv"))

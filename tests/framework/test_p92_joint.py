@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from ace_compiler.framework import OPT, ROOT, build, digest, open_bundle, read, write
-from ace_compiler.joint import CALIBRATION, JointAudit, configure, probe
+from ace_compiler.joint import CALIBRATION, JointAudit, configure, explain, probe
 from ace_compiler.tensor_link import _elf
 from ace_compiler.unified_plan import plan_digest
 
@@ -149,12 +149,16 @@ int main(void) {
         check(record)
         for patch in (dict(window=dict(self.w, pos=65)), dict(bound_layers=3), dict(dispatched=1),
                       dict(fallback=1), dict(profile="stale"), dict(actual_mode=2),
-                      dict(selector_ticks=81), dict(selected=dict(d["selected"], roi_us=1.0)),
+                      dict(selector_ticks=81), dict(selector_ticks=0), dict(decode_end_ticks=True),
+                      dict(selected=dict(d["selected"], kernel=False)), dict(selected={}),
+                      dict(selected=dict(d["selected"], roi_us=1.0)),
                       dict(selected=dict(d["selected"], kernel=1), dispatched=1)):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 check(record | patch)
         with self.assertRaises(ValueError):
             JointAudit(self.b, plan, layout, 0, dict(joint=[]), 1)
+        with self.assertRaises(ValueError):
+            JointAudit(self.b, plan, layout, 0, dict(joint=[record]), 1).finish()
 
 
 @unittest.skipUnless(OPT.is_file() and os.getenv("ACE_MLIR_TRANSLATE") and os.getenv("ACE_LLC"),
@@ -189,6 +193,33 @@ class DualBundle(unittest.TestCase):
         frozen = read(FROZEN/"freeze.json")
         self.assertEqual(probe(self.b, "joint", [frozen["transfer"]])[0]["selected"],
                          frozen["predictions"]["joint"][0]["selected"])
+
+    def test_explain_reports_physical_functions_and_budget(self):
+        q = explain(self.b, 13, 64, 4, 28, [1024, 1536])
+        self.assertEqual(q["decode"]["commands"], 644)
+        self.assertEqual(q["inputs"]["kv_sum"], 2562)
+        self.assertEqual(q["padded_rows"], 16)
+        self.assertEqual(q["decisions"]["joint"]["kernel"], "TF")
+        self.assertEqual(q["decisions"]["sequential"]["kernel"], "TFP")
+        self.assertEqual(len(q["candidates"]), 4)
+        tf = q["variants"]["TF"]
+        self.assertEqual(set(tf["functions"]), {f"tensor_m16_tf_{s}_proj"
+                                                 for s in ("qkv", "gate_up", "o", "down")})
+        self.assertEqual(len(tf["worker_barriers_per_layer"]), 5)
+        self.assertEqual(tf["window_instructions"], read(FROZEN/"freeze.json")["expected"]["ace"]["totals"])
+        self.assertGreater(tf["predicted_solo_prefill_us"], q["variants"]["TFP"]["predicted_solo_prefill_us"])
+        self.assertAlmostEqual(tf["solo_ffn_us_per_layer"], 7891.456)
+        q = explain(self.b, 64, 128, 4, 28, [1024, 1536], 1)
+        self.assertEqual(len(q["candidates"]), 6)
+        self.assertEqual(len(q["variants"]["TFP"]["worker_barriers_per_layer"]), 6)
+        self.assertIn("tensor_m32_qkv_proj", q["variants"]["TFP"]["functions"])
+        self.assertIn("tensor_m64_down_proj", q["variants"]["TFP"]["functions"])
+        self.assertTrue(all(v["mode"] == "serial" and v["fallback"] and not v["feasible"]
+                            for v in q["decisions"].values()))
+        for args in ((0, 0, 1, 1, [1]), (1, 131072, 1, 1, [1]), (1, 0, 1, 1, [131072]),
+                     (16, 0, 4, 28, []), (16, 0, 4, 29, [1])):
+            with self.assertRaises(ValueError):
+                explain(self.b, *args)
 
     def test_rebuilt_manifest_cannot_hide_divergent_profile(self):
         for key in ("service", "pipeline", "fusion"):

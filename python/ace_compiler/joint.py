@@ -202,7 +202,9 @@ class JointAudit:
         if not self.policy:
             _check("joint" not in execution, "unexpected journal")
             return
-        self.budget = layout["decode_budget_us"]
+        self.budget = layout.get("decode_budget_us")
+        _check(type(self.budget) is int and 0 <= self.budget < 2**32
+               and isinstance(plan.get("joint_prefill"), dict), "invalid joint execution settings")
         self.layers = plan["layers"]
         self.catalog = plan["joint_prefill"]["sha256"]
         _check(bundle is not None and self.policy in POLICIES and
@@ -213,8 +215,16 @@ class JointAudit:
         n = len(batch)
         w = dict(rows=rows, pos=pos, p_layers=end - begin, d_layers=self.layers if n else 0,
                  batch=n, kv_sum=kv_sum, budget_us=self.budget)
+        _check(len(self.windows) < len(self.records), "extra epoch")
         r = self.records[len(self.windows)]
         self.windows.append(w)
+        ints = ("count", "policy", "fallback", "solo_kernel", "dispatched", "actual_mode", "bound_layers")
+        _check(isinstance(r, dict) and all(type(r.get(k)) is int for k in ints)
+               and isinstance(r.get("window"), dict) and isinstance(r.get("selected"), dict)
+               and all(type(r["window"].get(k)) is int for k in WINDOW_KEYS)
+               and all(type(r["selected"].get(k)) is int for k in ("kernel", "mode", "feasible"))
+               and all(type(r["selected"].get(k)) in (int, float) for k in ("roi_us", "decode_us")),
+               "malformed decision")
         _check(r["window"] == w and r["bound_layers"] == end - begin and
                r["dispatched"] == (r["selected"]["kernel"] if rows else 2)
                and r["actual_mode"] == r["selected"]["mode"], "queue or binding mismatch")
@@ -225,15 +235,98 @@ class JointAudit:
         if not self.policy:
             return
         from math import isclose
+        _check(len(self.windows) == len(self.records), "unconsumed decision")
         scored = probe(self.bundle, self.policy, self.windows)
         for r, q in zip(self.records, scored, strict=True):
-            _check(r["catalog"] == self.catalog and all(r[k] == q[k] for k in
+            _check(r.get("catalog") == self.catalog and all(r.get(k) == q[k] for k in
                    ("policy", "fallback", "solo_kernel", "profile", "catalog"))
                    and r["count"] == len(q["options"]), "decision metadata mismatch")
             a, b = r["selected"], q["selected"]
             _check(all(a[k] == b[k] for k in ("kernel", "mode", "feasible")) and
                    all(isclose(a[k], b[k], rel_tol=1e-10) for k in ("roi_us", "decode_us")),
                    "guest and host decisions differ")
-            start, stop = r["selector_ticks"], r["decode_end_ticks"]
+            start, stop = r.get("selector_ticks"), r.get("decode_end_ticks")
             _check(all(type(t) is int and 0 <= t < 2**64 for t in (start, stop))
-                   and (stop >= start if r["window"]["batch"] else not stop), "invalid timing")
+                   and (start < stop if r["window"]["batch"] and start else not stop), "invalid timing")
+
+
+def explain(bundle, rows, pos, p_layers, d_layers, kv_before, budget_us=0):
+    """Explain the two real selectors on the same physical window without timing."""
+    from .framework import open_bundle
+    from .prefill import execution_grid
+    from .tensor_schedule import physical_projections, projection_instructions
+    cfg, plan, _ = open_bundle(bundle)
+    _check("joint_prefill" in plan, "build the model with --joint-prefill first")
+    limit = cfg["max_position_embeddings"]
+    _check(all(type(v) is int for v in (rows, pos, p_layers, d_layers))
+           and 0 <= pos and 1 <= rows <= 64 and pos + rows <= limit
+           and 1 <= p_layers <= plan["layers"] and 1 <= d_layers <= plan["layers"]
+           and 1 <= len(kv_before) <= 64
+           and all(type(v) is int and 1 <= v < limit for v in kv_before),
+           "expected a paired window within the compiled context and layer count")
+    w = dict(rows=rows, pos=pos, p_layers=p_layers, d_layers=d_layers, batch=len(kv_before),
+             kv_sum=sum(kv_before)+len(kv_before), budget_us=budget_us)
+    scores = {name: probe(bundle, name, [w])[0] for name in ("joint", "sequential")}
+    for name, q in scores.items():
+        _check(q["catalog"] == plan["joint_prefill"]["sha256"] and q["policy"] == POLICIES[name]
+               and q["options"] == scores["joint"]["options"], "host probe and plan disagree")
+    def describe(p):
+        return dict(kernel=KERNELS[p["kernel"]], mode=MODES[p["mode"]], feasible=bool(p["feasible"]),
+                    predicted_roi_us=p["roi_us"], predicted_decode_us=p["decode_us"])
+    choices = {}
+    for name, q in scores.items():
+        choices[name] = dict(describe(q["selected"]), fallback=bool(q["fallback"]),
+                             profile_sha256=q["profile"])
+    catalog = plan["joint_prefill"]
+    idx = next(i for i, m in enumerate(BUCKET_ROWS) if rows <= m)
+    grid = execution_grid(dict(tensor_parallel=4, ffn_tensor_parallel=8, prefill_threads=8,
+                               tail_tiles=True), rows, p_layers)
+    _check(grid["padded_rows"] == BUCKET_ROWS[idx], "wrong physical grid")
+    kernels = {}
+    for k, name in enumerate(KERNELS):
+        v = catalog["tf_plan"] if not k else plan
+        b = v["stage_profile"]["buckets"][idx]
+        desc = catalog["kernels"][k]
+        service = desc["service"][idx]
+        calls = {}
+        work = {}
+        for stage, s in b["stages"].items():
+            work[stage] = {key: s[key] for key in ("workers", "row_groups", "time_work", "movement",
+                           "logical_read_bytes", "logical_write_bytes", "dram_read_bytes",
+                           "dram_write_bytes", "l2_working_set_bytes")}
+        stages = {proj: stage for stage, s in b["stages"].items() for proj in s.get("projections", {})}
+        totals = {}
+        for proj, symbol, workers, p in physical_projections(plan, grid, tf=not k):
+            stage = stages[proj]
+            _check(workers == b["stages"][stage]["workers"], "wrong number of workers")
+            counts = projection_instructions(p, proj == "qkv")
+            for key, count in counts.items():
+                totals[key] = totals.get(key, 0) + workers * p_layers * count
+            calls[symbol] = dict(stage=stage, workers=workers,
+                                 instructions_per_call=counts, **{key: p[key] for key in
+                                 ("shape_m", "shape_k", "shape_n", "k_block", "k_splits",
+                                  "n_block", "n_blocks", "apack_repacks", "apack_stride_bytes", "pipeline")})
+        order = ["norm", "qkv"]
+        if b["attn_groups"] > 1:
+            order.append("attn_o")
+        order.extend(["reduce_o", "ffn", "reduce_down"])
+        kernels[name] = dict(profile_sha256=desc["profile_sha256"], functions=calls,
+                             window_instructions=totals, stage_work_per_layer=work,
+                             worker_barriers_per_layer=order,
+                             ffn_service=service, solo_ffn_us_per_layer=(
+                                 b["stages"]["ffn"]["time_work"] / service["work_per_us"]))
+    _check(kernels["TF"]["window_instructions"] == kernels["TFP"]["window_instructions"],
+           "ACE work mismatch between candidates")
+    dec = plan["stage_profile"]["decode"]
+    pim = dict(commands=d_layers*(dec["linear_cmds_per_microbatch"] + len(kv_before)*dec["kv_cmds_per_req"]),
+               weight_and_kv_bytes=d_layers*(dec["weight_bytes_per_layer"] +
+                                            w["kv_sum"]*dec["kv_bytes_per_token_per_layer"]),
+               kv_before=list(kv_before), semantics=plan["stage_profile"]["kv_publication_semantics"])
+    solo = probe(bundle, "joint", [dict(w, batch=0, d_layers=0, kv_sum=0, budget_us=0)])[0]
+    for p in solo["options"]:
+        kernels[KERNELS[p["kernel"]]]["predicted_solo_prefill_us"] = p["roi_us"]
+    return dict(scope="model predictions only, excluding selection and token sampling", inputs=w,
+                padded_rows=BUCKET_ROWS[idx], catalog_sha256=catalog["sha256"],
+                solo_prefill_winner=KERNELS[scores["joint"]["solo_kernel"]], decisions=choices,
+                candidates=[describe(p) for p in scores["joint"]["options"]],
+                calibration_sha256=catalog["calibration_sha256"], decode=pim, variants=kernels)

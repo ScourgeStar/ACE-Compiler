@@ -184,7 +184,7 @@ def expand_execution(plan, requests, report, *, bundle=None):
     from .framework import audit_execution, require, ring_command_count, serial_epoch
     from .prefill import execution_grid
     from .replay import _audit
-    from .tensor_schedule import dispatched_projections, projection_layout
+    from .tensor_schedule import physical_projections
 
     outputs, stats, layout = report["requests"], report["execution"], report["memory"]
     auto = plan.get("tensor_auto_plan") if "tensor_lowering" in plan else None
@@ -198,6 +198,12 @@ def expand_execution(plan, requests, report, *, bundle=None):
                 and layout["prefill_threads"] % plan["tensor"].get("ffn_degree", tp) == 0
                 and layout["prefill_threads"] <= 8, "inconsistent tensor execution grid")
     mode_code = {"cross": 0, "serial": 1, "adaptive": 2}[report["policy"]]
+    if "joint_policy" in layout or "joint" in stats:
+        from .joint import configure
+        expected = dict(layout)
+        configure(expected, plan, report["engine"], report["policy"], layout.get("joint_policy"),
+                  layout.get("decode_budget_us"))
+        require(expected == layout, "joint execution layout mismatch")
     host = report["engine"] == "host"
     ids = [r["id"] for r in requests]
     require(len(set(ids)) == len(ids) and [o["id"] for o in outputs] == ids,
@@ -229,10 +235,16 @@ def expand_execution(plan, requests, report, *, bundle=None):
         choice = stats["joint"][index] if "joint" in stats else None
         if choice:
             from .joint import KERNELS, MODES
+            measured = report["engine"] == "gem5"
+            require((choice["selector_ticks"] > 0) == measured, "incorrect joint timing source")
+            selected = choice["selected"]
             record["joint"] = dict(kernel=KERNELS[choice["dispatched"]] if rid else None,
                                    mode=MODES[choice["actual_mode"]], profile=choice["profile"],
-                                   feasible=bool(choice["selected"]["feasible"]),
-                                   fallback=bool(choice["fallback"]))
+                                   feasible=bool(selected["feasible"]), fallback=bool(choice["fallback"]),
+                                   fallback_reason="no_feasible_candidate" if choice["fallback"] else None,
+                                   predicted_roi_us=selected["roi_us"], predicted_decode_us=selected["decode_us"],
+                                   selector_ticks=choice["selector_ticks"] if measured else None,
+                                   decode_end_ticks=choice["decode_end_ticks"] if measured and batch else None)
         if "decode_micro_batch" in plan:
             width = plan["decode_micro_batch"]
             record["decode_micro_batches"] = [batch[i:i+width] for i in range(0, len(batch), width)]
@@ -241,40 +253,10 @@ def expand_execution(plan, requests, report, *, bundle=None):
             if auto:
                 grid = record["prefill_dispatch"]
                 grid["projection_kernels"] = {}
-                siblings = plan.get("compiler_plan", {}).get("prefill", {}).get(
-                    "fusion", {}).get("sibling_shared_apack")
-                suffix = "_tf" if choice and choice["dispatched"] == 0 else ""
-                for name, _, p in dispatched_projections(auto, grid):
-                    if siblings and name in ("k", "v", "up"):
-                        continue
-                    if siblings:
-                        name = {"q": "qkv", "gate": "gate_up"}.get(name, name)
-                    m = p["local_m"]
-                    symbol = f"tensor_m{m}{suffix}_{name}_proj"
+                tf = bool(choice and choice["dispatched"] == 0)
+                for name, symbol, _, desc in physical_projections(plan, grid, tf=tf):
                     grid["projection_kernels"][name] = symbol
-                    if symbol not in kernel_table:
-                        if siblings:
-                            variant = plan["joint_prefill"]["tf_plan"] if suffix else plan
-                            # Profiles use the compiled worker grid. Get the descriptor
-                            # by local M, independent of this launch's padded row count.
-                            desc = next((st["projections"][name]
-                                         for b in variant["stage_profile"]["buckets"]
-                                         for st in b["stages"].values()
-                                         if name in st.get("projections", {}) and
-                                         st["projections"][name]["shape_m"] == m), None)
-                            if desc is None and name not in ("qkv", "gate_up"):
-                                desc = projection_layout(p)
-                            if desc is None:
-                                from .tensor_schedule import _sibling_layout
-                                widths = [auto["by_local_m"][str(m)][n]["local_n"]
-                                          for n in (("q", "k", "v") if name == "qkv"
-                                                    else ("gate", "up"))]
-                                desc, _ = _sibling_layout(m, name, widths, p["local_k"], auto)
-                            kernel_table[symbol] = dict(desc, func=symbol,
-                                                       apack_stride_bytes=64 * p["a_pack_cols"])
-                        else:
-                            kernel_table[symbol] = dict(projection_layout(p),
-                                                        apack_stride_bytes=64 * p["a_pack_cols"])
+                    kernel_table.setdefault(symbol, desc)
         if (auto and batch and layout.get("fast_runtime")
                 and plan.get("placement", {}).get("policy") == "shared"):
             # The optional output head is separate from the seven projections and attention.
