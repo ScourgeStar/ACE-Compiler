@@ -11,6 +11,7 @@ from ace_compiler.framework import ROOT, SE, digest, read, require
 from ace_compiler.joint import CALIBRATION, KERNELS, MODES, budget_ranges, explain, linked_pair, probe
 from ace_compiler.weights import prepare_weights
 from collect import collect, compare
+from diagnose import diagnose
 from inputs import generate
 from replay_controls import replay
 from transfer import BUDGET, HERE, MAPPING, POLICY, WINDOW, arguments
@@ -35,8 +36,14 @@ def check_calibration(frozen, cases, objects, plan):
             require(isclose(c["lost_service"], (c["shared_us"]-c["solo_us"])/c["overlap_us"]),
                     "wrong service coefficient")
         v = plan["variants"][tag]
+        service = v["ffn_service"]
+        row = calib["kernels"][tag]["16"]
         require(v["window_instructions"] == frozen["expected"]["ace"]["totals"] and
-                isclose(v["solo_ffn_us_per_layer"], calib["kernels"][tag]["16"]["solo_us"]),
+                service["rows"] == 16 and all(service[k] == row[k] for k in
+                                               ("text_sha256", "work_per_us", "lost_service")) and
+                isclose(v["stage_work_per_layer"]["ffn"]["time_work"] / service["work_per_us"],
+                        v["solo_ffn_us_per_layer"]) and
+                isclose(v["solo_ffn_us_per_layer"], row["solo_us"]),
                 "work in the explained window differs from the freeze")
         functional, record = frozen["functional"][tag.lower()], cases["cases"]["e0-"+tag.lower()]
         require(record["output_sha256"] == functional["output_sha256"] and
@@ -133,12 +140,16 @@ def portable():
         check_controls(folder, controls)
     require(measured == compare(frozen, digest(FROZEN/"freeze.json"), measured["measured"]),
             "comparison cannot be reproduced")
+    diagnostic = diagnose(measured, plan)
+    require(diagnostic == read(RESULTS/"diagnosis.json"), "FFN time accounting changed")
     return dict(freeze=digest(FROZEN/"freeze.json"), exact_projection_elements=objects["exact_elements"],
                 functional_cases=len(cases["cases"]), prior_windows=len(controls["records"]),
                 measured_roi_us={k: m["roi_us"] for k, m in measured["measured"].items()},
                 roi_reduction_pct=measured["roi_reduction_pct"],
                 decode_completion_reduction_pct=measured["decode_completion_reduction_pct"],
-                transfer_improved=measured["transfer_improved"])
+                transfer_improved=measured["transfer_improved"],
+                ffn_consistent_with_fixed_service={p: v["consistent_with_fixed_service"]
+                                                   for p, v in diagnostic["policies"].items()})
 
 
 def raw(root):

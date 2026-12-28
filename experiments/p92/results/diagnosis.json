@@ -1,0 +1,60 @@
+{
+  "scope": "post hoc timing identity, no tuning or new measurements",
+  "freeze_sha256": "b08b3e94d9823299fa34f665a0ee0343dedb38988deb283ee2d13608df8ca0d6",
+  "policies": {
+    "joint": {
+      "kernel": "TF",
+      "critical_worker": "prefill",
+      "roi_actual_minus_predicted_us": 3727.498737,
+      "observed_ffn_us": 56403.01,
+      "frozen_solo_ffn_us": 31565.824,
+      "frozen_loss": 0.5264737679639481,
+      "feasible_overlap_outer_bounds_us": [
+        42250.128,
+        43291.5755
+      ],
+      "required_overlap_us": 47176.492945,
+      "ffn_actual_minus_model_bounds_us": [
+        2045.306625,
+        2593.602415
+      ],
+      "consistent_with_fixed_service": false
+    },
+    "sequential": {
+      "kernel": "TFP",
+      "critical_worker": "prefill",
+      "roi_actual_minus_predicted_us": -41.106291,
+      "observed_ffn_us": 54838.698,
+      "frozen_solo_ffn_us": 31245.692,
+      "frozen_loss": 0.5715363318331439,
+      "feasible_overlap_outer_bounds_us": [
+        42096.1755,
+        43208.19
+      ],
+      "required_overlap_us": 41279.975893,
+      "ffn_actual_minus_model_bounds_us": [
+        -1102.044918,
+        -466.487229
+      ],
+      "consistent_with_fixed_service": false
+    }
+  },
+  "joint_minus_sequential_us": {
+    "total": 1258.529,
+    "additive_components": {
+      "ffn": 1564.312,
+      "remaining_prefill": -303.595,
+      "selection": 0.0495,
+      "remaining_window": -2.2375
+    },
+    "decode_end": -173.4725,
+    "prefill_end": 1258.544,
+    "barrier_already_in_prefill": 1480.419,
+    "layer_end": [
+      1143.871,
+      2030.288,
+      977.109,
+      1258.544
+    ]
+  }
+}

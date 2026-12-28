@@ -9,6 +9,7 @@ case "$# ${1:---offline}" in
         unset ACE_LLC ACE_MLIR_TRANSLATE
         export PYTHONPATH="$PWD/tests/framework:$PYTHONPATH"
         python3 -B -m unittest -v test_p92_joint.Arguments test_p92_joint.HostPolicy
+        python3 -B experiments/p92/test_diagnose.py -v
         exec python3 -B experiments/p92/verify_results.py
         ;;
     "2 --raw")
