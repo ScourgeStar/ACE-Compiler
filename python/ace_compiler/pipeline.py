@@ -190,6 +190,7 @@ def _compiler_lowering_receipt(text: str) -> dict:
         "scheduled_swp": sum(bools("ace.scheduled_swp")),
         "kv_fused": sum(bools("ace.kv_fused")),
         "linear_fused": sum(bools("ace.bf16_linear_fused")),
+        "bias_residual_preseeded": sum(bools("ace.bias_residual_preseeded")),
         "prefetch_dist": sorted(set(prefetch)),
         "k_unroll": sorted(set(unroll)),
         "tile_transpose_pack": sum(bools("ace.tile_transpose_pack")),
