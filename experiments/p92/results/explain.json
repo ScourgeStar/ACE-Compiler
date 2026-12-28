@@ -1,0 +1,535 @@
+{
+  "scope": "model predictions only, excluding selection and token sampling",
+  "inputs": {
+    "rows": 13,
+    "pos": 64,
+    "p_layers": 4,
+    "d_layers": 28,
+    "batch": 2,
+    "kv_sum": 2562,
+    "budget_us": 0
+  },
+  "padded_rows": 16,
+  "catalog_sha256": "976744c38c596a1e102a014ca13b7381c1de6ff20b93aca5f48c07c4eb208d86",
+  "solo_prefill_winner": "TFP",
+  "decisions": {
+    "joint": {
+      "kernel": "TF",
+      "mode": "immediate",
+      "feasible": true,
+      "predicted_roi_us": 67738.42026290543,
+      "predicted_decode_us": 55966.20249827969,
+      "fallback": false,
+      "profile_sha256": "57884f10fef5a4a1f84ba94f3f46e44c6a5b326345506092400898cc413d753d"
+    },
+    "sequential": {
+      "kernel": "TFP",
+      "mode": "immediate",
+      "feasible": true,
+      "predicted_roi_us": 70248.49629089396,
+      "predicted_decode_us": 57053.216834034254,
+      "fallback": false,
+      "profile_sha256": "1215cf68312dc4aa60daa0263eb6d052bb57c085c3f9360994778f01c2f588a9"
+    }
+  },
+  "candidates": [
+    {
+      "kernel": "TF",
+      "mode": "serial",
+      "feasible": true,
+      "predicted_roi_us": 85313.64610651643,
+      "predicted_decode_us": 46801.16000000003
+    },
+    {
+      "kernel": "TF",
+      "mode": "immediate",
+      "feasible": true,
+      "predicted_roi_us": 67738.42026290543,
+      "predicted_decode_us": 55966.20249827969
+    },
+    {
+      "kernel": "TFP",
+      "mode": "serial",
+      "feasible": true,
+      "predicted_roi_us": 84993.51410651644,
+      "predicted_decode_us": 46801.16000000003
+    },
+    {
+      "kernel": "TFP",
+      "mode": "immediate",
+      "feasible": true,
+      "predicted_roi_us": 70248.49629089396,
+      "predicted_decode_us": 57053.216834034254
+    }
+  ],
+  "predicted_budget_ranges": {
+    "joint": [
+      {
+        "min_us": 1,
+        "max_us": 46801,
+        "kernel": "TFP",
+        "mode": "serial",
+        "feasible": false,
+        "fallback": true
+      },
+      {
+        "min_us": 46802,
+        "max_us": 55966,
+        "kernel": "TFP",
+        "mode": "serial",
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 55967,
+        "max_us": 4294967295,
+        "kernel": "TF",
+        "mode": "immediate",
+        "feasible": true,
+        "fallback": false
+      }
+    ],
+    "sequential": [
+      {
+        "min_us": 1,
+        "max_us": 46801,
+        "kernel": "TFP",
+        "mode": "serial",
+        "feasible": false,
+        "fallback": true
+      },
+      {
+        "min_us": 46802,
+        "max_us": 57053,
+        "kernel": "TFP",
+        "mode": "serial",
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 57054,
+        "max_us": 4294967295,
+        "kernel": "TFP",
+        "mode": "immediate",
+        "feasible": true,
+        "fallback": false
+      }
+    ]
+  },
+  "calibration_sha256": "299a678e013604ef4b3a31468c4f36c5994cafe9569bcd64ba881950c4908f71",
+  "decode": {
+    "commands": 644,
+    "weight_and_kv_bytes": 13197492224,
+    "kv_before": [
+      1024,
+      1536
+    ],
+    "semantics": {
+      "shared_single_copy_weights": true,
+      "v_proj_bf16_epilogue_fused": true,
+      "k_proj_requires_fp32_rope_then_avx_pack": true,
+      "staged_prefix_to_pim_cache_memcpy_on_publish": true,
+      "true_zero_copy_kv": false
+    }
+  },
+  "variants": {
+    "TF": {
+      "profile_sha256": "57884f10fef5a4a1f84ba94f3f46e44c6a5b326345506092400898cc413d753d",
+      "functions": {
+        "tensor_m16_tf_qkv_proj": {
+          "stage": "qkv",
+          "workers": 4,
+          "instructions_per_call": {
+            "matrix_op": 129024,
+            "pack_matrix_mov": 3696,
+            "output_matrix_mov": 2448,
+            "preload_matrix_mov": 2304,
+            "release_matrix_mov": 1,
+            "matrix_mov": 8449
+          },
+          "shape_m": 16,
+          "shape_k": 3584,
+          "shape_n": 1152,
+          "k_block": 1792,
+          "k_splits": 2,
+          "n_block": 1152,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": false,
+            "unroll": 1,
+            "distance": 0,
+            "prefetch_sites": 0
+          }
+        },
+        "tensor_m16_tf_o_proj": {
+          "stage": "o_proj",
+          "workers": 4,
+          "instructions_per_call": {
+            "matrix_op": 100352,
+            "pack_matrix_mov": 924,
+            "output_matrix_mov": 3808,
+            "preload_matrix_mov": 0,
+            "release_matrix_mov": 1,
+            "matrix_mov": 4733
+          },
+          "shape_m": 16,
+          "shape_k": 896,
+          "shape_n": 3584,
+          "k_block": 896,
+          "k_splits": 1,
+          "n_block": 3584,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": false,
+            "unroll": 1,
+            "distance": 0,
+            "prefetch_sites": 0
+          }
+        },
+        "tensor_m16_tf_gate_up_proj": {
+          "stage": "ffn",
+          "workers": 8,
+          "instructions_per_call": {
+            "matrix_op": 530432,
+            "pack_matrix_mov": 3696,
+            "output_matrix_mov": 10064,
+            "preload_matrix_mov": 4736,
+            "release_matrix_mov": 1,
+            "matrix_mov": 18497
+          },
+          "shape_m": 16,
+          "shape_k": 3584,
+          "shape_n": 4736,
+          "k_block": 3008,
+          "k_splits": 2,
+          "n_block": 4736,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": false,
+            "unroll": 1,
+            "distance": 0,
+            "prefetch_sites": 0
+          }
+        },
+        "tensor_m16_tf_down_proj": {
+          "stage": "ffn",
+          "workers": 8,
+          "instructions_per_call": {
+            "matrix_op": 265216,
+            "pack_matrix_mov": 2442,
+            "output_matrix_mov": 3808,
+            "preload_matrix_mov": 0,
+            "release_matrix_mov": 1,
+            "matrix_mov": 6251
+          },
+          "shape_m": 16,
+          "shape_k": 2368,
+          "shape_n": 3584,
+          "k_block": 2368,
+          "k_splits": 1,
+          "n_block": 3584,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": false,
+            "unroll": 1,
+            "distance": 0,
+            "prefetch_sites": 0
+          }
+        }
+      },
+      "window_instructions": {
+        "matrix_op": 29130752,
+        "pack_matrix_mov": 270336,
+        "output_matrix_mov": 544000,
+        "preload_matrix_mov": 188416,
+        "release_matrix_mov": 96,
+        "matrix_mov": 1002848
+      },
+      "stage_work_per_layer": {
+        "qkv": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 29037038.9227768,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 589824,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 33507328,
+          "logical_write_bytes": 278528,
+          "dram_read_bytes": 33507328,
+          "dram_write_bytes": 278528,
+          "l2_working_set_bytes": 245760
+        },
+        "attn_kv": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 507904.0,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 0,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 147456,
+          "logical_write_bytes": 360448,
+          "dram_read_bytes": 147456,
+          "dram_write_bytes": 360448,
+          "l2_working_set_bytes": 8192
+        },
+        "o_proj": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 28213248.0,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 0,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 26951680,
+          "logical_write_bytes": 1261568,
+          "dram_read_bytes": 26951680,
+          "dram_write_bytes": 1261568,
+          "l2_working_set_bytes": 315392
+        },
+        "ffn": {
+          "workers": 8,
+          "row_groups": 1,
+          "time_work": 276209459.67167205,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 4849664,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 410959872,
+          "logical_write_bytes": 4489216,
+          "dram_read_bytes": 410959872,
+          "dram_write_bytes": 4489216,
+          "l2_working_set_bytes": 591872
+        }
+      },
+      "worker_barriers_per_layer": [
+        "norm",
+        "qkv",
+        "reduce_o",
+        "ffn",
+        "reduce_down"
+      ],
+      "ffn_service": {
+        "rows": 16,
+        "text_sha256": "df7716e575a18438a058bfb1c63544fbd1c424dc4ab467cdf03ce6ccc83f4530",
+        "work_per_us": 35001.077072681146,
+        "lost_service": 0.5264737679639481,
+        "decode_loss": 0.0
+      },
+      "solo_ffn_us_per_layer": 7891.455999999999,
+      "predicted_solo_prefill_us": 38512.4861065164
+    },
+    "TFP": {
+      "profile_sha256": "1215cf68312dc4aa60daa0263eb6d052bb57c085c3f9360994778f01c2f588a9",
+      "functions": {
+        "tensor_m16_qkv_proj": {
+          "stage": "qkv",
+          "workers": 4,
+          "instructions_per_call": {
+            "matrix_op": 129024,
+            "pack_matrix_mov": 3696,
+            "output_matrix_mov": 2448,
+            "preload_matrix_mov": 2304,
+            "release_matrix_mov": 1,
+            "matrix_mov": 8449
+          },
+          "shape_m": 16,
+          "shape_k": 3584,
+          "shape_n": 1152,
+          "k_block": 1792,
+          "k_splits": 2,
+          "n_block": 1152,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": true,
+            "unroll": 2,
+            "distance": 16,
+            "prefetch_sites": 24
+          }
+        },
+        "tensor_m16_o_proj": {
+          "stage": "o_proj",
+          "workers": 4,
+          "instructions_per_call": {
+            "matrix_op": 100352,
+            "pack_matrix_mov": 924,
+            "output_matrix_mov": 3808,
+            "preload_matrix_mov": 0,
+            "release_matrix_mov": 1,
+            "matrix_mov": 4733
+          },
+          "shape_m": 16,
+          "shape_k": 896,
+          "shape_n": 3584,
+          "k_block": 896,
+          "k_splits": 1,
+          "n_block": 3584,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": true,
+            "unroll": 2,
+            "distance": 16,
+            "prefetch_sites": 8
+          }
+        },
+        "tensor_m16_gate_up_proj": {
+          "stage": "ffn",
+          "workers": 8,
+          "instructions_per_call": {
+            "matrix_op": 530432,
+            "pack_matrix_mov": 3696,
+            "output_matrix_mov": 10064,
+            "preload_matrix_mov": 4736,
+            "release_matrix_mov": 1,
+            "matrix_mov": 18497
+          },
+          "shape_m": 16,
+          "shape_k": 3584,
+          "shape_n": 4736,
+          "k_block": 3008,
+          "k_splits": 2,
+          "n_block": 4736,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": true,
+            "unroll": 2,
+            "distance": 16,
+            "prefetch_sites": 32
+          }
+        },
+        "tensor_m16_down_proj": {
+          "stage": "ffn",
+          "workers": 8,
+          "instructions_per_call": {
+            "matrix_op": 265216,
+            "pack_matrix_mov": 2442,
+            "output_matrix_mov": 3808,
+            "preload_matrix_mov": 0,
+            "release_matrix_mov": 1,
+            "matrix_mov": 6251
+          },
+          "shape_m": 16,
+          "shape_k": 2368,
+          "shape_n": 3584,
+          "k_block": 2368,
+          "k_splits": 1,
+          "n_block": 3584,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": true,
+            "unroll": 2,
+            "distance": 16,
+            "prefetch_sites": 8
+          }
+        }
+      },
+      "window_instructions": {
+        "matrix_op": 29130752,
+        "pack_matrix_mov": 270336,
+        "output_matrix_mov": 544000,
+        "preload_matrix_mov": 188416,
+        "release_matrix_mov": 96,
+        "matrix_mov": 1002848
+      },
+      "stage_work_per_layer": {
+        "qkv": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 29037038.9227768,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 589824,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 33507328,
+          "logical_write_bytes": 278528,
+          "dram_read_bytes": 33507328,
+          "dram_write_bytes": 278528,
+          "l2_working_set_bytes": 245760
+        },
+        "attn_kv": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 507904.0,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 0,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 147456,
+          "logical_write_bytes": 360448,
+          "dram_read_bytes": 147456,
+          "dram_write_bytes": 360448,
+          "l2_working_set_bytes": 8192
+        },
+        "o_proj": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 28213248.0,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 0,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 26951680,
+          "logical_write_bytes": 1261568,
+          "dram_read_bytes": 26951680,
+          "dram_write_bytes": 1261568,
+          "l2_working_set_bytes": 315392
+        },
+        "ffn": {
+          "workers": 8,
+          "row_groups": 1,
+          "time_work": 276209459.67167205,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 4849664,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 410959872,
+          "logical_write_bytes": 4489216,
+          "dram_read_bytes": 410959872,
+          "dram_write_bytes": 4489216,
+          "l2_working_set_bytes": 591872
+        }
+      },
+      "worker_barriers_per_layer": [
+        "norm",
+        "qkv",
+        "reduce_o",
+        "ffn",
+        "reduce_down"
+      ],
+      "ffn_service": {
+        "rows": 16,
+        "text_sha256": "5880dbbd832030fd2bf684239f4112fc825b931f350b2b12e97e1fb85bd9dd80",
+        "work_per_us": 35359.68538276215,
+        "lost_service": 0.5715363318331439,
+        "decode_loss": 0.02377791440627221
+      },
+      "solo_ffn_us_per_layer": 7811.422999999999,
+      "predicted_solo_prefill_us": 38192.354106516395
+    }
+  }
+}

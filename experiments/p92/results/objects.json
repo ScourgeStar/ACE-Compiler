@@ -1,0 +1,78 @@
+{
+  "scope": "nonzero BF16 projections with synthetic operands",
+  "model": "Qwen2.5-7B",
+  "activations": "base: one K per row, siblings: first, two middle and last K",
+  "tensor_parallel": 4,
+  "ffn_tensor_parallel": 8,
+  "shards_per_m": 104,
+  "elements_per_m": {
+    "16": 4096000,
+    "32": 8192000,
+    "64": 16384000
+  },
+  "exact_elements": 28672000,
+  "sde": [
+    "D=3584 F=18944 TP=4 FFN=8 M=16 TF+TFP seven projections and QKV/GateUp exact on every shard",
+    "D=3584 F=18944 TP=4 FFN=8 M=32 TF+TFP seven projections and QKV/GateUp exact on every shard",
+    "D=3584 F=18944 TP=4 FFN=8 M=64 TF+TFP seven projections and QKV/GateUp exact on every shard"
+  ],
+  "bundle_sha256": "c0c70ee1aa4248a20a0bf7c8842d2e951ec642a74f97a2b7ac5ba743af33341b",
+  "artifacts": {
+    "tensor_kernels.h": "8c8d91942cc903b86908061494e3c021fbb5dfb9fa0c2fda04012d032028d4aa",
+    "stage_profile.h": "7e5e1ba794e22acc4f60a94273baa14643482a8aaedd415bce416fa9d2f44d4e",
+    "tensor_m16.opt.mlir": "3009ef50074567c78bd9380e451297bd7c0bcff315c231a4400712b376f0891c",
+    "tensor_m16.o": "b2e780ac04bc0fa1835b7a0cc2dee5994a505f95d2495f83586daea30fcc55d7",
+    "tensor_m32.opt.mlir": "3ab9c060e98c76a2b0224893c026b4b06e1697feef4a34141b78ae14ee68567b",
+    "tensor_m32.o": "bb43bc5eb0721e12929a70a8ceca8621bd0d86927852d3d6b70a86c1ccb8ecab",
+    "tensor_m64.opt.mlir": "65f5a3b63320be8636b38b1d36e20300f87d2f92c001bd7963d0369558a52787",
+    "tensor_m64.o": "84b53887776c7a8de266b4689d3124fe4b0aef5a81311bffafb8862207855cd8"
+  },
+  "probe_source": "0fc35f56b501f82b719b5380da0e7dac040733cd2da5a568c9077d302210f0df",
+  "scheduler_source": "d2dfbc5f9f208739cf0bffba497ff4bed7ce7f69b097339d9c16795ffd0eb4a3",
+  "executable_sha256": "04f55bb1f439af8918726c779efdc6cdeb44fc757e6afe1227785d0bb15978c3",
+  "stdout_sha256": "15892c18254fea589f74193a34f7e9eef03233b52d5e72ca48a50145952afccb",
+  "kernels": [
+    "TF",
+    "TFP"
+  ],
+  "independent_elements_per_kernel": 9576448,
+  "fused_elements_per_kernel": 4759552,
+  "tf_artifacts": {
+    "tensor_kernels.h": "9d3b5fb4653e288a79bfc36079651e16cf6724789e95c8de9a271f633d153995",
+    "stage_profile.h": "680f8305835e9da7e01cb45fb1c74bcf802dd4e1d0bd696128f3d926ca3c4629",
+    "tensor_m16.opt.mlir": "6f33d9215e96d01af77270da588da2de75eb62a00e3e2e3729f94262e4eb60bd",
+    "tensor_m16.o": "074bb65a545780d15986710127d1c7b6c0368c53d96ce9862b0feabe87454522",
+    "tensor_m32.opt.mlir": "73c4ddfae4d7a997405ff4277b1e75af2d4e978eeb71cc8b13b6f33ad9d98c72",
+    "tensor_m32.o": "c769444207157d5670820e91217d1a6ce407c0d9d824bdcbdb4c228f0197eaf8",
+    "tensor_m64.opt.mlir": "1f9eb25a251fa3f4553e233cfe40b97f2e0a4e3776117ae474e7e1cf8e6d1e99",
+    "tensor_m64.o": "90ecc03fdcece3372192aa0f6401696b602122ff588530a9e9cfab792fb99543"
+  },
+  "tf_linked": {
+    "binaries": [
+      "ace-sde",
+      "ace-gem5",
+      "projection-sde"
+    ],
+    "functions_per_binary": 27,
+    "callback_sites_per_binary": 78,
+    "text_sha256": {
+      "tensor_m16.o": "df7716e575a18438a058bfb1c63544fbd1c424dc4ab467cdf03ce6ccc83f4530",
+      "tensor_m32.o": "59ac1ece302188bd7f8303f5e7a3e39e5932b56fde6208d9dffa541c91b78cff",
+      "tensor_m64.o": "bb72b75c9aa886ecffde0133a1706b646fa550776ba7764b2822d1f38bb58a6a"
+    }
+  },
+  "linked": {
+    "binaries": [
+      "ace-sde",
+      "ace-gem5",
+      "projection-sde"
+    ],
+    "functions_per_binary": 27,
+    "callback_sites_per_binary": 78,
+    "text_sha256": {
+      "tensor_m16.o": "5880dbbd832030fd2bf684239f4112fc825b931f350b2b12e97e1fb85bd9dd80",
+      "tensor_m32.o": "6c9b20874a4bef6d51c25c00adc585d423dfd03ee5d782759df000850fa505b9",
+      "tensor_m64.o": "98160c0ac55613a11080ad580d8aaf42f473ddb5b2c0777e1f7e1e210631ae53"
+    }
+  }
+}

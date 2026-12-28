@@ -1,0 +1,642 @@
+{
+  "scope": "retrospective fixed controls, no timed P92 policy effect",
+  "catalog": "976744c38c596a1e102a014ca13b7381c1de6ff20b93aca5f48c07c4eb208d86",
+  "records": [
+    {
+      "scope": "in_sample",
+      "joint": {
+        "kernel": "TFP",
+        "mode": "solo",
+        "observed_control": 37
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "solo",
+        "observed_control": 37
+      },
+      "controls": [
+        {
+          "index": 31,
+          "kernel": "TF",
+          "mode": "solo",
+          "window": {
+            "rows": 16,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "roi_us": 10577.934,
+          "worker_service_us": 0.0,
+          "summary_sha256": "f6985341a0579c58b6e3e765b302453150299f5fbc83d26d9fbd41af6128135b",
+          "pred_roi_us": 9991.205294919284,
+          "pred_decode_us": 0
+        },
+        {
+          "index": 37,
+          "kernel": "TFP",
+          "mode": "solo",
+          "window": {
+            "rows": 16,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "roi_us": 10450.117,
+          "worker_service_us": 0.0,
+          "summary_sha256": "314c8a399abdb1c018d8c4aa65dcae2d51ab22d2b738c0b18e0b69753d507cf4",
+          "pred_roi_us": 9911.172294919284,
+          "pred_decode_us": 0
+        }
+      ],
+      "fastest_observed_index": 37,
+      "fastest_predicted_among_observed_index": 37,
+      "prediction_regret_us_within_controls": 0.0
+    },
+    {
+      "scope": "in_sample",
+      "joint": {
+        "kernel": "TF",
+        "mode": "gated",
+        "observed_control": 32
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "immediate",
+        "observed_control": null
+      },
+      "controls": [
+        {
+          "index": 32,
+          "kernel": "TF",
+          "mode": "gated",
+          "window": {
+            "rows": 16,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 7,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 17474.4045,
+          "worker_service_us": 15434.881,
+          "summary_sha256": "10f377c24b64cd29aa9a20b10aea4c687c0e5204e2c7cb9f506645134be199fe",
+          "pred_roi_us": 17059.902901732585,
+          "pred_decode_us": 15303.98213909617
+        },
+        {
+          "index": 38,
+          "kernel": "TFP",
+          "mode": "gated",
+          "window": {
+            "rows": 16,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 7,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 18061.182,
+          "worker_service_us": 15657.122,
+          "summary_sha256": "69d138880bed593e37333597362d7bb96f1bfaf15a07e9a08ae21c753b8823c3",
+          "pred_roi_us": 17753.631694120526,
+          "pred_decode_us": 15623.504860418885
+        }
+      ],
+      "fastest_observed_index": 32,
+      "fastest_predicted_among_observed_index": 32,
+      "prediction_regret_us_within_controls": 0.0
+    },
+    {
+      "scope": "in_sample",
+      "joint": {
+        "kernel": "TFP",
+        "mode": "solo",
+        "observed_control": 39
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "solo",
+        "observed_control": 39
+      },
+      "controls": [
+        {
+          "index": 33,
+          "kernel": "TF",
+          "mode": "solo",
+          "window": {
+            "rows": 32,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "roi_us": 11488.5085,
+          "worker_service_us": 0.0,
+          "summary_sha256": "dcbd34f4c22cbb3872319b12c834c0e74b3a1dc673bdf3ed3dc372fef7dcadfe",
+          "pred_roi_us": 11984.260360166541,
+          "pred_decode_us": 0
+        },
+        {
+          "index": 39,
+          "kernel": "TFP",
+          "mode": "solo",
+          "window": {
+            "rows": 32,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "roi_us": 11273.4385,
+          "worker_service_us": 0.0,
+          "summary_sha256": "439c40d45d4c2279a9645d3ca69c9ea11681d3965e1ef8bef7517baa90225c83",
+          "pred_roi_us": 11810.575360166542,
+          "pred_decode_us": 0
+        }
+      ],
+      "fastest_observed_index": 39,
+      "fastest_predicted_among_observed_index": 39,
+      "prediction_regret_us_within_controls": 0.0
+    },
+    {
+      "scope": "in_sample",
+      "joint": {
+        "kernel": "TFP",
+        "mode": "immediate",
+        "observed_control": null
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "immediate",
+        "observed_control": null
+      },
+      "controls": [
+        {
+          "index": 34,
+          "kernel": "TF",
+          "mode": "gated",
+          "window": {
+            "rows": 32,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 7,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 19432.506,
+          "worker_service_us": 16014.709,
+          "summary_sha256": "74678bec1b35b5b5b015b63f77299dc1bb39b3081a7c7b333e94dc72d83dcd10",
+          "pred_roi_us": 19950.712861535263,
+          "pred_decode_us": 16626.779003694166
+        },
+        {
+          "index": 40,
+          "kernel": "TFP",
+          "mode": "gated",
+          "window": {
+            "rows": 32,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 7,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 19156.0105,
+          "worker_service_us": 16231.734,
+          "summary_sha256": "6e47d150ca6541bc1c463e4d6e0bd6c16563b108c04dd21264b6c3a3d296e8fb",
+          "pred_roi_us": 19740.845930344225,
+          "pred_decode_us": 16925.752048606715
+        }
+      ],
+      "fastest_observed_index": 40,
+      "fastest_predicted_among_observed_index": 40,
+      "prediction_regret_us_within_controls": 0.0
+    },
+    {
+      "scope": "in_sample",
+      "joint": {
+        "kernel": "TFP",
+        "mode": "solo",
+        "observed_control": 41
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "solo",
+        "observed_control": 41
+      },
+      "controls": [
+        {
+          "index": 35,
+          "kernel": "TF",
+          "mode": "solo",
+          "window": {
+            "rows": 64,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "roi_us": 17299.0355,
+          "worker_service_us": 0.0,
+          "summary_sha256": "46305b604d5593f6211dd1e2aeec30e36c78c0f41a727592bc1108bbfa032003",
+          "pred_roi_us": 17311.05542666618,
+          "pred_decode_us": 0
+        },
+        {
+          "index": 41,
+          "kernel": "TFP",
+          "mode": "solo",
+          "window": {
+            "rows": 64,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "roi_us": 15339.581,
+          "worker_service_us": 0.0,
+          "summary_sha256": "472b2f6b6b68f6d0c20ade0568506275f6c403d6c660f25fdf1691ceb27cbfad",
+          "pred_roi_us": 15427.367426666182,
+          "pred_decode_us": 0
+        }
+      ],
+      "fastest_observed_index": 41,
+      "fastest_predicted_among_observed_index": 41,
+      "prediction_regret_us_within_controls": 0.0
+    },
+    {
+      "scope": "in_sample",
+      "joint": {
+        "kernel": "TFP",
+        "mode": "immediate",
+        "observed_control": null
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "immediate",
+        "observed_control": null
+      },
+      "controls": [
+        {
+          "index": 36,
+          "kernel": "TF",
+          "mode": "gated",
+          "window": {
+            "rows": 64,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 7,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 24175.306,
+          "worker_service_us": 16196.747,
+          "summary_sha256": "bbe5f001277f1b76c14073a67e7f71776423fbd8e7e4a3e399ae88455c1a947d",
+          "pred_roi_us": 24491.45428426854,
+          "pred_decode_us": 16659.80083154384
+        },
+        {
+          "index": 42,
+          "kernel": "TFP",
+          "mode": "gated",
+          "window": {
+            "rows": 64,
+            "pos": 448,
+            "p_layers": 1,
+            "d_layers": 7,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 22597.368,
+          "worker_service_us": 16400.391,
+          "summary_sha256": "959897d2ab9e145f5579ee6c553ff8df2c14650e24047c4545953c57732d10e2",
+          "pred_roi_us": 22960.445417482617,
+          "pred_decode_us": 16917.99869765292
+        }
+      ],
+      "fastest_observed_index": 42,
+      "fastest_predicted_among_observed_index": 42,
+      "prediction_regret_us_within_controls": 0.0
+    },
+    {
+      "scope": "prior_TFP_only",
+      "joint": {
+        "kernel": "TFP",
+        "mode": "gated",
+        "observed_control": 48
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "gated",
+        "observed_control": 48
+      },
+      "controls": [
+        {
+          "index": 46,
+          "kernel": "TFP",
+          "mode": "serial",
+          "window": {
+            "rows": 64,
+            "pos": 448,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 106622.026,
+          "worker_service_us": 45544.052,
+          "summary_sha256": "7670c1635e6eec3f38a70a745c73e97a0db5c270382fa8f396ea96e8d8b8e026",
+          "pred_roi_us": 108510.62970666477,
+          "pred_decode_us": 46801.16000000003
+        },
+        {
+          "index": 47,
+          "kernel": "TFP",
+          "mode": "immediate",
+          "window": {
+            "rows": 64,
+            "pos": 448,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 92929.1635,
+          "worker_service_us": 56615.054,
+          "summary_sha256": "def4e684f3816c71e40e6a23e9d6743151216695e748d407eb75520c04f4bb35",
+          "pred_roi_us": 93260.81788037348,
+          "pred_decode_us": 56385.82254603774
+        },
+        {
+          "index": 48,
+          "kernel": "TFP",
+          "mode": "gated",
+          "window": {
+            "rows": 64,
+            "pos": 448,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 91457.6535,
+          "worker_service_us": 68993.275,
+          "summary_sha256": "099b1c1101b6b2565021e23b397fb6ee9365f6dec186f9a5ee7ce752481b28b3",
+          "pred_roi_us": 92773.36976153898,
+          "pred_decode_us": 72834.07352110487
+        }
+      ],
+      "fastest_observed_index": 48,
+      "fastest_predicted_among_observed_index": 48,
+      "prediction_regret_us_within_controls": 0.0
+    },
+    {
+      "scope": "prior_TFP_only",
+      "joint": {
+        "kernel": "TFP",
+        "mode": "gated",
+        "observed_control": 56
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "gated",
+        "observed_control": 56
+      },
+      "controls": [
+        {
+          "index": 54,
+          "kernel": "TFP",
+          "mode": "serial",
+          "window": {
+            "rows": 64,
+            "pos": 960,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 2,
+            "kv_sum": 8066,
+            "budget_us": 0
+          },
+          "roi_us": 135968.019,
+          "worker_service_us": 65178.369,
+          "summary_sha256": "389919d18623be35c3e07f8ffae194cb721b9f615891a284e746b5af34bb143f",
+          "pred_roi_us": 132465.69835419007,
+          "pred_decode_us": 63296.37823960449
+        },
+        {
+          "index": 55,
+          "kernel": "TFP",
+          "mode": "immediate",
+          "window": {
+            "rows": 64,
+            "pos": 960,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 2,
+            "kv_sum": 8066,
+            "budget_us": 0
+          },
+          "roi_us": 105337.1985,
+          "worker_service_us": 83236.02,
+          "summary_sha256": "e7acf30c46e406916fcecd89d5daa9d61999da63793068dc25a075250a5f094d",
+          "pred_roi_us": 109847.61173196291,
+          "pred_decode_us": 78279.08938739564
+        },
+        {
+          "index": 56,
+          "kernel": "TFP",
+          "mode": "gated",
+          "window": {
+            "rows": 64,
+            "pos": 960,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 2,
+            "kv_sum": 8066,
+            "budget_us": 0
+          },
+          "roi_us": 104834.304,
+          "worker_service_us": 89537.189,
+          "summary_sha256": "8e8bd2c557b0ea78d23e677d7e5dcafc568d896c0d5614e0965e0bd52e2ea9d0",
+          "pred_roi_us": 107381.21524593605,
+          "pred_decode_us": 95340.71291493402
+        }
+      ],
+      "fastest_observed_index": 56,
+      "fastest_predicted_among_observed_index": 56,
+      "prediction_regret_us_within_controls": 0.0
+    },
+    {
+      "scope": "prior_TFP_only",
+      "joint": {
+        "kernel": "TFP",
+        "mode": "immediate",
+        "observed_control": 59
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "immediate",
+        "observed_control": 59
+      },
+      "controls": [
+        {
+          "index": 58,
+          "kernel": "TFP",
+          "mode": "serial",
+          "window": {
+            "rows": 64,
+            "pos": 128,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 101364.0205,
+          "worker_service_us": 45544.052,
+          "summary_sha256": "0ca2fa2e27fd65ab533d960a4e7cc5ebfab9dee1b03105bab4ba164468d23cbb",
+          "pred_roi_us": 103848.22320171422,
+          "pred_decode_us": 46801.16000000003
+        },
+        {
+          "index": 59,
+          "kernel": "TFP",
+          "mode": "immediate",
+          "window": {
+            "rows": 64,
+            "pos": 128,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 88343.9265,
+          "worker_service_us": 57302.135,
+          "summary_sha256": "0fcd06ed343453da5b83b2f02b1391af67be4565463aa767a2c4b7a9f70e5980",
+          "pred_roi_us": 90098.99956084635,
+          "pred_decode_us": 56726.329998185975
+        },
+        {
+          "index": 60,
+          "kernel": "TFP",
+          "mode": "gated",
+          "window": {
+            "rows": 64,
+            "pos": 128,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 2,
+            "kv_sum": 2562,
+            "budget_us": 0
+          },
+          "roi_us": 88343.391,
+          "worker_service_us": 70636.082,
+          "summary_sha256": "22a94629fe3f171311223365c2bf3a773b03cd72c59e8d5defd915dc4d9ba87d",
+          "pred_roi_us": 90285.7873940693,
+          "pred_decode_us": 73345.89451511609
+        }
+      ],
+      "fastest_observed_index": 60,
+      "fastest_predicted_among_observed_index": 59,
+      "prediction_regret_us_within_controls": 0.5354999999981374
+    },
+    {
+      "scope": "prior_TFP_only",
+      "joint": {
+        "kernel": "TFP",
+        "mode": "gated",
+        "observed_control": 64
+      },
+      "sequential": {
+        "kernel": "TFP",
+        "mode": "gated",
+        "observed_control": 64
+      },
+      "controls": [
+        {
+          "index": 62,
+          "kernel": "TFP",
+          "mode": "serial",
+          "window": {
+            "rows": 64,
+            "pos": 704,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 1,
+            "kv_sum": 1247,
+            "budget_us": 0
+          },
+          "roi_us": 101618.9025,
+          "worker_service_us": 35753.955,
+          "summary_sha256": "f408d491bf5dd816219ee8a88a09b539d9a60f1d24376df3fea07f69e018fd7c",
+          "pred_roi_us": 108064.36436101038,
+          "pred_decode_us": 42624.96945038523
+        },
+        {
+          "index": 63,
+          "kernel": "TFP",
+          "mode": "immediate",
+          "window": {
+            "rows": 64,
+            "pos": 704,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 1,
+            "kv_sum": 1247,
+            "budget_us": 0
+          },
+          "roi_us": 95260.8585,
+          "worker_service_us": 41356.73,
+          "summary_sha256": "c069ef250053e4387d34246ccf1e4eb47501eb7f8627eb25ca4fd54358b938f2",
+          "pred_roi_us": 93070.58392239486,
+          "pred_decode_us": 50307.47840935003
+        },
+        {
+          "index": 64,
+          "kernel": "TFP",
+          "mode": "gated",
+          "window": {
+            "rows": 64,
+            "pos": 704,
+            "p_layers": 4,
+            "d_layers": 28,
+            "batch": 1,
+            "kv_sum": 1247,
+            "budget_us": 0
+          },
+          "roi_us": 91477.595,
+          "worker_service_us": 67601.241,
+          "summary_sha256": "eb7d95fa1ab1d9ddf06252117926a06062a3334842109d88c63c8a6f60828252",
+          "pred_roi_us": 91811.40950375125,
+          "pred_decode_us": 74517.1695357242
+        }
+      ],
+      "fastest_observed_index": 64,
+      "fastest_predicted_among_observed_index": 64,
+      "prediction_regret_us_within_controls": 0.0
+    }
+  ]
+}

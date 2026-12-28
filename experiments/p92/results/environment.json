@@ -1,0 +1,82 @@
+{
+  "source_commit": "9bebd7c9e552f89e4d12a9ef1cdb49a49b16523b",
+  "p91": "699921482ae9e9d1229370a83d12d72b9ed6009a",
+  "versions": {
+    "python": "3.13.9",
+    "numpy": "2.5.3",
+    "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "llvm_llc": "24.0.0git (DEBUG)",
+    "mlir_translate": "22.1.2",
+    "sde": "10.13.1 external (0)",
+    "gem5": "26.0.0.0"
+  },
+  "sha256": {
+    "ace_opt": "a398c2b4205836338d7b2b9c70635aea837ae5d16df98b882f1c0395f8f09bec",
+    "gem5_fast": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+    "se_ace_pim": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+    "guest": "7861fbbc984b161cba6c7aae337315822b73c526fc80d869ee97b2f500fd9411",
+    "protocol": "eff189821b528a6ce8f469d4cdc83080b3e3711265c1552ede35c9603535cabe",
+    "freeze": "b08b3e94d9823299fa34f665a0ee0343dedb38988deb283ee2d13608df8ca0d6",
+    "transfer": "c9c6e6aec36a3da43697d1c25ae962547cefbad2be4339f1de311f0832ab1bef",
+    "calibration": "299a678e013604ef4b3a31468c4f36c5994cafe9569bcd64ba881950c4908f71",
+    "llc": "9728f20707f5d2866aa0878921e6d9d68665db29b200c5db69fe1d4888681928",
+    "mlir_translate": "972ca49580e4c6bc8b77338ecc0e74ba0ee4ec3d3c236463282c07c68024d100",
+    "sde": "257872adf7e5cb0855c6774539590587238302bdcd90ddfccca074e9c4c4a3f5"
+  },
+  "gem5_sources": {
+    "base": "9d368896ce119c17e1289dcbb18f33624724b843",
+    "patches": "0001-0018",
+    "verified_files": 51
+  },
+  "model": {
+    "hidden": 3584,
+    "intermediate": 18944,
+    "q_heads": 28,
+    "kv_heads": 4,
+    "head_dim": 128,
+    "attention_tp": 4,
+    "ffn_tp": 8,
+    "weights": "one shared Panel32 allocation for both variants and both engines",
+    "prefill": "BF16 pair outer products, FP32 accumulation, ACE Palette 2",
+    "decode": "BF16 inputs and matrix operands, FP32 accumulation, rank PIM GEMV/QK/PV, host softmax"
+  },
+  "system": {
+    "o3_cores": 9,
+    "clock_hz": 2000000000,
+    "sim_ticks_per_second": 1000000000000,
+    "private_l2_bytes": 524288,
+    "l2_assoc": 16,
+    "cache_line_bytes": 64,
+    "memory_bytes": 34359738368,
+    "pim_window_base": 19327352832,
+    "pim_window_bytes": 15032385536
+  },
+  "ddr5": {
+    "channels": 4,
+    "ranks_per_channel": 2,
+    "bank_groups_per_rank": 8,
+    "banks_per_group": 4,
+    "device_width_bits": 8,
+    "devices_per_rank": 4,
+    "tck_ps": 454,
+    "tburst_ps": 3632,
+    "trfc_ns": 295,
+    "trefi_ns": 3900
+  },
+  "pim": {
+    "granularity": "rank",
+    "gflops_per_rank": 128,
+    "internal_bandwidth_multiplier": 4,
+    "dual_row_buffer": false,
+    "rank_stagger": false,
+    "host_turn_window_ns": 0,
+    "quantum_divisor": 8,
+    "cacheable_io": true,
+    "launch_ns": 150,
+    "sync_reduce_ns": 120,
+    "kv_fence_ns": 20,
+    "clwb_ns_per_line": 4,
+    "reduction_lanes": 16,
+    "reduction_stage_ns": 1
+  }
+}

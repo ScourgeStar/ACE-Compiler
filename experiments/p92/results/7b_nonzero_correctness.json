@@ -1,0 +1,979 @@
+{
+  "scope": "nonzero synthetic BF16, 7B body width, one layer, vocab 256, SDE functionality",
+  "config": {
+    "model_type": "qwen2",
+    "model_name": "Qwen2.5-7B-1L-NonZero-E0",
+    "hidden_size": 3584,
+    "num_attention_heads": 28,
+    "num_key_value_heads": 4,
+    "head_dim": 128,
+    "intermediate_size": 18944,
+    "num_hidden_layers": 1,
+    "vocab_size": 256,
+    "max_position_embeddings": 512,
+    "tie_word_embeddings": false,
+    "rms_norm_eps": 1e-06,
+    "rope_theta": 1000000.0,
+    "qkv_bias": true,
+    "num_local_experts": 1,
+    "num_experts_per_tok": 1,
+    "torch_dtype": "bfloat16",
+    "hidden_act": "silu"
+  },
+  "ace_opt_sha256": "a398c2b4205836338d7b2b9c70635aea837ae5d16df98b882f1c0395f8f09bec",
+  "weights_sha256": "7957fb4bb5457fb69eb7ea356f6342247a65eb000307802c6d2cc3c32e632d89",
+  "same_projection_code_in_28l_timing_bundle": true,
+  "linked": {
+    "TF": {
+      "binaries": [
+        "ace-sde",
+        "ace-gem5"
+      ],
+      "functions_per_binary": 27,
+      "callback_sites_per_binary": 78,
+      "text_sha256": {
+        "tensor_m16.o": "df7716e575a18438a058bfb1c63544fbd1c424dc4ab467cdf03ce6ccc83f4530",
+        "tensor_m32.o": "59ac1ece302188bd7f8303f5e7a3e39e5932b56fde6208d9dffa541c91b78cff",
+        "tensor_m64.o": "bb72b75c9aa886ecffde0133a1706b646fa550776ba7764b2822d1f38bb58a6a"
+      }
+    },
+    "TFP": {
+      "binaries": [
+        "ace-sde",
+        "ace-gem5"
+      ],
+      "functions_per_binary": 27,
+      "callback_sites_per_binary": 78,
+      "text_sha256": {
+        "tensor_m16.o": "5880dbbd832030fd2bf684239f4112fc825b931f350b2b12e97e1fb85bd9dd80",
+        "tensor_m32.o": "6c9b20874a4bef6d51c25c00adc585d423dfd03ee5d782759df000850fa505b9",
+        "tensor_m64.o": "98160c0ac55613a11080ad580d8aaf42f473ddb5b2c0777e1f7e1e210631ae53"
+      }
+    }
+  },
+  "cases": {
+    "e0-tf": {
+      "journal": [
+        {
+          "window": {
+            "rows": 13,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TF",
+            "mode": "serial",
+            "profile": "20123f00d390f5613a504f1f84a32c9ee8797fe7ea9c445735721e3c271ce7af",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 9580.76896056,
+            "predicted_decode_us": 0,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_tf_qkv_proj",
+            "tensor_m16_tf_o_proj",
+            "tensor_m16_tf_gate_up_proj",
+            "tensor_m16_tf_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 17,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 14,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TF",
+            "mode": "immediate",
+            "profile": "20123f00d390f5613a504f1f84a32c9ee8797fe7ea9c445735721e3c271ce7af",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 12200.4374383,
+            "predicted_decode_us": 1625.25861656,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_tf_qkv_proj",
+            "tensor_m16_tf_o_proj",
+            "tensor_m32_tf_gate_up_proj",
+            "tensor_m32_tf_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 33,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 18,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TF",
+            "mode": "immediate",
+            "profile": "20123f00d390f5613a504f1f84a32c9ee8797fe7ea9c445735721e3c271ce7af",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 16646.7839438,
+            "predicted_decode_us": 1625.84579083,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m32_tf_qkv_proj",
+            "tensor_m32_tf_o_proj",
+            "tensor_m64_tf_gate_up_proj",
+            "tensor_m64_tf_down_proj"
+          ]
+        }
+      ],
+      "verification": {
+        "split": {
+          "atol": 0.01,
+          "max_abs_logits": 1.6689300537109375e-06,
+          "max_abs_kv": 0.0,
+          "greedy_match": true,
+          "tensor_parallel": 4,
+          "ffn_tensor_parallel": 8
+        },
+        "unsplit": {
+          "atol": 0.01,
+          "max_abs_logits": 0.00018668174743652344,
+          "max_abs_kv": 0.0,
+          "greedy_match": true,
+          "passed": true
+        },
+        "serial_capture_equal": true,
+        "oracle_sha256": "e30ed567ed997600d8852a1f3285e9507c33bf029629aeb18d15c1cd641094b8"
+      },
+      "tokens": [
+        [
+          74,
+          95
+        ],
+        [
+          36,
+          107
+        ],
+        [
+          61
+        ]
+      ],
+      "policy": "tf",
+      "commands": 30,
+      "gates": 0,
+      "graph_events": 268,
+      "paired_steps": 2,
+      "dispatch_checksum": 15149744503328549405,
+      "output_sha256": "1a56df4da56b7c32e4628450a8f852eef6f95dd1e4dfdcf5082c3419fbe28fb2",
+      "result_sha256": "16b4821f9101e75ef46adf60755255b09f6b4dc403a5846073b9f25dd932923e",
+      "raw_log_sha256": "97e5e4c2201270402fde2168cdfa7e9433dc07a414a9fa9515ef445a566af204",
+      "requests_sha256": "90afea5669c1d8c591a9157e895340de4c0c7aea877c89b930f55a7bf23bab5d"
+    },
+    "e0-tfp": {
+      "journal": [
+        {
+          "window": {
+            "rows": 13,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "serial",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 9500.73596056,
+            "predicted_decode_us": 0,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m16_gate_up_proj",
+            "tensor_m16_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 17,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 14,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 12026.7524383,
+            "predicted_decode_us": 1625.25861656,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m32_gate_up_proj",
+            "tensor_m32_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 33,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 18,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 14763.0959438,
+            "predicted_decode_us": 1625.84579083,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m32_qkv_proj",
+            "tensor_m32_o_proj",
+            "tensor_m64_gate_up_proj",
+            "tensor_m64_down_proj"
+          ]
+        }
+      ],
+      "verification": {
+        "split": {
+          "atol": 0.01,
+          "max_abs_logits": 1.6689300537109375e-06,
+          "max_abs_kv": 0.0,
+          "greedy_match": true,
+          "tensor_parallel": 4,
+          "ffn_tensor_parallel": 8
+        },
+        "unsplit": {
+          "atol": 0.01,
+          "max_abs_logits": 0.00018668174743652344,
+          "max_abs_kv": 0.0,
+          "greedy_match": true,
+          "passed": true
+        },
+        "serial_capture_equal": true,
+        "oracle_sha256": "e30ed567ed997600d8852a1f3285e9507c33bf029629aeb18d15c1cd641094b8"
+      },
+      "tokens": [
+        [
+          74,
+          95
+        ],
+        [
+          36,
+          107
+        ],
+        [
+          61
+        ]
+      ],
+      "policy": "tfp",
+      "commands": 30,
+      "gates": 0,
+      "graph_events": 268,
+      "paired_steps": 2,
+      "dispatch_checksum": 15149744503328549405,
+      "output_sha256": "1a56df4da56b7c32e4628450a8f852eef6f95dd1e4dfdcf5082c3419fbe28fb2",
+      "result_sha256": "4d5c6233754aae82a49d67008312a13a01fc7114420bf3d6db54eafcaab19445",
+      "raw_log_sha256": "fe743e265ba1439f45c7153128d67878307f494bb20c49a6acd8436dc2173da4",
+      "requests_sha256": "90afea5669c1d8c591a9157e895340de4c0c7aea877c89b930f55a7bf23bab5d"
+    },
+    "e0-seq": {
+      "journal": [
+        {
+          "window": {
+            "rows": 13,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "serial",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 9500.73596056,
+            "predicted_decode_us": 0,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m16_gate_up_proj",
+            "tensor_m16_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 17,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 14,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 12026.7524383,
+            "predicted_decode_us": 1625.25861656,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m32_gate_up_proj",
+            "tensor_m32_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 33,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 18,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 14763.0959438,
+            "predicted_decode_us": 1625.84579083,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m32_qkv_proj",
+            "tensor_m32_o_proj",
+            "tensor_m64_gate_up_proj",
+            "tensor_m64_down_proj"
+          ]
+        }
+      ],
+      "verification": {},
+      "tokens": [
+        [
+          74,
+          95
+        ],
+        [
+          36,
+          107
+        ],
+        [
+          61
+        ]
+      ],
+      "policy": "sequential",
+      "commands": 30,
+      "gates": 0,
+      "graph_events": 268,
+      "paired_steps": 2,
+      "dispatch_checksum": 15149744503328549405,
+      "output_sha256": "d5a816e075d55bc81ca16b09f519ddcbb49c5aea1c631be6b34e0368c118669c",
+      "result_sha256": "b5ce352688c66d61f953842719f1c60164e7cca0daa158d8d0cb680cd9cbd9dc",
+      "raw_log_sha256": "49b4cc1fb32caa4ce3ac1418f561abfc0a30ec12a92225aa26eb609c6c8b4de9",
+      "requests_sha256": "90afea5669c1d8c591a9157e895340de4c0c7aea877c89b930f55a7bf23bab5d"
+    },
+    "e0-budget": {
+      "journal": [
+        {
+          "window": {
+            "rows": 13,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 1
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "serial",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 9500.73596056,
+            "predicted_decode_us": 0,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m16_gate_up_proj",
+            "tensor_m16_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 17,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 14,
+            "budget_us": 1
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "serial",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": false,
+            "fallback": true,
+            "fallback_reason": "no_feasible_candidate",
+            "predicted_roi_us": 12364.0857347,
+            "predicted_decode_us": 1390.34746006,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m32_gate_up_proj",
+            "tensor_m32_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 33,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 18,
+            "budget_us": 1
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "serial",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": false,
+            "fallback": true,
+            "fallback_reason": "no_feasible_candidate",
+            "predicted_roi_us": 15100.7303335,
+            "predicted_decode_us": 1390.77559592,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m32_qkv_proj",
+            "tensor_m32_o_proj",
+            "tensor_m64_gate_up_proj",
+            "tensor_m64_down_proj"
+          ]
+        }
+      ],
+      "verification": {},
+      "tokens": [
+        [
+          74,
+          95
+        ],
+        [
+          36,
+          107
+        ],
+        [
+          61
+        ]
+      ],
+      "policy": "joint",
+      "commands": 30,
+      "gates": 0,
+      "graph_events": 268,
+      "paired_steps": 0,
+      "dispatch_checksum": 0,
+      "output_sha256": "d5a816e075d55bc81ca16b09f519ddcbb49c5aea1c631be6b34e0368c118669c",
+      "result_sha256": "1dfa5fd8490e79e2d2153932857aeef5fb0845ec0fe2146e5604f02ac34a9982",
+      "raw_log_sha256": "81a5429c094ffae49f1146c8783144fd35c5481472431d684c95e8bf90935cf9",
+      "requests_sha256": "90afea5669c1d8c591a9157e895340de4c0c7aea877c89b930f55a7bf23bab5d"
+    },
+    "switch-batch": {
+      "journal": [
+        {
+          "window": {
+            "rows": 13,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "serial",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 9500.73596056,
+            "predicted_decode_us": 0,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m16_gate_up_proj",
+            "tensor_m16_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 17,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 14,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 12026.7524383,
+            "predicted_decode_us": 1625.25861656,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m32_gate_up_proj",
+            "tensor_m32_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 64,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 2,
+            "kv_sum": 33,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 14856.4507656,
+            "predicted_decode_us": 1637.79169434,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m32_qkv_proj",
+            "tensor_m32_o_proj",
+            "tensor_m64_gate_up_proj",
+            "tensor_m64_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 64,
+            "pos": 64,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 2,
+            "kv_sum": 35,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 15089.6346121,
+            "predicted_decode_us": 1638.08528147,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m32_qkv_proj",
+            "tensor_m32_o_proj",
+            "tensor_m64_gate_up_proj",
+            "tensor_m64_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 1,
+            "pos": 128,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 2,
+            "kv_sum": 37,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TF",
+            "mode": "gated",
+            "profile": "20123f00d390f5613a504f1f84a32c9ee8797fe7ea9c445735721e3c271ce7af",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 10387.385391,
+            "predicted_decode_us": 3091.66491341,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_tf_qkv_proj",
+            "tensor_m16_tf_o_proj",
+            "tensor_m16_tf_gate_up_proj",
+            "tensor_m16_tf_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 0,
+            "pos": 0,
+            "p_layers": 0,
+            "d_layers": 1,
+            "batch": 2,
+            "kv_sum": 39,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": null,
+            "mode": "serial",
+            "profile": "20123f00d390f5613a504f1f84a32c9ee8797fe7ea9c445735721e3c271ce7af",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 1401.42330916,
+            "predicted_decode_us": 1401.42330916,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": []
+        }
+      ],
+      "verification": {
+        "split": {
+          "atol": 0.01,
+          "max_abs_logits": 2.1457672119140625e-06,
+          "max_abs_kv": 0.0,
+          "greedy_match": true,
+          "tensor_parallel": 4,
+          "ffn_tensor_parallel": 8
+        },
+        "unsplit": {
+          "atol": 0.01,
+          "max_abs_logits": 0.0002454519271850586,
+          "max_abs_kv": 0.0,
+          "greedy_match": true,
+          "passed": true
+        },
+        "serial_capture_equal": true,
+        "oracle_sha256": "a12a5bc91900f321f02a64d37cf8b96f2d99a8634b07395318c89fb6fed4dbab"
+      },
+      "tokens": [
+        [
+          74,
+          95,
+          217,
+          176,
+          199,
+          248
+        ],
+        [
+          36,
+          107,
+          91,
+          135,
+          137
+        ],
+        [
+          88
+        ]
+      ],
+      "policy": "joint",
+      "commands": 107,
+      "gates": 1,
+      "graph_events": 1024,
+      "paired_steps": 4,
+      "dispatch_checksum": 3890962174009233883,
+      "output_sha256": "cb2681fa84670e8165780c4f79659bfb5fd93418467d0b4a3e9ac0ab18bbdcac",
+      "result_sha256": "8d4420076b24b21ce3a065c4a52b789444bccee799b81128a9fc3bccf7f0406c",
+      "raw_log_sha256": "c538aefe7d59aa51390487f3d622c18f55f21afa6c59e09f1ca0813f7f43ae71",
+      "requests_sha256": "21aede336591152f032c56c7f1acb1f492a3e990a4dc49c3fd99d95fc174d1e7"
+    },
+    "switch-replay": {
+      "journal": [
+        {
+          "window": {
+            "rows": 13,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 0,
+            "batch": 0,
+            "kv_sum": 0,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "serial",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 9500.73596056,
+            "predicted_decode_us": 0,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m16_gate_up_proj",
+            "tensor_m16_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 17,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 1,
+            "kv_sum": 14,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 12026.7524383,
+            "predicted_decode_us": 1625.25861656,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_qkv_proj",
+            "tensor_m16_o_proj",
+            "tensor_m32_gate_up_proj",
+            "tensor_m32_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 64,
+            "pos": 0,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 2,
+            "kv_sum": 33,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 14856.4507656,
+            "predicted_decode_us": 1637.79169434,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m32_qkv_proj",
+            "tensor_m32_o_proj",
+            "tensor_m64_gate_up_proj",
+            "tensor_m64_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 64,
+            "pos": 64,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 2,
+            "kv_sum": 35,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TFP",
+            "mode": "immediate",
+            "profile": "1748144bd360f461f0fa954a6dc9959ee49644fceb9f6f2c50a92e842eaafb15",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 15089.6346121,
+            "predicted_decode_us": 1638.08528147,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m32_qkv_proj",
+            "tensor_m32_o_proj",
+            "tensor_m64_gate_up_proj",
+            "tensor_m64_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 1,
+            "pos": 128,
+            "p_layers": 1,
+            "d_layers": 1,
+            "batch": 2,
+            "kv_sum": 37,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": "TF",
+            "mode": "gated",
+            "profile": "20123f00d390f5613a504f1f84a32c9ee8797fe7ea9c445735721e3c271ce7af",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 10387.385391,
+            "predicted_decode_us": 3091.66491341,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": [
+            "tensor_m16_tf_qkv_proj",
+            "tensor_m16_tf_o_proj",
+            "tensor_m16_tf_gate_up_proj",
+            "tensor_m16_tf_down_proj"
+          ]
+        },
+        {
+          "window": {
+            "rows": 0,
+            "pos": 0,
+            "p_layers": 0,
+            "d_layers": 1,
+            "batch": 2,
+            "kv_sum": 39,
+            "budget_us": 0
+          },
+          "choice": {
+            "kernel": null,
+            "mode": "serial",
+            "profile": "20123f00d390f5613a504f1f84a32c9ee8797fe7ea9c445735721e3c271ce7af",
+            "feasible": true,
+            "fallback": false,
+            "fallback_reason": null,
+            "predicted_roi_us": 1401.42330916,
+            "predicted_decode_us": 1401.42330916,
+            "selector_ticks": null,
+            "decode_end_ticks": null
+          },
+          "functions": []
+        }
+      ],
+      "verification": {},
+      "tokens": [
+        [
+          74,
+          95,
+          217,
+          176,
+          199,
+          248
+        ],
+        [
+          36,
+          107,
+          91,
+          135,
+          137
+        ],
+        [
+          88
+        ],
+        []
+      ],
+      "policy": "joint",
+      "commands": 107,
+      "gates": 1,
+      "graph_events": 1024,
+      "paired_steps": 4,
+      "dispatch_checksum": 3890962174009233883,
+      "output_sha256": "68485989b9b0e4571eee443fa7c0541cbd7d85fd2b978ddaacdfa202611b6470",
+      "result_sha256": "2eb1d99d47330c72b3807580ff759b7dcb10aebdf96a7f2c1fb8bb25438b5eb2",
+      "raw_log_sha256": "f01baabc0a7c340810872cfec018d106b98f46cf7b27fe4d5cfbd45f4a782c8a",
+      "requests_sha256": "b6729c8c686ce4093894cd0391953146a575df7c218f8441c5cddb358e650680"
+    }
+  }
+}
