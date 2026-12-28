@@ -69,7 +69,7 @@ def _elf(path, *, relocatable):
     return functions, fixups, sha256(text).hexdigest()
 
 
-def verify_linked_projections(bundle, binaries=None, *, fused=None):
+def verify_linked_projections(bundle, binaries=None, *, fused=None, symbol_suffix=""):
     """Reconcile the seven base projections and any two sibling kernels at each M."""
     if binaries is None:
         binaries = (bundle / "ace-sde", bundle / "ace-gem5")
@@ -84,13 +84,13 @@ def verify_linked_projections(bundle, binaries=None, *, fused=None):
         source, fixups, hashes[obj.name] = _elf(obj, relocatable=True)
         projections = ("q", "k", "v", "gate", "up", "o", "down")
         siblings = ("qkv", "gate_up")
-        present = [f"tensor_m{m}_{n}_proj" in source for n in siblings]
+        present = [f"tensor_m{m}{symbol_suffix}_{n}_proj" in source for n in siblings]
         if fused is None:
             fused = any(present)
         if any(has != fused for has in present):
             raise ValueError(f"unexpected or missing sibling kernels in {obj.name}")
         for projection in projections + (siblings if fused else ()):
-            name = f"tensor_m{m}_{projection}_proj"
+            name = f"tensor_m{m}{symbol_suffix}_{projection}_proj"
             if name not in source:
                 raise ValueError(f"missing @{name} in {obj.name}")
             addr, code = source[name]

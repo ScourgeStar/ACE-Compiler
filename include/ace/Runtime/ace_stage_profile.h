@@ -318,7 +318,13 @@ static inline double ace_stage_time_work(const ace_compiled_model_profile_t *pro
 
 /* Exact 1-to-1 C port of `profile_from_compiler_descriptors()` + `simulate_epoch()`
  * (`"basic"` when `use_phase_aware == 0u`, `"dynamic_v2"` when `use_phase_aware != 0u`). */
-static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us_ex(
+typedef struct ace_ffn_service {
+    double work_per_us;       /* solo v3 FFN loop work per microsecond */
+    double lost_service;      /* fraction of FFN progress lost during overlap */
+    double decode_loss;       /* marginal loss of Decode progress during FFN */
+} ace_ffn_service_t;
+
+static inline ace_joint_epoch_pred_t ace_profile_simulate_epoch(
         const ace_compiled_model_profile_t *prof,
         const ace_hw_stage_calib_t *hw,
         uint32_t valid_rows,
@@ -329,7 +335,8 @@ static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us_ex(
         uint64_t kv_sum,
         uint32_t use_phase_aware,
         uint32_t perm_shift,
-        uint32_t use_logical_bytes_only) {
+        uint32_t use_logical_bytes_only,
+        const ace_ffn_service_t *service) {
     ace_joint_epoch_pred_t out;
     out.prefill_clean_us = 0.0;
     out.decode_clean_us  = 0.0;
@@ -361,7 +368,8 @@ static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us_ex(
 
     double qkv_1l = (p_layers > 0u) ? (qkv_bytes / hw->qkv_bw_bytes_per_us) : 0.0;
     double o_1l   = (p_layers > 0u) ? (o_bytes / hw->o_bw_bytes_per_us) : 0.0;
-    double ffn_1l = (p_layers > 0u) ? (ffn_bytes / hw->ffn_bw_bytes_per_us) : 0.0;
+    double ffn_rate = service ? service->work_per_us : hw->ffn_bw_bytes_per_us;
+    double ffn_1l = (p_layers > 0u) ? (ffn_bytes / ffn_rate) : 0.0;
 
     uint64_t kv_ws = ace_profile_kv_workset_bytes_per_core(prof, bidx, pos_offset, eff_rows);
     double spill_raw = ace_prof_max_f(0.0, ((double)kv_ws - l2_cap) / l2_cap);
@@ -550,6 +558,13 @@ static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us_ex(
             double i_d_eff = is_pim ? 1.0 : hw->i_d_cpu;
             double r_p = ace_prof_max_f(0.05, 1.0 - hw->beta_p_rank * ip * i_d_eff);
             double r_d = 1.0 / (1.0 + (is_pim ? hw->alpha_d_pim : hw->alpha_d_cpu) * ip);
+            /* One calibrated wall-time service fraction, including host work
+             * and synchronization, replaces the analytical FFN slowdown. It is
+             * never charged to a solo tail or to a gated PIM wait. */
+            if (service && pkind == 5u) {
+                r_p = 1.0 - service->lost_service;
+                r_d *= 1.0 - service->decode_loss;
+            }
             double dt  = ace_prof_min_f(p_rem / r_p, d_rem / r_d);
             t += dt;
             p_rem -= dt * r_p;
@@ -648,6 +663,23 @@ static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us_ex(
     out.gate_wait_us    = gate_wait;
     out.roi_us          = ace_prof_max_f(t_p_done, t_d_done);
     return out;
+}
+
+static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us_ex(
+        const ace_compiled_model_profile_t *prof,
+        const ace_hw_stage_calib_t *hw,
+        uint32_t valid_rows,
+        uint32_t pos_offset,
+        uint32_t p_layers,
+        uint32_t d_layers,
+        uint32_t batch_size,
+        uint64_t kv_sum,
+        uint32_t use_phase_aware,
+        uint32_t perm_shift,
+        uint32_t use_logical_bytes_only) {
+    return ace_profile_simulate_epoch(prof, hw, valid_rows, pos_offset, p_layers, d_layers,
+                                      batch_size, kv_sum, use_phase_aware, perm_shift,
+                                      use_logical_bytes_only, NULL);
 }
 
 static inline ace_joint_epoch_pred_t ace_profile_predict_joint_epoch_us(

@@ -75,10 +75,11 @@ def _tensor_funcs(cfg, m, plan, tp, ffn_tp=None, *, group_panels=False, prefer_s
     return funcs
 
 
-def _tensor_header(qkv_bias, *, fuse_siblings=False, unfused_qkv_bias=False, unfused_v_epilogue=False):
+def _tensor_header(qkv_bias, *, fuse_siblings=False, unfused_qkv_bias=False,
+                   unfused_v_epilogue=False, symbol_suffix=""):
     lines = ["#pragma once", '#include "ace/Runtime/ace_tensor.h"']
     for m in _ROWS:
-        prefix = f"tensor_m{m}"
+        prefix = f"tensor_m{m}{symbol_suffix}"
         for name in (*_COLUMNS, *_PARTIALS):
             args = "const uint16_t *, const uint16_t *, float *, const uint16_t *"
             if name in _QKV and qkv_bias:
@@ -152,7 +153,15 @@ def _receipt(folder, tp, ftp, align_apack, plan):
                         for name in _ARTIFACTS})
 
 
-def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp):
+def _profile_header(profile, symbol_suffix):
+    text = emit_stage_profile_header(profile, "ace_compiled_stage_profile" + symbol_suffix)
+    if symbol_suffix:
+        text = text.replace("ACE_GENERATED_STAGE_PROFILE_H", "ACE_GENERATED_TF_PROFILE_H")
+        text = text.replace("#define ACE_STAGE_PROFILE_", "#define ACE_TF_PROFILE_")
+    return text
+
+
+def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp, *, symbol_suffix=""):
     """Recheck the retained compiler files in a new tensor bundle without an SDK."""
     receipt = plan.get("tensor_lowering")
     auto = plan.get("tensor_auto_plan")
@@ -184,11 +193,12 @@ def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp):
     exp_hdr = _tensor_header(
         cfg["qkv_bias"],
         fuse_siblings=bool(f_cfg.get("sibling_shared_apack", False)),
+        symbol_suffix=symbol_suffix,
         unfused_qkv_bias=not bool(f_cfg.get("bias_residual_tile", True)),
         unfused_v_epilogue=not bool(f_cfg.get("kv_epilogue", True)),
     )
     if (profile != recorded or
-            (bundle / "stage_profile.h").read_text(encoding="utf-8") != emit_stage_profile_header(profile)
+            (bundle / "stage_profile.h").read_text(encoding="utf-8") != _profile_header(profile, symbol_suffix)
             or (bundle / "tensor_kernels.h").read_text(encoding="utf-8") != exp_hdr):
         raise ValueError("tensor stage profile or generated headers disagree with lowering")
     return actual
@@ -198,7 +208,7 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                            tp: int, ffn_tp: int | None = None, *, n_block=None,
                            group_panels=False, prefer_single_k=False, movement_timing=False,
                            auto_plan: bool | str = False, l2_bytes=None, align_apack=False,
-                           fuse_siblings: bool = False) -> list[Path]:
+                           fuse_siblings: bool = False, symbol_suffix="") -> list[Path]:
     """Publish the kernels and associated plan only after all variants pass verification."""
     validate_tensor_grid(cfg, tp, ffn_tp)
     if not all(type(x) is bool for x in (group_panels, prefer_single_k, movement_timing, align_apack)):
@@ -275,7 +285,8 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                                   prefer_single_k=prefer_single_k, proj_overrides=ov,
                                   fuse_siblings=fuse_siblings)
             objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, pending, prefix,
-                                                 n_block=n_block, l2_bytes=target, align_apack=align_apack))
+                                                 n_block=n_block, l2_bytes=target, align_apack=align_apack,
+                                                 symbol_suffix=symbol_suffix))
             variants[m] = (build / f"{prefix}.opt.mlir").read_text(encoding="utf-8")
         if group_panels:
             groups = {}
@@ -294,14 +305,14 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
         header.write_text(
             _tensor_header(
                 cfg["qkv_bias"],
-                fuse_siblings=fuse_siblings,
+                fuse_siblings=fuse_siblings, symbol_suffix=symbol_suffix,
                 unfused_qkv_bias=not bool(f_cfg.get("bias_residual_tile", True)),
                 unfused_v_epilogue=not bool(f_cfg.get("kv_epilogue", True)),
             ),
             encoding="utf-8",
         )
         prof_header = build / "stage_profile.h"
-        prof_header.write_text(emit_stage_profile_header(stage_prof), encoding="utf-8")
+        prof_header.write_text(_profile_header(stage_prof, symbol_suffix), encoding="utf-8")
         if auto_spec is not None or align_apack:
             updates["tensor_lowering"] = _receipt(build, tp, ftp, align_apack, pending)
         files = [*objs, header, prof_header]

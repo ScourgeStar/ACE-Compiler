@@ -15,6 +15,8 @@
  *   row count. All controls carry the same interval and lane lengths, even
  *   when Prefill or Decode is idle. S_KV must equal max(KV_CSV).
  *   Equal-width names: preonly | deconly | serial0 | cross00.
+ *   Dual builds also accept joint01 (joint) and joint02 (sequential).
+ *   For these modes PHASE_MODE is the Decode deadline in us (0 = none).
  */
 #define _POSIX_C_SOURCE 200112L
 #include "ace/Runtime/ace_addressed_pim.h"
@@ -22,6 +24,10 @@
 #include "ace/Runtime/ace_tensor.h"
 #include "ace/Runtime/ace_phase.h"
 #include "model_kernels.h"
+#ifdef ACE_JOINT_PREFILL
+#include "ace/Runtime/ace_joint_dispatch.h"
+#include "ace/Runtime/ace_joint_report.h"
+#endif
 #ifdef ACE_HAS_STAGE_PROFILE
 #include "stage_profile.h"
 #endif
@@ -119,6 +125,9 @@ typedef struct {
     uint32_t c2_defer_pv_triggers;
     uint32_t c2_defer_pv_cmds;
     uint64_t roi_t0_tick;
+#ifdef ACE_JOINT_PREFILL
+    ace_joint_record_t joint;
+#endif
     uint32_t tr_p_cnt;
     uint64_t tr_p_start[ACE_PHASE_TRACE_MAX];
     uint64_t tr_p_qkv_end[ACE_PHASE_TRACE_MAX];
@@ -413,6 +422,9 @@ static void *dec_worker(void *arg) {
         c->c2_defer_pv_cmds += c->dec_batch.c2_defer_pv_cmds;
         uint64_t t1 = ace_hw_cur_tick();
         c->prof.decode_ticks += tdiff(t0, t1);
+#ifdef ACE_JOINT_PREFILL
+        if (c->joint.policy) c->joint.decode_end_ticks = tdiff(c->roi_t0_tick, t1);
+#endif
         pthread_mutex_lock(&c->dec_mu);
         c->dec_done = 1;
         pthread_cond_signal(&c->dec_done_cv);
@@ -472,6 +484,9 @@ static void run_prefill_layer(ctx_t *c, unsigned pl) {
         .pim_phase_gate = c->pim_gate_active ? &c->pim_phase_ctrl.gate : NULL,
         .pim_phase_ctrl = c->pim_gate_active ? &c->pim_phase_ctrl : NULL
     };
+#ifdef ACE_JOINT_PREFILL
+    if (c->joint.policy && ace_joint_observe(&c->joint, &c->tensor, local_m, ffn_local_m)) abort();
+#endif
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     if (c->pim_gate_active)
         ace_phase_ctrl_on_prefill_layer_start(&c->pim_phase_ctrl, tall0);
@@ -560,12 +575,19 @@ int main(int argc, char **argv) {
     }
     const char *mode = argv[1];
     int use_profile_selector = 0;
+#ifdef ACE_JOINT_PREFILL
+    unsigned joint_policy = ACE_JOINT_OFF;
+#endif
     if (p8) {
         if (!strcmp(mode, "preonly")) mode = "prefill";
         else if (!strcmp(mode, "deconly")) mode = "decode";
         else if (!strcmp(mode, "serial0")) mode = "serial";
         else if (!strcmp(mode, "cross00")) mode = "cross";
         else if (!strcmp(mode, "profsel")) { mode = "cross"; use_profile_selector = 1; }
+#ifdef ACE_JOINT_PREFILL
+        else if (!strcmp(mode, "joint01")) { mode = "cross"; joint_policy = ACE_JOINT_SEARCH; }
+        else if (!strcmp(mode, "joint02")) { mode = "cross"; joint_policy = ACE_JOINT_SEQUENTIAL; }
+#endif
         for (int i = 2; i <= 14; ++i)
             if (i != 8 && (!argv[i][0] || argv[i][strspn(argv[i], "0123456789")])) return 2;
     }
@@ -853,6 +875,22 @@ int main(int argc, char **argv) {
 
     ace_m5_work_begin();
     c.roi_t0_tick = ace_hw_cur_tick();
+#ifdef ACE_JOINT_PREFILL
+    if (joint_policy) {
+        uint64_t kv_sum = 0;
+        for (unsigned j = 0; j < c.b_dec; ++j) kv_sum += (uint64_t)c.input_kv[j] + 1;
+        ace_joint_window_t w = {c.chunk_m, c.pos_offset, c.p_end - c.p_begin, c.d_end,
+                                c.b_dec, kv_sum, (uint32_t)c.phase_mode};
+        if (ace_joint_select(&c.joint, joint_policy, w)) abort();
+        unsigned k = c.joint.selected.kernel;
+        c.tp16 = ace_joint_table(k, 16);
+        c.tp32 = ace_joint_table(k, 32);
+        c.tp64 = ace_joint_table(k, 64);
+        mode = c.joint.selected.mode == ACE_EXEC_SERIAL ? "serial" : "cross";
+        c.phase_mode = c.joint.selected.mode == ACE_EXEC_CROSS_GATED;
+        c.joint.selector_ticks = tdiff(c.roi_t0_tick, ace_hw_cur_tick());
+    }
+#endif
     if (!strcmp(mode, "prefill")) {
         for (unsigned pl = c.p_begin; pl < c.p_end; ++pl) run_prefill_layer(&c, pl);
     } else if (!strcmp(mode, "decode")) {
@@ -1025,6 +1063,16 @@ int main(int argc, char **argv) {
             printf("%s%u", j ? "," : "", c.input_kv[j]);
         putchar(']');
     }
+#ifdef ACE_JOINT_PREFILL
+    if (joint_policy) {
+        c.joint.actual_mode = !strcmp(mode, "serial") ? ACE_EXEC_SERIAL :
+                              gate_enabled ? ACE_EXEC_CROSS_GATED : ACE_EXEC_CROSS_IMMEDIATE;
+        if (c.joint.actual_mode != c.joint.selected.mode ||
+            c.joint.bound_layers != c.p_end - c.p_begin || !c.joint.decode_end_ticks) abort();
+        printf(",\"joint\":");
+        ace_joint_report(&c.joint);
+    }
+#endif
     if (use_profile_selector) {
         printf(",\"profile_decision\":{\"selected_mode\":%u,\"fallback_reason\":%u,"
                "\"pred_serial_us\":%.3f,\"pred_basic_us\":%.3f,\"pred_aware_us\":%.3f}",

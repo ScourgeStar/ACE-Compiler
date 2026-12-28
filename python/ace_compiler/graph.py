@@ -173,7 +173,7 @@ def expand_graph(plan, request_id, prompt_len, generated, *, cancelled=False, pr
                 prefilled=prefilled, count=len(nodes), nodes=nodes)
 
 
-def expand_execution(plan, requests, report):
+def expand_execution(plan, requests, report, *, bundle=None):
     """Join request DAGs using the observed slots and epoch assignments.
 
     Node IDs follow admission order, not wall time. Data dependencies and slot
@@ -205,10 +205,11 @@ def expand_execution(plan, requests, report):
     if "timed_events" in stats:
         # Reconstruct derived fields on copies. Do not silently repair a trace.
         checked, rows = dict(stats), [dict(o) for o in outputs]
-        _audit(requests, rows, stats["timed_events"], checked, plan, layout, mode_code, host)
+        _audit(requests, rows, stats["timed_events"], checked, plan, layout, mode_code, host,
+               bundle=bundle)
         require(checked == stats and rows == outputs, "inconsistent timed trace")
     else:
-        audit_execution(stats, requests, outputs, plan, layout, mode_code, host)
+        audit_execution(stats, requests, outputs, plan, layout, mode_code, host, bundle=bundle)
 
     pre, dec = ({rid: [] for rid in ids} for _ in range(2))
     pre_rows = dict.fromkeys(ids, 0)
@@ -225,6 +226,13 @@ def expand_execution(plan, requests, report):
         for decoder in batch:
             dec[decoder].append(epoch)
         record = dict(epoch=epoch, prefill=rid, rows=size, decodes=batch)
+        choice = stats["joint"][index] if "joint" in stats else None
+        if choice:
+            from .joint import KERNELS, MODES
+            record["joint"] = dict(kernel=KERNELS[choice["dispatched"]] if rid else None,
+                                   mode=MODES[choice["actual_mode"]], profile=choice["profile"],
+                                   feasible=bool(choice["selected"]["feasible"]),
+                                   fallback=bool(choice["fallback"]))
         if "decode_micro_batch" in plan:
             width = plan["decode_micro_batch"]
             record["decode_micro_batches"] = [batch[i:i+width] for i in range(0, len(batch), width)]
@@ -233,14 +241,40 @@ def expand_execution(plan, requests, report):
             if auto:
                 grid = record["prefill_dispatch"]
                 grid["projection_kernels"] = {}
+                siblings = plan.get("compiler_plan", {}).get("prefill", {}).get(
+                    "fusion", {}).get("sibling_shared_apack")
+                suffix = "_tf" if choice and choice["dispatched"] == 0 else ""
                 for name, _, p in dispatched_projections(auto, grid):
-                    symbol = f"tensor_m{p['local_m']}_{name}_proj"
+                    if siblings and name in ("k", "v", "up"):
+                        continue
+                    if siblings:
+                        name = {"q": "qkv", "gate": "gate_up"}.get(name, name)
+                    m = p["local_m"]
+                    symbol = f"tensor_m{m}{suffix}_{name}_proj"
                     grid["projection_kernels"][name] = symbol
                     if symbol not in kernel_table:
-                        # A local M16 kernel can run on four or eight workers.
-                        # Worker counts belong to the individual epoch's grid.
-                        kernel_table[symbol] = dict(projection_layout(p),
-                                                    apack_stride_bytes=64 * p["a_pack_cols"])
+                        if siblings:
+                            variant = plan["joint_prefill"]["tf_plan"] if suffix else plan
+                            # Profiles use the compiled worker grid. Get the descriptor
+                            # by local M, independent of this launch's padded row count.
+                            desc = next((st["projections"][name]
+                                         for b in variant["stage_profile"]["buckets"]
+                                         for st in b["stages"].values()
+                                         if name in st.get("projections", {}) and
+                                         st["projections"][name]["shape_m"] == m), None)
+                            if desc is None and name not in ("qkv", "gate_up"):
+                                desc = projection_layout(p)
+                            if desc is None:
+                                from .tensor_schedule import _sibling_layout
+                                widths = [auto["by_local_m"][str(m)][n]["local_n"]
+                                          for n in (("q", "k", "v") if name == "qkv"
+                                                    else ("gate", "up"))]
+                                desc, _ = _sibling_layout(m, name, widths, p["local_k"], auto)
+                            kernel_table[symbol] = dict(desc, func=symbol,
+                                                       apack_stride_bytes=64 * p["a_pack_cols"])
+                        else:
+                            kernel_table[symbol] = dict(projection_layout(p),
+                                                        apack_stride_bytes=64 * p["a_pack_cols"])
         if (auto and batch and layout.get("fast_runtime")
                 and plan.get("placement", {}).get("policy") == "shared"):
             # The optional output head is separate from the seven projections and attention.
@@ -253,9 +287,10 @@ def expand_execution(plan, requests, report):
             # display does not imply lockstep execution within that window.
             layers = list(range(plan["layers"]))
             dedicated = bool(layout.get("decode_thread"))
-            do_serial = serial_epoch(plan, mode_code, begin, size, batch,
-                                     sum(pre_rows[d] + dec_steps[d] + 1 for d in batch),
-                                     decode_thread=dedicated, end=end)
+            do_serial = (choice["actual_mode"] == 0 if choice else
+                         serial_epoch(plan, mode_code, begin, size, batch,
+                                      sum(pre_rows[d] + dec_steps[d] + 1 for d in batch),
+                                      decode_thread=dedicated, end=end))
             if do_serial:
                 order = ([(None, l) for l in layers] if batch else [])
                 order += [(l, None) for l in range(begin, end)]
@@ -269,7 +304,9 @@ def expand_execution(plan, requests, report):
                         prefill=[p, pe], decode=[d, de],
                         prefill_masks=[weight_mask(plan, i) for i in range(p, pe)],
                         pim_masks=[decode_mask(plan, i) for i in range(d, de)]))
-                    if "pim_phase_aware" in layout:
+                    if choice:
+                        record["dispatch_windows"][-1]["pim_gate"] = choice["actual_mode"] == 2
+                    elif "pim_phase_aware" in layout:
                         record["dispatch_windows"][-1]["pim_gate"] = (
                             layout["pim_phase_aware"] and p < pe and d < de
                             and phase_eligible(plan, pre_rows[rid], len(batch)))
@@ -341,6 +378,6 @@ def execution_from_result(bundle, path):
     workload = path.with_name("requests.json")
     require("graph" in plan and report["bundle_sha256"] == digest(bundle / "manifest.json")
             and report["requests_sha256"] == digest(workload), "graph input or bundle mismatch")
-    graph = expand_execution(plan, read(workload), report)
+    graph = expand_execution(plan, read(workload), report, bundle=bundle)
     graph.update(bundle_sha256=report["bundle_sha256"], result_sha256=digest(path))
     return graph

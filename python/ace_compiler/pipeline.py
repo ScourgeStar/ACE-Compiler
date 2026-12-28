@@ -477,7 +477,7 @@ def _tail_header(cfg, tail_ms):
 
 
 def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix, *, n_block=None,
-                             l2_bytes=DEFAULT_L2_BYTES, align_apack=False):
+                             l2_bytes=DEFAULT_L2_BYTES, align_apack=False, symbol_suffix=""):
     """Lower one seven-projection Prefill variant using the bundle's schedule."""
     mlir = build / f"{stem}.mlir"
     opt = build / f"{stem}.opt.mlir"
@@ -499,6 +499,15 @@ def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix, *, n_blo
     subprocess.run([os.environ["ACE_MLIR_TRANSLATE"], "--mlir-to-llvmir", llvm, "-o", ll], check=True)
     llvm_ir = ll.read_text(encoding="utf-8")
     _verify_callbacks(llvm_ir, plan, prefix)
+    # Keep the canonical MLIR comparable across builds and namespace only
+    # exported LLVM symbols. No callback or external runtime names are changed.
+    if symbol_suffix:
+        if symbol_suffix != "_tf" or not re.fullmatch(r"tensor_m(16|32|64)", prefix):
+            raise ValueError("unexpected secondary kernel symbol namespace")
+        namespaced, changed = re.subn("@" + prefix + "_", "@" + prefix + symbol_suffix + "_", llvm_ir)
+        if changed != 9:
+            raise ValueError("expected seven projections and two fused tensor exports")
+        ll.write_text(namespaced, encoding="utf-8")
     if align_apack:
         functions = re.findall(r"^define void @(" + re.escape(prefix) + r"_\w+_proj)\((.*?)^\}",
                                llvm_ir, re.M | re.S)

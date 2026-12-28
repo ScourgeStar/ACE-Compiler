@@ -3,6 +3,9 @@
 
 #include "ace/Runtime/ace_addressed_pim.h"
 #include "ace/Runtime/ace_queue.h"
+#ifdef ACE_JOINT_PREFILL
+#include "ace/Runtime/ace_joint_policy.h"
+#endif
 #include "ace/Runtime/ace_graph.h"
 #ifdef ACE_TENSOR_PARALLEL
 #include "ace/Runtime/ace_tensor.h"
@@ -38,6 +41,9 @@ typedef struct {
     const ace_tensor_kernels_t *tensor_m16, *tensor_m32, *tensor_m64;
 #endif
     const struct ace_compiled_model_profile *stage_profile;
+#ifdef ACE_JOINT_PREFILL
+    uint32_t joint_policy, decode_budget_us;
+#endif
 } ace_program_t;
 
 /* Keep all prompt arrays alive until ace_execute returns. */
@@ -76,6 +82,9 @@ typedef struct ace_result {
     uint64_t pim_gate_windows, pim_gate_wait_ticks;
     uint32_t selected_pipeline_mode;
     uint32_t schedule_fallback_reason;
+#ifdef ACE_JOINT_PREFILL
+    ace_joint_record_t *joint; /* One entry per batch epoch, null on a stream. */
+#endif
 } ace_result_t;
 
 /* Optional P3 multi-core & large-model timing controls (default: 1 Prefill core, 0 Decode core, real weights). */
@@ -117,6 +126,9 @@ typedef struct {
     const uint32_t *decodes;
     const ace_sample_t *samples;
     uint32_t layer_begin, layer_end; /* Actual Prefill range [begin,end). */
+#ifdef ACE_JOINT_PREFILL
+    const ace_joint_record_t *joint; /* Valid until the next step. */
+#endif
 } ace_step_t;
 ace_stream_t *ace_stream_open(const ace_program_t *program, const char *weights,
                               const ace_batch_t *options);

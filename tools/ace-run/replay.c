@@ -4,6 +4,9 @@
 #include "ace/Runtime/ace_inference.h"
 #include "ace/Runtime/ace_stage_profile.h"
 #include "cadence.h"
+#ifdef ACE_JOINT_PREFILL
+#include "ace/Runtime/ace_joint_report.h"
+#endif
 
 #include <errno.h>
 #include <inttypes.h>
@@ -30,6 +33,9 @@ typedef struct {
     uint32_t count;
     request_t *rows, **by_id, **by_cancel;
     event_t *events;
+#ifdef ACE_JOINT_PREFILL
+    ace_joint_record_t *joint;
+#endif
     uint32_t *decodes;
     size_t nevents, ndecodes, max_events, max_decodes;
     int emit_ranges;
@@ -119,6 +125,12 @@ static int read_trace(FILE *in, const ace_program_t *p, trace_t *t) {
         if (compare_id(t->by_id+i-1, t->by_id+i) == 0) return -1;
     qsort(t->by_cancel, t->count, sizeof(*t->by_cancel), compare_cancel);
     t->events = calloc(t->max_events, sizeof(*t->events));
+#ifdef ACE_JOINT_PREFILL
+    if (p->joint_policy) {
+        t->joint = calloc(t->max_events, sizeof(*t->joint));
+        if (!t->joint) return -1;
+    }
+#endif
     t->decodes = calloc(t->max_decodes, sizeof(*t->decodes));
     return !t->events || (t->max_decodes && !t->decodes) ? -1 : 0;
 }
@@ -141,6 +153,10 @@ static int record_step(trace_t *t, const ace_step_t *s, uint64_t start, uint64_t
         s->ndecode > t->max_decodes - t->ndecodes ||
         s->ndecode > t->options.decode_batch || s->nsamples > s->ndecode+1)
         return -1;
+#ifdef ACE_JOINT_PREFILL
+    if (!!t->joint != !!s->joint) return -1;
+    if (t->joint) t->joint[t->nevents] = *s->joint;
+#endif
     t->events[t->nevents++] = (event_t){s->epoch, start, end, s->prefill, s->chunk, s->ndecode,
                                       s->layer_begin, s->layer_end};
     if (s->ndecode) {
@@ -341,13 +357,24 @@ int ace_replay(const ace_program_t *program, const char *weights,
            ",\"prefill_layers\":%zu,\"elapsed_ns\":%" PRIu64
            ",\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64
            ",\"sched_policy\":%u,\"sched_decisions\":%" PRIu64
-           ",\"sched_k_hist\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]}\n",
+           ",\"sched_k_hist\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]",
            s.epochs, s.chunks, s.decode_steps,
            s.paired_steps, s.paired_in_flight_ticks, s.graph_events, s.arena_bytes,
            s.commands, s.plan_callbacks, s.publications, s.prefill_layers, t.elapsed,
            s.dispatch_windows, s.dispatch_checksum,
            (unsigned)ace_scheduler_policy, t.sched_decisions,
            t.sched_k_hist[0], t.sched_k_hist[1], t.sched_k_hist[2], t.sched_k_hist[3]);
+#ifdef ACE_JOINT_PREFILL
+    if (t.joint) {
+        printf(",\"joint\":[");
+        for (size_t i = 0; i < t.nevents; ++i) {
+            if (i) putchar(',');
+            ace_joint_report(t.joint+i);
+        }
+        putchar(']');
+    }
+#endif
+    puts("}");
     if (!fflush(stdout) && !ferror(stdout)) rc = EXIT_SUCCESS;
 done:
     if (rc) fprintf(stderr, "ace-run: replay failed for %s\n", input);
@@ -361,6 +388,9 @@ done:
     free(t.by_id);
     free(t.by_cancel);
     free(t.events);
+#ifdef ACE_JOINT_PREFILL
+    free(t.joint);
+#endif
     free(t.decodes);
     return rc;
 }

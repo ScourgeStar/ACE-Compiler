@@ -127,7 +127,7 @@ def _decode(path, requests, execution, layout, cfg, tokenizer):
     return results, events
 
 
-def _audit(requests, results, events, execution, plan, layout, serial, host):
+def _audit(requests, results, events, execution, plan, layout, serial, host, *, bundle=None):
     """Reconstruct eligible work from the physical clock at each admission boundary."""
     inputs = {r["id"]: r for r in requests}
     outputs = {r["id"]: r for r in results}
@@ -141,6 +141,8 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
     layers = plan["layers"]
     begin = executed = 0
     dispatch = DispatchAudit(plan, layout)
+    from .joint import JointAudit
+    joint = JointAudit(bundle, plan, layout, serial, execution, len(events))
     ranges = []
 
     # A final cancellation may drain every slot without dispatching another step.
@@ -209,9 +211,12 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
             require(event["chunk"] == 0, "spurious prompt rows")
         steps += len(batch)
         peak = max(peak, len(batch))
-        if not serial_epoch(plan, int(serial), begin, event["chunk"], batch,
-                            sum(prefilled[i] + generated[i] for i in batch),
-                            decode_thread=bool(layout.get("decode_thread")), end=stop):
+        kv_sum = sum(prefilled[i] + generated[i] for i in batch)
+        do_serial = (joint.epoch(dispatch, event["chunk"], pos, begin, stop, batch, kv_sum)
+                     if joint.policy else
+                     serial_epoch(plan, int(serial), begin, event["chunk"], batch, kv_sum,
+                                  decode_thread=bool(layout.get("decode_thread")), end=stop))
+        if not do_serial:
             dispatch.paired_epoch(index, begin, stop, pos=pos, count=len(batch))
             paired += 1
             paired_decodes += len(batch)
@@ -231,6 +236,7 @@ def _audit(requests, results, events, execution, plan, layout, serial, host):
             all(generated[i] == len(o["token_ids"]) for i, o in outputs.items()),
             "incomplete replay or unaccounted tokens")
     published = sum(bool(n) for n in generated.values())
+    joint.finish()
     dispatch.check(execution)
     if layout.get("fast_runtime"):
         exp_cmds = ring_command_count(plan, layout, (e["decodes"] for e in events), published)
@@ -263,7 +269,8 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
            private_l2=False, prefill_threads=1, decode_thread=False,
            fast_zero_weights=False, prefill_slice_layers=0, attention_order="fused",
            tpot_slo_ns=0, ttft_slo_ns=0, slice_coarse=0, pim_phase_aware=None,
-           scheduler_policy="cadence", scheduler_perm_shift=2):
+           scheduler_policy="cadence", scheduler_perm_shift=2,
+           joint_policy=None, decode_budget_us=0):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
     require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial", "adaptive"),
             "invalid execution mode")
@@ -305,7 +312,7 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"],
                            plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers,
                            tensor_parallel=tp, prefill_threads=prefill_threads,
-                           min_slice_override=min_slice_ov)
+                           min_slice_override=min_slice_ov, joint_trace=joint_policy is not None)
     apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
     apply_head_layout(layout, cfg, manifest, memory_gib)
     if "decode_micro_batch" in plan:
@@ -351,6 +358,8 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
             layout["private_l2"] = True
         if stable_argv:
             layout["stable_argv"] = True
+    from .joint import configure
+    configure(layout, plan, engine, policy, joint_policy, decode_budget_us)
     out.mkdir(parents=True)
     write(out / "requests.json", requests)
     case = out / f"{engine}-{policy}"
@@ -359,7 +368,8 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     _encode(case / "batch.bin", requests, layout, mode_code)
     execution = launch(bundle, case, engine, policy, simulator, layout, max_ticks, replay=True)
     results, events = _decode(case / "actual.bin", requests, execution, layout, cfg, tokenizer)
-    _audit(requests, results, events, execution, plan, layout, mode_code, engine == "host")
+    _audit(requests, results, events, execution, plan, layout, mode_code, engine == "host",
+           bundle=bundle)
     report = dict(model=cfg["model_name"], source=manifest["source"], abi=manifest["abi"],
                   stream_version=manifest["stream_version"], policy=policy, engine=engine,
                   clock="gem5" if engine == "gem5" else "CLOCK_MONOTONIC",

@@ -72,11 +72,21 @@ def verify_execution(bundle, cfg, plan, path):
             and report["output_sha256"] == digest(case / "actual.bin")
             and report["execution"] == read(case / "execution.json"), "tensor execution records disagree")
     requests = read(inputs)
-    graph = expand_execution(plan, requests, report)
-    kernels = {m: parse_mlir_access_profiles((bundle / f"tensor_m{m}.opt.mlir").read_text(encoding="utf-8"),
-                                               require_movement=True, include_fused=True) for m in BUCKET_ROWS}
+    graph = expand_execution(plan, requests, report, bundle=bundle)
     workers = layout["num_cores"] if engine == "gem5" else layout["prefill_threads"]
-    expected = predict_instructions(cfg, plan, kernels, graph["epochs"], workers)
+    expected = dict(totals={}, per_core=dict(matrix_op=[0]*workers, matrix_mov=[0]*workers))
+    for tag, folder in (("TFP", bundle), ("TF", bundle/"tf")):
+        subset = [e for e in graph["epochs"] if e["prefill"] and
+                  e.get("joint", {}).get("kernel", "TFP") == tag]
+        if not subset:
+            continue
+        kernels = {m: parse_mlir_access_profiles((folder / f"tensor_m{m}.opt.mlir").read_text(),
+                                                 require_movement=True, include_fused=True) for m in BUCKET_ROWS}
+        work = predict_instructions(cfg, plan, kernels, subset, workers)
+        for k, v in work["totals"].items():
+            expected["totals"][k] = expected["totals"].get(k, 0) + v
+        for k, v in work["per_core"].items():
+            expected["per_core"][k] = [a+b for a, b in zip(expected["per_core"][k], v, strict=True)]
     result = dict(engine=engine, result_sha256=digest(path), epochs=len(graph["epochs"]),
                   graph_events=graph["count"], expected_prefill=expected, counters_checked=False)
     if engine == "gem5":
@@ -105,6 +115,9 @@ def verify_tensor(bundle, result=None):
                     l2_bytes=plan["stage_profile"]["l2_capacity_bytes"],
                     mode=plan.get("tensor_auto_plan", {}).get("mode", "manual"),
                     lowering=plan["tensor_lowering"], linked=verify_linked_projections(bundle, fused=fused))
+    if "joint_prefill" in plan:
+        from .joint import linked_pair
+        response["joint"] = dict(catalog=plan["joint_prefill"]["sha256"], linked=linked_pair(bundle))
     if result is not None:
         response["execution"] = verify_execution(bundle, cfg, plan, result)
     return response

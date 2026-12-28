@@ -1,5 +1,8 @@
 #include "ace/Runtime/ace_inference.h"
 #include "model_kernels.h"
+#ifdef ACE_JOINT_PREFILL
+#include "ace/Runtime/ace_joint_report.h"
+#endif
 #ifdef ACE_TENSOR_PARALLEL
 #include "tensor_kernels.h"
 #if !defined(ACE_HOST_REFERENCE) && defined(__has_include)
@@ -154,6 +157,15 @@ static int report(const ace_batch_t *batch, const ace_result_t *r) {
     printf("],\"prefill_layers\":%zu,\"layer_ranges\":[", r->prefill_layers);
     for (size_t i = 0; i < r->epochs; ++i)
         printf("%s[%u,%u]", i ? "," : "", r->events[i].layer_begin, r->events[i].layer_end);
+#ifdef ACE_JOINT_PREFILL
+    if (r->joint) {
+        printf("],\"joint\":[");
+        for (size_t i = 0; i < r->epochs; ++i) {
+            if (i) putchar(',');
+            ace_joint_report(&r->joint[i]);
+        }
+    }
+#endif
     printf("],\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64
            ",\"pim_gate_windows\":%" PRIu64 ",\"pim_gate_wait_ticks\":%" PRIu64
            ",\"selected_pipeline_mode\":%" PRIu32 ",\"schedule_fallback_reason\":%" PRIu32 "}\n",
@@ -175,6 +187,9 @@ int main(int argc, char **argv) {
     const uint32_t one = 1;
     int argi = 1;
     int phase_requested = 0;
+#ifdef ACE_JOINT_PREFILL
+    unsigned joint_policy = ACE_JOINT_OFF, decode_budget = 0, budget_set = 0;
+#endif
     uint32_t slice_layers = 0;
     while (argi < argc) {
         if (!strcmp(argv[argi], "--prefill-threads") && argi + 1 < argc) {
@@ -245,6 +260,27 @@ int main(int argc, char **argv) {
             if (errno || *end || sh < 1UL || sh > 3UL) return EXIT_FAILURE;
             ace_scheduler_perm_shift = (uint32_t)sh;
             argi += 2;
+#ifdef ACE_JOINT_PREFILL
+        } else if (!strcmp(argv[argi], "--joint-policy") && argi + 1 < argc) {
+            const char *name = argv[argi+1];
+            if (joint_policy) return EXIT_FAILURE;
+            if (!strcmp(name, "joint")) joint_policy = ACE_JOINT_SEARCH;
+            else if (!strcmp(name, "sequential")) joint_policy = ACE_JOINT_SEQUENTIAL;
+            else if (!strcmp(name, "tf")) joint_policy = ACE_JOINT_TF_ONLY;
+            else if (!strcmp(name, "tfp")) joint_policy = ACE_JOINT_TFP_ONLY;
+            else return EXIT_FAILURE;
+            argi += 2;
+        } else if (!strcmp(argv[argi], "--decode-budget-us") && argi + 1 < argc) {
+            const char *value = argv[argi+1];
+            char *end;
+            errno = 0;
+            unsigned long v = strtoul(value, &end, 10);
+            if (budget_set || errno || *value < '0' || *value > '9' || *end ||
+                v > UINT32_MAX) return EXIT_FAILURE;
+            decode_budget = (unsigned)v;
+            budget_set = 1;
+            argi += 2;
+#endif
         } else if (!strcmp(argv[argi], "--pim-phase-aware") || !strcmp(argv[argi], "--pim-phase-basic")) {
             /* Equal-length control for gem5 SE argv layout. */
             if (phase_requested) return EXIT_FAILURE;
@@ -267,7 +303,15 @@ int main(int argc, char **argv) {
         fprintf(stderr, "ace-run requires a little-endian host\n");
         return EXIT_FAILURE;
     }
+#ifdef ACE_JOINT_PREFILL
+    if ((!joint_policy && budget_set) || (joint_policy && (live || phase_requested)))
+        return EXIT_FAILURE;
+    if (joint_policy) phase_requested = 1;
+#endif
     const ace_program_t program = {
+#ifdef ACE_JOINT_PREFILL
+        .joint_policy=joint_policy, .decode_budget_us=decode_budget,
+#endif
         .on_stream_finish=replay && phase_requested ? replay_phase_report : NULL,
         .cfg=model_get_model_config(), .kernels=model_get_kernel_table(),
 #ifdef ACE_TENSOR_PARALLEL

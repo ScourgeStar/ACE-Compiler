@@ -39,6 +39,8 @@ def main():
                                help="private L2 capacity in bytes for auto planning and gem5")
     compile_model.add_argument("--no-tensor-kv-fusion", action="store_true",
                                help="disable in-tile Bias/Residual and V BF16 fusion for a tensor-parallel ablation")
+    compile_model.add_argument("--joint-prefill", action="store_true",
+                               help="compile TF and TFP into one calibrated shared 7B TP4/FFN8 bundle")
     compile_model.add_argument("--tensor-fuse-siblings", action="store_true",
                                help="enable intra-Kb shared-aPack fusion across Q+K+V and Gate+Up")
     compile_model.add_argument("--no-tensor-sw-pipeline", action="store_true",
@@ -173,6 +175,10 @@ def main():
         command.add_argument("--attention-order", choices=("fused", "contiguous", "zigzag"), default="fused",
                              help="M-split attention ablation with a separate join for contiguous and zigzag")
     for command in (execute, timed):
+        command.add_argument("--joint-policy", choices=("joint", "sequential", "tf", "tfp"),
+                             help="choose a Prefill kernel and execution mode per queue epoch")
+        command.add_argument("--decode-budget-us", type=int, default=0,
+                             help="predicted Decode worker budget per epoch, 0 disables filtering")
         command.add_argument("--fast-zero-weights", action="store_true",
                              help="use a zero projection fixture for timing only, incompatible with --verify")
         command.add_argument("--simulator", type=Path, default=GEM5)
@@ -282,7 +288,8 @@ def main():
                              tensor_align_apack=a.tensor_align_apack,
                              tensor_kv_fusion=not a.no_tensor_kv_fusion,
                              tensor_fuse_siblings=a.tensor_fuse_siblings,
-                             tensor_sw_pipeline=not a.no_tensor_sw_pipeline)
+                             tensor_sw_pipeline=not a.no_tensor_sw_pipeline,
+                             joint_prefill=a.joint_prefill)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             if a.pim_lm_head and (a.placement != "shared" or not a.fast_runtime or cfg["vocab_size"] % 32):
@@ -335,6 +342,7 @@ def main():
                              prefill_slice_layers=a.prefill_slice_layers)
         else:
             options = dict(slots=a.slots, policy=a.policy, decode_batch=a.decode_batch,
+                           joint_policy=a.joint_policy, decode_budget_us=a.decode_budget_us,
                            fast_zero_weights=a.fast_zero_weights,
                            attention_order=a.attention_order, pim_phase_aware=a.pim_phase_aware,
                            prefill_slice_layers=a.prefill_slice_layers, prefill_threads=a.prefill_threads,

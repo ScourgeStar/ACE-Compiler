@@ -116,9 +116,20 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
           tensor_prefer_single_k=False, tensor_movement_timing=False, tensor_auto_plan=False,
           tensor_l2_bytes=None, tensor_align_apack=False,
           tensor_kv_fusion=True, tensor_fuse_siblings=False,
-          tensor_sw_pipeline=True, tensor_prefetch_dist=16):
+          tensor_sw_pipeline=True, tensor_prefetch_dist=16, joint_prefill=False):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
+    require(type(joint_prefill) is bool, "invalid joint Prefill flag")
+    if joint_prefill:
+        require(deployment is None and placement == "shared" and fast_runtime and
+                (tensor_parallel, ffn_tensor_parallel) == (4, 8) and cfg["qkv_bias"] and
+                group_size == 1 and layer_skew in (None, 0) and not decode_micro_batch
+                and not pim_lm_head and not tensor_align_apack and tensor_kv_fusion
+                and tensor_sw_pipeline and tensor_prefetch_dist == 16
+                and normalize_auto_mode(tensor_auto_plan) in (None, "auto"),
+                "joint Prefill requires explicit shared fast TP4/FFN8, QKV bias, auto blocking, "
+                "one Decode group, KV fusion and default pipelining")
+        tensor_fuse_siblings = tensor_auto_plan = tensor_movement_timing = True
     if deployment is not None:
         from .deployment import validate_deployment
         require(not pim_lm_head, "deployment owns PIM lm_head placement")
@@ -274,6 +285,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
                                                  auto_plan=tensor_auto_plan, l2_bytes=tensor_l2_bytes,
                                                  align_apack=tensor_align_apack,
                                                  fuse_siblings=bool(tensor_fuse_siblings)))
+        if joint_prefill:
+            from .joint import compile_joint
+            accel_objs.extend(compile_joint(cfg, out, ace_opt.resolve(), plan, host_cc))
+            accel_flags.append("-DACE_JOINT_PREFILL=1")
         if "stage_profile" in plan and (norm_auto_plan or plan_overrides):
             plan["unified_schedule_plan"] = derive_post_optimization_schedule_plan(plan["stage_profile"])
         write(out / "plan.json", plan)
@@ -296,6 +311,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
                     ace_opt_sha256=digest(ace_opt), sha256={p: digest(out / p) for p in CURRENT})
     if fast_runtime:
         manifest["fast_runtime"] = True
+    if joint_prefill:
+        from .joint import AUXILIARY, verify_joint
+        manifest["joint_prefill_version"] = 1
+        manifest["sha256"].update({k: digest(out/k) for k in AUXILIARY})
     if pim_lm_head:
         manifest["pim_lm_head"] = True
     if decode_micro_batch:
@@ -319,6 +338,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         manifest["tail_tiles"] = True
     if tail_tiles and not tensor:
         manifest["attention_order_version"] = 1
+    if joint_prefill:
+        verify_joint(cfg, out, plan, manifest)
     write(out / "manifest.json", manifest)
     return dict(bundle=str(out), source=manifest["source"], model=cfg["model_name"],
                 commands_per_layer=plan["decode_commands_per_layer"])
@@ -375,6 +396,10 @@ def open_bundle(bundle):
                 and "l2_budget_divisor" not in auto and isinstance(auto.get("by_local_m"), dict),
                 "inconsistent legacy tensor plan or missing lowering receipt")
         tensor_target(auto["mode"], auto["l2_bytes"], False)
+    if ("joint_prefill" in plan or "joint_prefill_version" in manifest
+            or "joint_catalog.h" in manifest["sha256"]):
+        from .joint import verify_joint
+        verify_joint(cfg, bundle, plan, manifest)
     if "placement" in plan:
         p = plan["placement"]
         require(plan_placement(cfg, p["policy"], p["replica_budget_bytes"], p["benefits"],
@@ -407,7 +432,7 @@ def apply_tensor_l2(layout, plan, private_l2):
 
 def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2,
                   placement=None, fast_runtime=False, prefill_slice_layers=0,
-                  tensor_parallel=1, prefill_threads=1, min_slice_override=0):
+                  tensor_parallel=1, prefill_threads=1, min_slice_override=0, joint_trace=False):
     require(1 <= len(requests) <= 65536 and type(slots) is int and slots > 0,
             "invalid number of requests or slots")
     require(type(decode_batch) is int and decode_batch > 0 and abi in (1, 2),
@@ -453,6 +478,10 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
     slices = 1 + (l-1)//eff_slice
     host += sum(512 + 4*len(r["prompt"]) + 48*slices*((len(r["prompt"])+63)//64)
                 + 64*r["max_new_tokens"] for r in requests)
+    if joint_trace:
+        # Upper bound on the separate per-epoch journal (C static assertion).
+        host += 160 * sum(slices*((len(r["prompt"])+63)//64) + r["max_new_tokens"]-1
+                          for r in requests)
     if capture:
         host += sum(4*v*r["max_new_tokens"] + history for r in requests)
     host += 64 << 20
@@ -562,6 +591,9 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
     if layout.get("decode_thread"):
         args.insert(0, "--decode-thread")
     args[0:0] = phase_args(layout, policy)
+    if layout.get("joint_policy") and policy == "cross":
+        args[0:0] = ["--joint-policy", layout["joint_policy"],
+                     "--decode-budget-us", str(layout["decode_budget_us"])]
     if layout.get("prefill_threads", 1) > 1:
         args[0:0] = ["--prefill-threads", str(layout["prefill_threads"])]
     if layout.get("prefill_slice_layers"):
@@ -641,7 +673,8 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
     require(len(rows) == 1, "missing or duplicate execution record")
     execution = json.loads(rows[0])
     phases = [line.removeprefix("ACE_PHASE_JSON ") for line in lines if line.startswith("ACE_PHASE_JSON ")]
-    require(len(phases) == int(replay and "pim_phase_aware" in layout), "unexpected phase record count")
+    require(len(phases) == int(replay and ("pim_phase_aware" in layout or "joint_policy" in layout)),
+            "unexpected phase record count")
     if phases:
         counters = json.loads(phases[0])
         require(isinstance(counters, dict) and set(counters) == {"pim_gate_windows", "pim_gate_wait_ticks"}
@@ -736,7 +769,7 @@ def ring_command_count(plan, layout, batches, published):
     return cmds + (published + len(groups) if layout.get("pim_lm_head") else 0)
 
 
-def audit_execution(g, requests, results, plan, layout, serial, host=False):
+def audit_execution(g, requests, results, plan, layout, serial, host=False, *, bundle=None):
     """Replay logical dependencies independently of the queue implementation."""
     require(len(g["slots"]) == len(requests), "missing slot assignment")
     slots = {r["id"]: s for r, s in zip(requests, g["slots"])}
@@ -757,6 +790,8 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
     require(len(ranges) == len(batches), "incomplete Prefill layer ranges")
     cursor = admitted = current = begin = 0
     dispatch = DispatchAudit(plan, layout)
+    from .joint import JointAudit
+    joint = JointAudit(bundle, plan, layout, serial, g, len(batches))
     layers = plan["layers"]
     for ordinal, ((epoch, p, d, valid), batch, observed) in enumerate(zip(g["events"], batches, ranges)):
         due = last + 1
@@ -804,9 +839,11 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
             count[i] += 1
             steps += 1
         peak = max(peak, len(batch))
-        if not serial_epoch(plan, int(serial), begin, valid, batch,
-                            sum(pre[i] + count[i] - 1 for i in batch),
-                            decode_thread=bool(layout.get("decode_thread")), end=end):
+        kv_sum = sum(pre[i] + count[i] - 1 for i in batch)
+        do_serial = (joint.epoch(dispatch, valid, pos, begin, end, batch, kv_sum) if joint.policy else
+                     serial_epoch(plan, int(serial), begin, valid, batch, kv_sum,
+                                  decode_thread=bool(layout.get("decode_thread")), end=end))
+        if not do_serial:
             dispatch.paired_epoch(ordinal, begin, end, pos=pos, count=len(batch))
             pairs += 1
             paired_decodes += len(batch)
@@ -815,6 +852,7 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False):
             if i and count[i] == lengths[i]:
                 del active[slots[i]]
     require(not active and count == lengths, "queue did not drain")
+    joint.finish()
     dispatch.check(g)
     if layout.get("fast_runtime"):
         exp_cmds = ring_command_count(plan, layout, batches, len(inputs))
@@ -1038,7 +1076,8 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         pim_host_turn_ns=0.0, pim_rank_stagger=False, pim_dual_row_buffer=False,
         pim_cacheable_io=False, num_cores=1, private_l2=False,
         prefill_threads=1, decode_thread=False, fast_zero_weights=False, prefill_slice_layers=0,
-        attention_order="fused", stable_argv=False, pim_phase_aware=None):
+        attention_order="fused", stable_argv=False, pim_phase_aware=None,
+        joint_policy=None, decode_budget_us=0):
     """Run new requests without rebuilding the kernels or changing the bundle."""
     require(engine in ("sde", "gem5", "host") and policy in ("cross", "serial", "adaptive"), "invalid execution mode")
     require(0 < max_ticks < 2**64, "invalid simulation tick limit")
@@ -1057,7 +1096,8 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     fast_rt = bool(manifest.get("fast_runtime"))
     layout = prepare_batch(cfg, requests, slots, verify, decode_batch, memory_gib, manifest["abi"],
                            tensor_parallel=tp, prefill_threads=prefill_threads,
-                           placement=plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers)
+                           placement=plan.get("placement"), fast_runtime=fast_rt,
+                           prefill_slice_layers=prefill_slice_layers, joint_trace=joint_policy is not None)
     apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
     apply_head_layout(layout, cfg, manifest, memory_gib)
     if "decode_micro_batch" in plan:
@@ -1094,6 +1134,8 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         require(layout["doorbell_va"] == WIDE_DOORBELL or
                 (layout["doorbell_va"] == 0x80000000 and layout["host_estimate_bytes"] < 2**31),
                 "guest heap may overlap the old MMIO region, rebuild the model bundle")
+    from .joint import configure
+    configure(layout, plan, engine, policy, joint_policy, decode_budget_us)
     out.mkdir(parents=True)
     write(out / "requests.json", requests)
     report = dict(abi=manifest["abi"], model=cfg["model_name"], source=manifest["source"],
@@ -1130,7 +1172,8 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         metrics = launch(bundle, case, backend, mode, simulator, layout, max_ticks)
         actual = case / "actual.bin"
         results = decode_output(actual, requests, cfg, verify, tokenizer)
-        audit_execution(metrics, requests, results, plan, layout, mode_map[mode], backend == "host")
+        audit_execution(metrics, requests, results, plan, layout, mode_map[mode], backend == "host",
+                        bundle=bundle)
         write(case / "execution.json", metrics)
         if reference is None:
             reference = digest(actual)

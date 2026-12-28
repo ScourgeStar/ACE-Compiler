@@ -9,6 +9,17 @@
 #endif
 #include "ace/Runtime/ace_phase.h"
 #include "ace/Runtime/ace_tensor.h"
+#ifdef ACE_JOINT_PREFILL
+#include "ace/Runtime/ace_joint_dispatch.h"
+_Static_assert(sizeof(ace_joint_record_t) <= 160, "adjust joint_trace host estimate");
+static uint64_t joint_tick(void) {
+#ifdef ACE_GEM5_DOORBELL
+    return ace_hw_cur_tick();
+#else
+    return 0;
+#endif
+}
+#endif
 
 #include <math.h>
 #include <pthread.h>
@@ -111,6 +122,10 @@ typedef struct {
     _Alignas(64) ace_phase_ctrl_t pim_phase_ctrl;
     int pim_gate_active;
     int pre_is_last_layer;
+#ifdef ACE_JOINT_PREFILL
+    ace_joint_record_t joint;
+    uint64_t joint_start;
+#endif
 } session_t;
 
 typedef struct {
@@ -201,6 +216,15 @@ static int validate_shape(session_t *s) {
     REQUIRE(b->capacity && !(b->capacity % 2) && b->capacity <= INT32_MAX &&
             b->capacity - 1 <= p->max_positions && p->vocab_size);
     REQUIRE(p->pipeline_mode == ACE_PIPE_CROSS_REQUEST && p->staged);
+#ifdef ACE_JOINT_PREFILL
+    REQUIRE(p->joint_policy || !p->decode_budget_us);
+    if (p->joint_policy) {
+        REQUIRE(p->joint_policy <= ACE_JOINT_TFP_ONLY && !b->serial && ace_decode_thread &&
+                ace_prefill_threads == 8 && ace_attention_order == ACE_ATTN_FUSED &&
+                !ace_pim_phase_aware && !ace_tpot_slo_ns && !ace_ttft_slo_ns &&
+                !ace_slice_coarse && ace_scheduler_policy == ACE_SCHED_CADENCE);
+    }
+#endif
 #if ACE_ASYNC_RING && defined(ACE_TENSOR_PARALLEL) && ACE_PANEL_WEIGHTS && !ACE_COLORED_LAYERS && !ACE_CPU_ONLY
     REQUIRE(!ace_pim_phase_aware || (ace_decode_thread && b->serial != 1));
 #else
@@ -311,6 +335,12 @@ static int validate(session_t *s) {
     res->outputs = calloc(b->count, sizeof(*res->outputs));
     res->events = calloc(max_epochs, sizeof(*res->events));
     REQUIRE(res->outputs && res->events);
+#ifdef ACE_JOINT_PREFILL
+    if (p->joint_policy) {
+        res->joint = calloc(max_epochs, sizeof(*res->joint));
+        REQUIRE(res->joint);
+    }
+#endif
     if (max_decodes) {
         res->decode_indices = calloc(max_decodes, sizeof(*res->decode_indices));
         REQUIRE(res->decode_indices);
@@ -799,6 +829,9 @@ static void *dec_worker_main(void *arg) {
         uint64_t in_flight = 0;
         int rc = run_decode_batches(s, s->dec_decoders, s->dec_count, &s->dec_batch,
                                     s->dec_l_begin, s->dec_l_end, &in_flight);
+#ifdef ACE_JOINT_PREFILL
+        if (s->program->joint_policy) s->joint.decode_end_ticks = joint_tick() - s->joint_start;
+#endif
         pthread_mutex_lock(&s->dec_mu);
         s->dec_status = rc;
         s->dec_in_flight = in_flight;
@@ -963,6 +996,14 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
         .pim_phase_gate=s->pim_gate_active ? &s->pim_phase_ctrl.gate : NULL,
         .pim_phase_ctrl=s->pim_gate_active ? &s->pim_phase_ctrl : NULL
     };
+#ifdef ACE_JOINT_PREFILL
+    if (program->joint_policy) {
+        unsigned k = s->joint.selected.kernel;
+        s->tensor.kernels = ace_joint_table(k, local_m);
+        s->tensor.ffn_kernels = ace_joint_table(k, ffn_local_m);
+        if (ace_joint_observe(&s->joint, &s->tensor, local_m, ffn_local_m)) abort();
+    }
+#endif
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     int track_p = s->pim_gate_active && !ace_phase_ctrl_is_free(&s->pim_phase_ctrl);
     uint64_t pre_lt0 = 0ULL;
@@ -1271,7 +1312,12 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
 #if ACE_DECODE_MICRO_BATCH
             groups = 1u + (w->batch->count - 1u) / ACE_DECODE_MICRO_BATCH;
 #endif
-            if (ace_pim_phase_aware && ace_phase_eligible(s->queue.items[w->a].prefilled, groups)) {
+            int gate = ace_pim_phase_aware;
+#ifdef ACE_JOINT_PREFILL
+            if (s->program->joint_policy)
+                gate = s->joint.selected.mode == ACE_EXEC_CROSS_GATED;
+#endif
+            if (gate && ace_phase_eligible(s->queue.items[w->a].prefilled, groups)) {
                 unsigned tp = ACE_TENSOR_PARALLEL;
                 unsigned ffn_tp = ACE_FFN_TENSOR_PARALLEL;
                 unsigned p_groups = s->prefill_threads / tp;
@@ -1300,6 +1346,10 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
             }
 #endif
         }
+#endif
+#ifdef ACE_JOINT_PREFILL
+        if (s->program->joint_policy && p < pe)
+            s->joint.actual_mode = s->pim_gate_active ? ACE_EXEC_CROSS_GATED : ACE_EXEC_CROSS_IMMEDIATE;
 #endif
         dec_worker_start(s, w->decoders, w->batch->count, w->batch, d, de);
     }
@@ -1571,6 +1621,24 @@ static int adaptive_should_serialize(const session_t *s, const ace_queue_plan_t 
 static int advance(session_t *s, const ace_queue_plan_t *plan) {
     uint32_t first = NONE, a = plan->prefill, n = plan->decode_count;
     int do_serial = (s->batch->serial == 1);
+#ifdef ACE_JOINT_PREFILL
+    if (s->program->joint_policy) {
+        s->joint_start = joint_tick();
+        uint64_t kv_sum = 0;
+        for (unsigned j = 0; j < n; ++j) {
+            const ace_queue_item_t *it = s->queue.items + plan->decodes[j];
+            kv_sum += (uint64_t)it->prefilled + it->produced;
+        }
+        ace_joint_window_t w = {
+            a == NONE ? 0 : plan->chunk, a == NONE ? 0 : s->queue.items[a].prefilled,
+            a == NONE ? 0 : plan->layer_end - plan->layer_begin, n ? s->l : 0,
+            n, kv_sum, s->program->decode_budget_us
+        };
+        REQUIRE(!ace_joint_select(&s->joint, s->program->joint_policy, w));
+        do_serial = s->joint.selected.mode == ACE_EXEC_SERIAL;
+        s->joint.selector_ticks = joint_tick() - s->joint_start;
+    }
+#endif
     if (s->batch->serial == 2 && a != NONE && n)
         do_serial = adaptive_should_serialize(s, plan);
 #if ACE_LAYER_SKEW
@@ -1591,6 +1659,13 @@ static int advance(session_t *s, const ace_queue_plan_t *plan) {
     } else {
         REQUIRE(execute_stages(s,a,plan->decodes,n,plan->chunk,&first) == 0);
     }
+#ifdef ACE_JOINT_PREFILL
+    if (s->program->joint_policy) {
+        REQUIRE(s->joint.bound_layers == s->joint.window.p_layers &&
+                s->joint.actual_mode == s->joint.selected.mode);
+        if (s->result->joint) s->result->joint[s->result->epochs] = s->joint;
+    }
+#endif
     REQUIRE(!s->device.pending &&
             ace_queue_commit_batch(&s->queue,first,s->next_tokens,n) == 0);
     REQUIRE(retire_if_done(s,a) == 0);
@@ -1709,6 +1784,9 @@ void ace_result_destroy(ace_result_t *r) {
     }
     free(r->outputs);
     free(r->events);
+#ifdef ACE_JOINT_PREFILL
+    free(r->joint);
+#endif
     free(r->decode_indices);
     *r = (ace_result_t){0};
 }
@@ -1908,6 +1986,9 @@ int ace_stream_step(ace_stream_t *st, ace_step_t *step) {
     *step = (ace_step_t){.epoch=plan.epoch,.chunk=plan.chunk,.ndecode=plan.decode_count,
                          .layer_begin=plan.layer_begin,.layer_end=plan.layer_end,
                          .decodes=st->decoded_ids,.samples=st->samples};
+#ifdef ACE_JOINT_PREFILL
+    if (s->program->joint_policy) step->joint = &s->joint;
+#endif
     for (unsigned j = 0; j <= plan.decode_count; ++j) {
         unsigned i = j ? plan.decodes[j-1] : plan.prefill;
         if (i == NONE) continue;
