@@ -74,6 +74,8 @@ typedef struct ace_result {
     /* Gate installation count, and worker wait time (gem5 ticks only).
      * Neither measures DRAM overlap or end-to-end savings. */
     uint64_t pim_gate_windows, pim_gate_wait_ticks;
+    uint32_t selected_pipeline_mode;
+    uint32_t schedule_fallback_reason;
 } ace_result_t;
 
 /* Optional P3 multi-core & large-model timing controls (default: 1 Prefill core, 0 Decode core, real weights). */
