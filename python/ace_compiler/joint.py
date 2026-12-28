@@ -174,11 +174,12 @@ def configure(layout, plan, engine, mode, policy, budget_us):
         return
     _check(policy in POLICIES and "joint_prefill" in plan and mode == "cross" and
            engine in ("sde", "gem5") and layout.get("prefill_threads") == 8 and
+           1 <= layout.get("decode_batch", 1) <= 64 and
            layout.get("decode_thread") is True and "pim_phase_aware" not in layout and
            layout.get("attention_order", "fused") == "fused" and
            not any(layout.get(k) for k in ("tpot_slo_ns", "ttft_slo_ns", "slice_coarse")) and
            layout.get("scheduler_policy", "cadence") == "cadence",
-           "use a dual bundle, cross mode, 8 Prefill workers, a dedicated Decode worker "
+           "use a dual bundle, cross mode, 8 Prefill workers, a dedicated Decode worker (batch 1-64) "
            "and fixed slices without a manual phase override")
     if engine == "gem5":
         _check(layout.get("private_l2") and layout.get("num_cores") == 9
@@ -248,6 +249,30 @@ class JointAudit:
             start, stop = r.get("selector_ticks"), r.get("decode_end_ticks")
             _check(all(type(t) is int and 0 <= t < 2**64 for t in (start, stop))
                    and (start < stop if r["window"]["batch"] and start else not stop), "invalid timing")
+
+
+def budget_ranges(bundle, policy, window, options):
+    """Exact intervals for an integer bound. Zero means unconstrained and is separate.
+
+    The C model scores each action independently of the requested bound. Only
+    crossing a predicted completion can add feasible actions. Let the C policy
+    resolve ties and restrictions at each boundary, and merge adjacent decisions.
+    """
+    from math import ceil
+    limits = sorted({1, *(ceil(p["decode_us"]) for p in options if 1 < p["decode_us"] <= 2**32-1)})
+    scores = probe(bundle, policy, [dict(window, budget_us=b) for b in limits])
+    ranges = []
+    last = None
+    for start, end, q in zip(limits, limits[1:]+[2**32], scores, strict=True):
+        p = q["selected"]
+        decision = dict(kernel=KERNELS[p["kernel"]], mode=MODES[p["mode"]],
+                        feasible=bool(p["feasible"]), fallback=bool(q["fallback"]))
+        if decision == last:
+            ranges[-1]["max_us"] = end-1
+        else:
+            ranges.append(dict(min_us=start, max_us=end-1, **decision))
+        last = decision
+    return ranges
 
 
 def explain(bundle, rows, pos, p_layers, d_layers, kv_before, budget_us=0):
@@ -329,4 +354,6 @@ def explain(bundle, rows, pos, p_layers, d_layers, kv_before, budget_us=0):
                 padded_rows=BUCKET_ROWS[idx], catalog_sha256=catalog["sha256"],
                 solo_prefill_winner=KERNELS[scores["joint"]["solo_kernel"]], decisions=choices,
                 candidates=[describe(p) for p in scores["joint"]["options"]],
+                predicted_budget_ranges={k: budget_ranges(bundle, k, w, q["options"])
+                                         for k, q in scores.items()},
                 calibration_sha256=catalog["calibration_sha256"], decode=pim, variants=kernels)

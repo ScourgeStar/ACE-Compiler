@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from ace_compiler.framework import OPT, ROOT, build, digest, open_bundle, read, write
-from ace_compiler.joint import CALIBRATION, JointAudit, configure, explain, probe
+from ace_compiler.joint import CALIBRATION, JointAudit, budget_ranges, configure, explain, probe
 from ace_compiler.tensor_link import _elf
 from ace_compiler.unified_plan import plan_digest
 
@@ -42,7 +42,7 @@ class Arguments(unittest.TestCase):
         for option in (dict(prefill_threads=4), dict(private_l2=False), dict(pim_phase_aware=False),
                        dict(tpot_slo_ns=123), dict(scheduler_policy="compiler-profile"),
                        dict(pim_quantum_divisor=2), dict(pim_dual_row_buffer=True),
-                       dict(num_cores=8), dict(pim_cacheable_io=False)):
+                       dict(num_cores=8), dict(pim_cacheable_io=False), dict(decode_batch=65)):
             with self.subTest(option=option), self.assertRaises(ValueError):
                 configure(layout | option, plan, "gem5", "cross", "joint", 0)
         for mode, policy, budget in (("serial", "joint", 0), ("cross", None, 1),
@@ -102,6 +102,22 @@ class HostPolicy(unittest.TestCase):
         self.assertEqual((fail["fallback"], fail["selected"]["mode"], fail["selected"]["feasible"]),
                          (1, 0, 0))
         self.assertFalse(any(p["feasible"] for p in fail["options"]))
+
+    def test_integer_budget_ranges_follow_the_c_selector(self):
+        for policy, threshold in (("joint", 55967), ("sequential", 57054)):
+            options = self.frozen["predictions"][policy][0]["options"]
+            intervals = budget_ranges(self.b, policy, self.w, options)
+            self.assertEqual([r["min_us"] for r in intervals], [1, 46802, threshold])
+            self.assertEqual([r["max_us"] for r in intervals], [46801, threshold-1, 2**32-1])
+            self.assertEqual([r["fallback"] for r in intervals], [True, False, False])
+            self.assertEqual([r["mode"] for r in intervals], ["serial", "serial", "immediate"])
+            # Every interval includes both endpoints, including the largest valid uint32.
+            for item in intervals:
+                points = [dict(self.w, budget_us=item[k]) for k in ("min_us", "max_us")]
+                for d in probe(self.b, policy, points):
+                    self.assertEqual(bool(d["fallback"]), item["fallback"])
+                    self.assertEqual(("TF", "TFP")[d["selected"]["kernel"]], item["kernel"])
+                    self.assertEqual(bool(d["selected"]["feasible"]), item["feasible"])
 
     def test_mechanism_and_restricted_actions(self):
         # Removing the marginal contention terms makes the solo winner win
