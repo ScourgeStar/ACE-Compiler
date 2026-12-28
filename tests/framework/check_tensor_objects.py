@@ -26,19 +26,22 @@ def check(bundle, out, audit=False):
     kv = cfg["num_key_value_heads"] * cfg["head_dim"]
     exe = out / "projection-sde"
     stdout = out / "probe.log"
-    objects = [bundle / f"tensor_m{m}.o" for m in BUCKET_ROWS]
+    dual = "joint_prefill" in plan
+    folders = (bundle, bundle/"tf") if dual else (bundle,)
+    objects = [folder / f"tensor_m{m}.o" for folder in folders for m in BUCKET_ROWS]
     if not audit:
         out.mkdir(parents=True, exist_ok=False)
         subprocess.run([
             os.environ.get("ACE_X86_CC", "gcc"), "-O2", "-std=c11", "-Werror", "-Wall", "-ffp-contract=off",
-            "-DACE_ADDRESSED_PIM", "-ffunction-sections", "-Wl,--gc-sections",
+            "-DACE_ADDRESSED_PIM", f"-DTEST_JOINT={int(dual)}", "-ffunction-sections", "-Wl,--gc-sections",
             f"-DTEST_D={d}", f"-DTEST_F={f}", f"-DTEST_KV={kv}", f"-DTEST_TP={tp}",
             f"-DTEST_FFN_TP={ftp}", f"-DTEST_BIAS={int(cfg['qkv_bias'])}", "-I", ROOT/"include",
             "-I", bundle, PROBE, SCHEDULER, *objects, "-o", exe], check=True)
         with stdout.open("xb") as log:
             subprocess.run([os.environ["ACE_SDE"], "-future-ag", "--", exe], stdout=log, check=True)
     lines = stdout.read_text(encoding="utf-8").splitlines()
-    require(lines == [f"D={d} F={f} TP={tp} FFN={ftp} M={m} all seven projections exact on every shard"
+    label = "TF+TFP seven projections and QKV/GateUp" if dual else "all seven projections"
+    require(lines == [f"D={d} F={f} TP={tp} FFN={ftp} M={m} {label} exact on every shard"
                       for m in BUCKET_ROWS], "incomplete SDE projection check")
     linked = verify_linked_projections(bundle, [bundle / "ace-sde", bundle / "ace-gem5", exe])
     checked = {str(m): m * (d + 2 * kv + tp * d + 2 * f + ftp * d) for m in BUCKET_ROWS}
@@ -49,6 +52,18 @@ def check(bundle, out, audit=False):
                   bundle_sha256=digest(bundle / "manifest.json"), artifacts=plan["tensor_lowering"]["sha256"],
                   probe_source=digest(PROBE), scheduler_source=digest(SCHEDULER),
                   executable_sha256=digest(exe), stdout_sha256=digest(stdout))
+    if dual:
+        secondary = verify_linked_projections(bundle/"tf", [bundle/"ace-sde", bundle/"ace-gem5", exe],
+                                              fused=True, symbol_suffix="_tf")
+        base = sum(checked.values())
+        fused = {str(m): m * (d + 2 * kv + 2 * f) for m in BUCKET_ROWS}
+        per_m = {m: 2*(checked[m]+fused[m]) for m in checked}
+        result.update(activations="base: one K per row, siblings: first, two middle and last K",
+                      kernels=["TF", "TFP"], shards_per_m=2*(5*tp + 4*ftp),
+                      independent_elements_per_kernel=base, fused_elements_per_kernel=sum(fused.values()),
+                      elements_per_m=per_m, exact_elements=sum(per_m.values()),
+                      tf_artifacts=plan["joint_prefill"]["tf_plan"]["tensor_lowering"]["sha256"],
+                      tf_linked=secondary)
     if audit:
         require(result == read(out / "receipt.json"), "projection receipt changed")
     else:
