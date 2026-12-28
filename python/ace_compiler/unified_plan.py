@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from .auto_plan import DEFAULT_L2_BYTES, compute_candidate3b_k_block
+from .stage_profile import compute_candidate3b_k_block
 from .compile_target import CompileTarget
 
 
