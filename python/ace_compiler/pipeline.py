@@ -180,13 +180,16 @@ def _compiler_lowering_receipt(text: str) -> dict:
     def ints(name):
         return [int(v) for v in re.findall(r"\b" + re.escape(name) + r"\s*=\s*(\d+)", text)]
     def bools(name):
-        return [v == "true" for v in re.findall(r"\b" + re.escape(name) + r"\s*=\s*(true|false)", text)]
+        # MLIR prints BoolAttr as `name = true` and UnitAttr as a bare `name`.
+        # Treat the latter as enabled so the receipt reflects both forms.
+        matches = re.findall(r"\b" + re.escape(name) + r"(?:\s*=\s*(true|false))?\b", text)
+        return [value in ("", "true") for value in matches]
     prefetch = ints("ace.prefetch_dist")
     unroll = ints("ace.k_unroll")
     return {
         "scheduled_swp": sum(bools("ace.scheduled_swp")),
         "kv_fused": sum(bools("ace.kv_fused")),
-        "linear_fused": sum(bools("ace.bf16_out")),
+        "linear_fused": sum(bools("ace.bf16_linear_fused")),
         "prefetch_dist": sorted(set(prefetch)),
         "k_unroll": sorted(set(unroll)),
         "tile_transpose_pack": sum(bools("ace.tile_transpose_pack")),
