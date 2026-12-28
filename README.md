@@ -10,6 +10,21 @@
 - **Unified Heterogeneous Runtime (`runtime/`, `tools/ace-run/`)**: Real BF16 model bundle execution (`config.json`, `weights.bin`, `plan.json`, `ace-host`, `ace-sde`, `ace-gem5`) with addressed DDR DIMM-PIM GEMV/Attention (`ace_addressed_pim.c`), dynamic request queue (`ace_queue.c`), cooperative Prefill/Decode scheduler (`ace_inference.c`, `ace_decode_progress.c`), and AVX10.2 Non-GEMM kernels (`ace_nn_ops_avx10.c`).
 - **Cycle-accurate simulation and calibration** use gem5 v26.0 X86 O3, ACE v1.15 and addressed DDR5 DIMM-PIM (patches 0001–0018). The tests compare SDE and gem5 captures and check numerical error against NumPy. The PIM timing model still needs independent hardware validation.
 
+## Joint ACE kernel and DIMM-PIM scheduling
+
+[P92 implementation and scope (中文)](experiments/p92/README.md) describes the opt-in dual Prefill bundle, the shared C scheduler and the matched two-policy comparison. Start with the [current checklist](docs/PROJECT_CHECKLIST.md) or the [reproduction steps](experiments/p92/REPRODUCE.md).
+
+```bash
+# CPU-only replay of recorded choices and checks of the reported measurements
+bash scripts/check_p92.sh
+
+# Inspect a compiled dual bundle on the frozen paired window
+PYTHONPATH=python python3 -B -m ace_compiler joint-plan --bundle BUNDLE \
+    --rows 13 --pos 64 --prefill-layers 4 --decode-layers 28 --kv-before 1024 1536
+```
+
+Use `--joint-prefill` at build time and explicit `--joint-policy joint` or `--joint-policy sequential` on `run` and `replay`. A positive `--decode-budget-us` filters **predicted Decode worker completion**. The [frozen zero-weight O3 window](experiments/p92/results/transfer.json) took 71.466 ms under joint selection and 70.207 ms under sequential selection. Joint selection was 1.79% slower. The [FFN timing analysis](experiments/p92/METHOD.md) explains the ranking error and its limits. End-to-end request latency remains outside that comparison.
+
 ## Documentation
 
 - [ACE Prefill and DIMM-PIM Decode verification, including the three-request example (中文)](docs/VERIFIED_TENSOR.md)

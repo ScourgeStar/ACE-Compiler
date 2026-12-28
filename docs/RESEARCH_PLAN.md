@@ -1,8 +1,8 @@
 # 跨请求 Prefill–Decode 异构流水线
 
-> **项目清单**　实现任务、阶段门槛和统一实验矩阵见[ACE LLM 推理编译器项目清单](PROJECT_CHECKLIST.md)。本文件保留跨请求框架的运行语义和历史部署方案，项目当前采用“Prefill 融合/流水线 + ACE–DIMM-PIM 异构调度”的合并路线。
+> **项目清单**　实现任务、阶段门槛和实验停止条件见[ACE LLM 推理编译器项目清单](PROJECT_CHECKLIST.md)。本文件保留跨请求框架的运行语义和历史部署方案，项目当前采用“Prefill 融合/流水线 + ACE–DIMM-PIM 异构调度”的合并路线。
 
-论文主线确定为跨请求 Prefill–Decode 异构流水线。在共享 DDR 通道、固定内存容量和相同核心预算下，研究编译器能否利用 Prefill 各阶段的访存特征，决定何时向 PIM 提交另一条已就绪请求的 Decode，改善请求达标率并控制尾延迟。第一项实验区分跨请求并行与串行的收益，第二项实验区分阶段门控与立即并行的收益，第三项实验检验编译器特征的独立贡献。当前执行方案见 [P8 交接与复现](../experiments/placement/P8_HANDOFF.md)，外推风险见 [P7.1 验证记录](../experiments/placement/P71_VALIDATION.md)。
+论文主线确定为跨请求 Prefill–Decode 异构流水线。在共享 DDR 通道、固定内存容量和相同核心预算下，研究编译器能否利用 Prefill 各阶段的访存特征，决定何时向 PIM 提交另一条已就绪请求的 Decode，改善请求达标率并控制尾延迟。第一项实验区分跨请求并行与串行的收益，第二项实验区分阶段门控与立即并行的收益，第三项实验检验编译器特征的独立贡献。当前联合编译与调度实现见 [P92](../experiments/p92/README.md)，早期方案见 [P8 交接与复现](../experiments/placement/P8_HANDOFF.md)，外推风险见 [P7.1 验证记录](../experiments/placement/P71_VALIDATION.md)。
 
 ## 一段 Prompt 到底能流水到哪里
 
