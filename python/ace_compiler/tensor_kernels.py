@@ -1,5 +1,6 @@
 """ACE Prefill kernels for a row group of tensor-parallel workers."""
 
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ from .auto_plan import (normalize_auto_mode, plan_tensor_projections, tensor_tar
 from .tensor_schedule import verify_tensor_lowering
 from .pipeline import _compile_prefill_variant, _emit_tail_func
 from .compile_target import target_for_build
-from .unified_plan import build_unified_compiler_plan
+from .unified_plan import build_unified_compiler_plan, plan_digest
 from .movement import movement_profile
 from .stage_profile import (BUCKET_ROWS, build_compiled_stage_profile, emit_stage_profile_header,
                             parse_mlir_access_profiles)
@@ -160,31 +161,50 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
             raise ValueError("expected tensor N-block 0 or 256")
         updates["tensor_n_block"] = n_block
     ftp = tp if ffn_tp is None else ffn_tp
-    shared_variants = (((plan.get("compiler_plan") or {}).get("prefill") or {})
-                       .get("tensor_variants"))
     auto_spec = None
     if norm_auto:
-        # Keep the public compile_tensor_kernels API compatible with callers
-        # that build a plan dict directly. New framework builds already carry
-        # these variants from unified_plan.py. Legacy callers are upgraded in
-        # place using the same canonical selector.
-        expected = plan_tensor_projections(cfg, tp, ftp, mode=norm_auto, l2_bytes=target)
-        if shared_variants is None:
-            # Reconstruct the complete deterministic receipt, including its
-            # digest, for legacy callers that pass only the old schedule plan.
-            # Use the requested L2 so the profile hash remains tied to codegen.
+        compiler_plan = plan.get("compiler_plan")
+        if compiler_plan is None:
+            # Legacy standalone callers supply the channel masks directly.
+            # Publish the reconstructed contract only if every variant passes.
+            placement = plan.get("placement")
+            machine = replace(target_for_build(cfg, placement, l2_bytes=target),
+                              prefill_channel_mask=plan["prefill_channel_mask"],
+                              pim_channel_mask=plan["pim_channel_mask"],
+                              pipeline_mode=plan["pipeline_mode"])
             compiler_plan = build_unified_compiler_plan(
-                cfg, target_for_build(cfg, l2_bytes=target),
-                tensor_parallel=tp, ffn_tensor_parallel=ftp,
-                tensor_auto_mode=norm_auto)
-            shared_variants = compiler_plan["prefill"]["tensor_variants"]
-            plan["compiler_plan"] = compiler_plan
-            if json.dumps(shared_variants, sort_keys=True) != json.dumps(expected, sort_keys=True):
-                raise ValueError("unified tensor variants disagree with auto_plan")
-        elif json.dumps(shared_variants, sort_keys=True) != json.dumps(expected, sort_keys=True):
+                cfg, machine, placement, tensor_parallel=tp,
+                ffn_tensor_parallel=ftp, tensor_auto_mode=norm_auto)
+            updates["compiler_plan"] = compiler_plan
+        if (compiler_plan.get("sha256") != plan_digest(compiler_plan)
+                or any(compiler_plan["target"][key] != plan[key] for key in
+                       ("prefill_channel_mask", "pim_channel_mask", "pipeline_mode"))
+                or compiler_plan["target"]["l2_bytes"] != target):
+            raise ValueError("unified compiler plan disagrees with the tensor target or digest")
+        auto_spec = compiler_plan["prefill"].get("tensor_variants")
+        expected = plan_tensor_projections(cfg, tp, ftp, mode=norm_auto, l2_bytes=target)
+        if auto_spec is None:
+            # A direct caller can add tensor kernels to an existing full-width
+            # plan. Keep the original contract intact until verification succeeds.
+            auto_spec = expected
+            compiler_plan = dict(compiler_plan, prefill=dict(
+                compiler_plan["prefill"], tensor_variants=auto_spec))
+            compiler_plan["sha256"] = plan_digest(compiler_plan)
+            updates["compiler_plan"] = compiler_plan
+        elif json.dumps(auto_spec, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise ValueError("unified tensor variants disagree with auto_plan")
-        auto_spec = shared_variants
         updates["tensor_auto_plan"] = auto_spec
+    elif (plan.get("compiler_plan") or {}).get("prefill", {}).get("tensor_variants") is not None:
+        # Manual recompilation discards a previously published auto schedule.
+        old = plan["compiler_plan"]
+        if old.get("sha256") != plan_digest(old) or old["target"]["l2_bytes"] != target:
+            raise ValueError("unified compiler plan disagrees with the tensor target or digest")
+        manual = dict(old, prefill=dict(old["prefill"]))
+        manual["prefill"].pop("tensor_variants")
+        manual["sha256"] = plan_digest(manual)
+        updates["compiler_plan"] = manual
+    pending = {key: value for key, value in plan.items() if key not in _SCHEDULE_KEYS}
+    pending.update(updates)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
         objs = []
@@ -192,9 +212,9 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
         for m in _ROWS:
             prefix = f"tensor_m{m}"
             ov = auto_spec["by_local_m"][str(m)] if auto_spec is not None else None
-            funcs = _tensor_funcs(cfg, m, plan, tp, ftp, group_panels=group_panels,
+            funcs = _tensor_funcs(cfg, m, pending, tp, ftp, group_panels=group_panels,
                                   prefer_single_k=prefer_single_k, proj_overrides=ov)
-            objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, plan, prefix,
+            objs.append(_compile_prefill_variant(build, prefix, funcs, ace_opt, pending, prefix,
                                                  n_block=n_block, l2_bytes=target, align_apack=align_apack))
             variants[m] = (build / f"{prefix}.opt.mlir").read_text(encoding="utf-8")
         if group_panels:
@@ -205,9 +225,7 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                     raise ValueError("ace-opt did not lower ace.group_panel32")
                 groups[str(m)] = {k: p["panel32_group"] for k, p in kernels.items()}
             updates["tensor_panel32_groups"] = groups
-        # Do not carry a previous invocation's manual overrides into this build.
-        pending = {key: value for key, value in plan.items() if key not in _SCHEDULE_KEYS}
-        pending.update(updates)
+            pending["tensor_panel32_groups"] = groups
         stage_prof = _profile(cfg, pending, tp, ftp, variants, movement_timing=movement_timing,
                               auto_spec=auto_spec, align_apack=align_apack)
         updates["stage_profile"] = stage_prof

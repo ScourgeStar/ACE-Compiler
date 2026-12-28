@@ -7,13 +7,15 @@ import re
 import subprocess
 import tempfile
 
-from .auto_plan import DEFAULT_L2_BYTES
+from .auto_plan import DEFAULT_L2_BYTES, DEFAULT_N_STRIP, normalize_auto_mode
 from .emit_model_mlir import emit_header, emit_kernel_func
 from .graph import graph_header, read_graph
 from .placement import compile_adaptive_policy
-from .stage_profile import compute_candidate3b_k_block
+from .stage_profile import (compute_candidate3b_k_block, mlir_projection_functions,
+                            parse_mlir_access_profiles)
+from .tensor_schedule import _check_outer_loops, projection_layout
 from .compile_target import CompileTarget, target_for_build
-from .unified_plan import build_unified_compiler_plan, pass_options
+from .unified_plan import build_unified_compiler_plan, pass_options, projection_specs
 
 
 _CHUNK = 64
@@ -24,14 +26,9 @@ _MODES = {"full": 1, "shared": 2, "staggered": 3, "selective": 4, "cpu": 2, "cpu
 
 
 def _emit(cfg, out, placement=None, compiler_plan=None):
-    d, f = cfg["hidden_size"], cfg["intermediate_size"]
-    kv = cfg["num_key_value_heads"] * cfg["head_dim"]
-    if any(n <= 0 or n % 32 for n in (d, kv, f)):
-        raise ValueError("addressed ACE kernels require D, KV width and FFN width divisible by 32")
     kernels = []
     projection_plan = (((compiler_plan or {}).get("prefill") or {}).get("projections") or {})
-    for name, k, n in (("q", d, d), ("k", d, kv), ("v", d, kv), ("o", d, d),
-                       ("gate", d, f), ("up", d, f), ("down", f, d)):
+    for name, n, k, is_kv in projection_specs(cfg):
         spec = projection_plan.get(name)
         lowering_attrs = None
         if spec:
@@ -39,13 +36,11 @@ def _emit(cfg, out, placement=None, compiler_plan=None):
                 "k_block": spec.get("k_block"),
                 "n_block": spec.get("n_block"),
                 "anti_alias_pad": spec.get("anti_alias_pad"),
-                "snake_order": bool((compiler_plan.get("prefill") or {}).get("blocking", {}).get("snake_order", False)),
-                "tile_transpose_pack": bool((compiler_plan.get("prefill") or {}).get("blocking", {}).get("tile_transpose_pack", True)),
             }
         kernels.append(emit_kernel_func(
             f"model_{name}_proj", _CHUNK, n, k,
             has_bias=cfg["qkv_bias"] and name in ("q", "k", "v"),
-            has_residual=name in ("o", "down"), is_kv_proj=name == "v",
+            has_residual=name in ("o", "down"), is_kv_proj=is_kv,
             lowering_attrs=lowering_attrs))
     attrs = ""
     if placement:
@@ -187,6 +182,28 @@ def _access_profile_flag(l2_bytes, ddr_channels=4):
     return flag
 
 
+def _verify_projection_blocks(text: str, compiler_plan: dict) -> dict:
+    """Check the seven full-width stages and actual loop bounds after partition."""
+    kernels = parse_mlir_access_profiles(text, require_movement=True)
+    bodies = dict(mlir_projection_functions(text))
+    received = {}
+    for name, requested in compiler_plan["prefill"]["projections"].items():
+        actual = kernels[name]
+        func = f"model_{name}_proj"
+        if actual["func"] != func:
+            raise ValueError(f"expected full-layer kernel @{func}")
+        for key, value in projection_layout(requested).items():
+            if actual[key] != value:
+                raise ValueError(f"@{func} {key}={actual[key]}, expected {value}")
+        _check_outer_loops(func, bodies[func], actual)
+        received[name] = {
+            "k_block": actual["k_block"],
+            "n_block": actual["n_block"] if actual["use_n_block"] else 0,
+            "apack_bytes": actual["apack_bytes"],
+        }
+    return received
+
+
 def _compiler_lowering_receipt(text: str) -> dict:
     """Extract the actual fusion/SWP decisions emitted by ace-opt."""
     def ints(name):
@@ -244,7 +261,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
     if not target.addressed_decode:
         raise ValueError("non-addressed Decode lowering is not implemented")
     if (target.full_layer and target.l2_bytes != DEFAULT_L2_BYTES
-            and tensor_parallel <= 1):
+            and (tensor_parallel <= 1 or normalize_auto_mode(tensor_auto_mode) is None)):
         raise ValueError(
             "addressed full-layer lowering currently requires the calibrated 512 KiB L2; "
             "use tensor_auto_plan with tensor parallelism for alternate L2 targets")
@@ -266,10 +283,12 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
             "-o", build / "opt.mlir"], check=True)
         optimized_text = (build / "opt.mlir").read_text(encoding="utf-8")
         plan = _parse_plan(cfg, optimized_text, placement, target)
+        blocks = _verify_projection_blocks(optimized_text, compiler_plan)
         if explicit_target:
             plan["compile_target"] = target.as_dict()
             plan["compiler_plan"] = compiler_plan
             receipt = _compiler_lowering_receipt(optimized_text)
+            receipt["projection_blocks"] = blocks
             _verify_compiler_lowering(compiler_plan, receipt)
             plan["compiler_lowering"] = receipt
         if deployment is None:
@@ -444,7 +463,8 @@ def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix, *, n_blo
     # Reuse the bundle's unified lowering policy.  Tensor variants may override
     # only N-block/alignment, while fusion and SWP stay identical to model.o.
     tile_opt, fusion_opt, schedule_opt = pass_options(plan.get("compiler_plan", {}),
-                                                      n_block=n_block,
+                                                      # Manual tensor and tail kernels lack N attributes.
+                                                      n_block=DEFAULT_N_STRIP if n_block is None else n_block,
                                                       align_apack=align_apack)
     subprocess.run([
         ace_opt, mlir, tile_opt, fusion_opt, schedule_opt,

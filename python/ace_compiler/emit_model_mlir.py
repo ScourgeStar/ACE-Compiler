@@ -77,9 +77,9 @@ def emit_kernel_func(
             attrs.append(f"ace.k_block = {int(lowering_attrs['k_block'])} : i64")
         if lowering_attrs.get("n_block") is not None:
             attrs.append(f"ace.n_block = {int(lowering_attrs['n_block'])} : i64")
-        for key in ("anti_alias_pad", "snake_order", "tile_transpose_pack"):
-            if key in lowering_attrs:
-                attrs.append(f"ace.{key} = {'true' if lowering_attrs[key] else 'false'}")
+        if "anti_alias_pad" in lowering_attrs:
+            pad = "true" if lowering_attrs["anti_alias_pad"] else "false"
+            attrs.append(f"ace.anti_alias_pad = {pad}")
 
     arg_str = ",\n      ".join(args)
     attr_str = ", ".join(attrs)

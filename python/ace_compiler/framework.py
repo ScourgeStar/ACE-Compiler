@@ -16,6 +16,7 @@ from .dispatch import DispatchAudit, has_pool_partner, phase_args, set_phase_pol
 from .pipeline import compile_decode_ace_kernels, compile_kernels, compile_tail_kernels
 from .placement import plan_placement
 from .compile_target import target_for_build
+from .unified_plan import plan_digest
 from .prefill import (apply_ffn_grid_layout, check_backend, execution_grid, grid_layout,
                       hybrid_tensor_plan, set_attention_order, tensor_plan)
 from .tensor_kernels import compile_tensor_kernels, verify_tensor_artifacts
@@ -196,7 +197,7 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     # Version the compiler contract independently from runtime dispatch.  This
     # lets loaders reject bundles whose lowering receipt is newer while keeping
     # the existing queue ABI stable.
-    plan["compiler_plan_schema"] = 1
+    plan["compiler_plan_schema"] = plan["compiler_plan"]["version"]
     if tensor and fast_runtime and placement == "shared" and deployment is None:
         plan["pim_phase_version"] = 1
     write(out / "plan.json", plan)
@@ -307,6 +308,15 @@ def open_bundle(bundle):
         require(manifest["sha256"].get(name) == digest(bundle / name),
                 f"model bundle mismatch: {name}")
     cfg, plan = read(bundle / "config.json"), read(bundle / "plan.json")
+    schema = manifest.get("compiler_plan_schema", 0)
+    require(schema in (0, 1, 2) and schema == plan.get("compiler_plan_schema", 0),
+            "inconsistent compiler plan schema")
+    if schema == 2:
+        contract = plan.get("compiler_plan", {})
+        require(contract.get("version") == schema and contract.get("sha256") == plan_digest(contract),
+                "inconsistent unified compiler plan digest")
+        require(contract["prefill"].get("tensor_variants") == plan.get("tensor_auto_plan"),
+                "cannot reproduce tensor_auto_plan from unified compiler plan")
     if "decode_micro_batch" in plan or "decode_micro_batch" in manifest:
         width = plan.get("decode_micro_batch")
         require(type(width) is int and 1 <= width <= 64

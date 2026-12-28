@@ -10,15 +10,17 @@ from __future__ import annotations
 import hashlib
 import json
 
-from .auto_plan import (DEFAULT_L2_BYTES, normalize_auto_mode, plan_tensor_projections,
-                        select_projection_plan)
+from .auto_plan import (L2_BUDGET_DIVISOR, normalize_auto_mode,
+                        plan_tensor_projections, select_projection_plan)
 from .compile_target import CompileTarget
 
 
-def _projection_specs(cfg: dict):
+def projection_specs(cfg: dict):
     d = int(cfg["hidden_size"])
     f = int(cfg["intermediate_size"])
     kv = int(cfg["num_key_value_heads"]) * int(cfg["head_dim"])
+    if any(n <= 0 or n % 32 for n in (d, kv, f)):
+        raise ValueError("addressed ACE kernels require D, KV width and FFN width divisible by 32")
     return (("q", d, d, False), ("k", kv, d, False),
             ("v", kv, d, True), ("o", d, d, False),
             ("gate", f, d, False), ("up", f, d, False),
@@ -36,7 +38,7 @@ def _full_layer_projection_plan(cfg: dict, *, l2_bytes: int) -> dict:
         name: select_projection_plan(name, 64, n, k, active_workers=1,
                                      is_kv_proj=is_kv, l2_bytes=l2_bytes,
                                      mode="auto")
-        for name, n, k, is_kv in _projection_specs(cfg)
+        for name, n, k, is_kv in projection_specs(cfg)
     }
 
 
@@ -58,7 +60,7 @@ def build_unified_compiler_plan(
         tensor_variants = plan_tensor_projections(
             cfg, tensor_parallel, ffn_tensor_parallel,
             mode=mode, l2_bytes=l2_bytes)
-    snake_enabled = any(spec["k_block"] < spec["local_k"] and spec["local_n"] > 256
+    snake_enabled = any(spec["k_block"] < spec["local_k"] and spec["local_n"] > 32
                         for spec in projections.values())
     # Keep the common pass option conservative.  Per-projection attrs carry the
     # authoritative K/N choices and are checked against this receipt downstream.
@@ -87,7 +89,7 @@ def build_unified_compiler_plan(
                          "anti_alias_pad": any(v["anti_alias_pad"] for v in projections.values()),
                          "tile_transpose_pack": True, "snake_order": snake_enabled,
                          "l2_budget_bytes": l2_bytes,
-                         "l2_budget_divisor": 8,
+                         "l2_budget_divisor": L2_BUDGET_DIVISOR,
                          # The MLIR attribute on every matmul is authoritative.
                          # This pass option is only a safe fallback for hand-written ops.
                          "k_block_option_fallback": 512,
@@ -109,9 +111,14 @@ def build_unified_compiler_plan(
     }
     if tensor_variants is not None:
         plan["prefill"]["tensor_variants"] = tensor_variants
-    canonical = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
-    plan["sha256"] = hashlib.sha256(canonical).hexdigest()
+    plan["sha256"] = plan_digest(plan)
     return plan
+
+
+def plan_digest(plan: dict) -> str:
+    payload = {key: value for key, value in plan.items() if key != "sha256"}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(canonical).hexdigest()
 
 
 def pass_options(plan: dict, *, n_block: int | None = None, align_apack: bool = False) -> tuple[str, str, str]:

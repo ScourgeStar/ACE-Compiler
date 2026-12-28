@@ -116,8 +116,12 @@ class LiveAutoPlanCodegenTests(unittest.TestCase):
     def test_mlir_lowers_compact_112kib_apack_and_per_proj_k_splits(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)
-            compile_tensor_kernels(dict(QWEN7B), out, OPT, dict(PLAN), 4, 8,
-                                   auto_plan="qkv_single_odd")
+            plan = dict(PLAN)
+            compile_tensor_kernels(dict(QWEN7B), out, OPT, plan, 4, 8, auto_plan="qkv_single_odd")
+            contract = plan["compiler_plan"]
+            self.assertEqual(plan["stage_profile"]["compiler_plan_sha256"], contract["sha256"])
+            self.assertEqual(contract["prefill"]["tensor_variants"], plan["tensor_auto_plan"])
+            self.assertEqual([contract["target"][key] for key in PLAN], list(PLAN.values()))
             p16 = parse_mlir_access_profiles((out / "tensor_m16.opt.mlir").read_text(),
                                              require_movement=True)
             # Q: single-K (3584) with aPackCols=1 -> 114,688 B (112 KiB, 2x smaller than legacy 224 KiB!)
