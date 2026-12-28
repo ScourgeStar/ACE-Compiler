@@ -9,6 +9,8 @@ from .auto_plan import (normalize_auto_mode, plan_tensor_projections, tensor_tar
                         validate_tensor_grid)
 from .tensor_schedule import verify_tensor_lowering
 from .pipeline import _compile_prefill_variant, _emit_tail_func
+from .compile_target import target_for_build
+from .unified_plan import build_unified_compiler_plan
 from .movement import movement_profile
 from .stage_profile import (BUCKET_ROWS, build_compiled_stage_profile, emit_stage_profile_header,
                             parse_mlir_access_profiles)
@@ -168,10 +170,17 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
         # place using the same canonical selector.
         expected = plan_tensor_projections(cfg, tp, ftp, mode=norm_auto, l2_bytes=target)
         if shared_variants is None:
-            shared_variants = expected
-            compiler_plan = plan.setdefault("compiler_plan", {})
-            prefill_plan = compiler_plan.setdefault("prefill", {})
-            prefill_plan["tensor_variants"] = shared_variants
+            # Reconstruct the complete deterministic receipt, including its
+            # digest, for legacy callers that pass only the old schedule plan.
+            # Use the requested L2 so the profile hash remains tied to codegen.
+            compiler_plan = build_unified_compiler_plan(
+                cfg, target_for_build(cfg, l2_bytes=target),
+                tensor_parallel=tp, ffn_tensor_parallel=ftp,
+                tensor_auto_mode=norm_auto)
+            shared_variants = compiler_plan["prefill"]["tensor_variants"]
+            plan["compiler_plan"] = compiler_plan
+            if json.dumps(shared_variants, sort_keys=True) != json.dumps(expected, sort_keys=True):
+                raise ValueError("unified tensor variants disagree with auto_plan")
         elif json.dumps(shared_variants, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise ValueError("unified tensor variants disagree with auto_plan")
         auto_spec = shared_variants
