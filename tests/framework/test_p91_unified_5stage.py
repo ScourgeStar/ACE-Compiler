@@ -90,6 +90,20 @@ class UnifiedFiveStageTests(unittest.TestCase):
             self.assertEqual(t_b64["ffn"]["apack_repacks"], 3)
             self.assertEqual(tf_b64["ffn"]["apack_repacks"], 2)
 
+            self.assertNotEqual(plans["U"]["compiler_plan"]["sha256"], plans["T"]["compiler_plan"]["sha256"])
+            self.assertEqual(plans["TFP"]["tensor_lowering"]["verified_projections"], 27)
+            self.assertFalse(plans["T"]["stage_profile"]["kv_publication_semantics"]["v_proj_bf16_epilogue_fused"])
+            self.assertEqual(t_b64["qkv"]["host_fixup"]["pack_write_bytes"], 2 * 64 * 128)
+            self.assertEqual(tf_b64["qkv"]["n_blocks"], 1)
+            self.assertEqual(tf_b64["ffn"]["n_blocks"], 2)
+            self.assertEqual(tf_b64["qkv"]["n_block"], 128)
+            self.assertEqual(tf_b64["qkv"]["host_fixup"]["bias_rmw_bytes"], 0)
+            for key in ("TF", "TFP"):
+                for bucket in plans[key]["stage_profile"]["buckets"]:
+                    for stage in bucket["stages"].values():
+                        for desc in stage.get("projections", {}).values():
+                            self.assertEqual(desc["pipeline"]["enabled"], key == "TFP")
+                            self.assertEqual(desc["pipeline"]["distance"], 16 if key == "TFP" else 0)
             usp = plans["TFP"]["unified_schedule_plan"]
             self.assertEqual(usp["source_profile_sha256"], plans["TFP"]["stage_profile"]["profile_sha256"])
             self.assertEqual(usp["modes"], ["serial", "cross_immediate", "cross_gated"])

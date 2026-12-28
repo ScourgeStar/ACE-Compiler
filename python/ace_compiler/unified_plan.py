@@ -161,47 +161,19 @@ def pass_options(plan: dict, *, n_block: int | None = None, align_apack: bool = 
 
 
 def derive_post_optimization_schedule_plan(stage_profile: dict) -> dict:
-    """Stage-4 synthesis: derive 3-mode (Serial / Cross-Immediate / Cross-Gated) regime table
-    directly from the post-optimization MLIR `stage_profile`."""
-    buckets_summary = {}
-    dec = stage_profile["decode"]
-    w_dec = dec["weight_bytes_per_layer"]
-    kv_per_tok = dec["kv_bytes_per_token_per_layer"]
-    hq = stage_profile["num_q_heads"]
-    hkv = stage_profile["num_kv_heads"]
-    for b in stage_profile["buckets"]:
-        pm = b["padded_m"]
-        st = b["stages"]
-        dram_1l = sum(st[k]["dram_read_bytes"] + st[k]["dram_write_bytes"] for k in ("qkv", "attn_kv", "o_proj", "ffn"))
-        repacks_1l = sum(st[k]["apack_repacks"] for k in ("qkv", "o_proj", "ffn"))
-        p_1l_us = (
-            109.35
-            + (st["qkv"]["dram_read_bytes"] + st["qkv"]["dram_write_bytes"]) / 41318.79
-            + (st["o_proj"]["dram_read_bytes"] + st["o_proj"]["dram_write_bytes"]) / 41318.79
-            + (st["ffn"]["dram_read_bytes"] + st["ffn"]["dram_write_bytes"]) / 36608.13
-        )
-        regimes = {}
-        for batch_b in (1, 2, 4):
-            d_base_1l = w_dec / 371937.02 + (7 + 2 * hkv * batch_b) * 1.05 + 119.95
-            d_slope_per_tok = (kv_per_tok * batch_b) / 371937.02 + hq * batch_b * 0.003626
-            max_kv_for_gated = max(0, int(((4.0 * p_1l_us / 1.18) / 28.0 - d_base_1l) / max(d_slope_per_tok, 1e-6)))
-            regimes[str(batch_b)] = {
-                "decode_base_1l_us": round(d_base_1l, 2),
-                "max_mean_kv_for_gated_4p28d": max_kv_for_gated,
-                "default_large_kv_mode": "cross_immediate",
-                "high_slack_mode": "cross_gated" if max_kv_for_gated > 128 else "cross_immediate",
-            }
-        buckets_summary[str(pm)] = {
-            "dram_total_bytes_1l": dram_1l,
-            "apack_repacks_1l": repacks_1l,
-            "est_prefill_base_1l_us": round(p_1l_us, 2),
-            "regimes_by_batch": regimes,
-        }
+    """Inventory for a single kernel. The C selector owns window-dependent policy."""
     return {
-        "version": 1,
+        "version": 2,
         "source_profile_sha256": stage_profile["profile_sha256"],
         "modes": ["serial", "cross_immediate", "cross_gated"],
-        "cross_coordination_deadband_us": 250.0,
-        "gate_slack_deadband_us": 600.0,
-        "by_padded_m": buckets_summary,
+        "scope": "single_variant_descriptors",
+        "by_padded_m": {
+            str(b["padded_m"]): {
+                "dram_total_bytes_1l": sum(s["dram_read_bytes"] + s["dram_write_bytes"]
+                                           for s in b["stages"].values()),
+                "apack_repacks_1l": sum(s["apack_repacks"] for s in b["stages"].values()),
+                "dispatched_functions": [p["func"] for s in b["stages"].values()
+                                         for p in s.get("projections", {}).values()],
+            } for b in stage_profile["buckets"]
+        },
     }

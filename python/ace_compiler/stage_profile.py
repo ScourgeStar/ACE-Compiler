@@ -356,6 +356,11 @@ def build_compiled_stage_profile(
     layers = int(cfg["num_hidden_layers"])
     qkv_bias = bool(cfg.get("qkv_bias", False))
 
+    # Schema 1 stays readable as recorded. Schema 2 describes the functions
+    # selected by the TP dispatch table, including out-of-kernel fixups.
+    executed = bool(compiler_plan and compiler_plan.get("version") == 2 and tp > 1)
+    fusion = compiler_plan["prefill"]["fusion"] if executed else {}
+    v_fused = fusion.get("kv_epilogue", True)
     parsed_by_local_m: dict[int, dict[str, dict]] = {}
     mlir_sha256_by_local_m: dict[str, str] = {}
     if mlir_variants:
@@ -366,6 +371,16 @@ def build_compiled_stage_profile(
             parsed = parse_mlir_access_profiles(text, require_movement=include_movement, include_fused=True)
             if include_movement and any(p["shape_m"] != im for p in parsed.values()):
                 raise ValueError(f"MLIR shape_m mismatch for movement variant M={im}")
+            if executed:
+                bodies = dict(mlir_projection_functions(text))
+                for desc in parsed.values():
+                    func = bodies[desc["func"]]
+                    desc["pipeline"] = {
+                        "enabled": bool(_int_attr(func, "ace.scheduled_swp", 0)),
+                        "unroll": _int_attr(func, "ace.k_unroll", 1),
+                        "distance": _int_attr(func, "ace.prefetch_dist", 0),
+                        "prefetch_sites": func.count('"ace.prefetch"('),
+                    }
             parsed_by_local_m[im] = parsed
             mlir_sha256_by_local_m[str(im)] = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -513,6 +528,28 @@ def build_compiled_stage_profile(
             "weight_bytes_sharded_reads": ffn_groups * 6 * d * inter,
             "projections": {"gate_up": gu_f, "down": dn_w} if gu_f else {"gate": g_w, "up": u_w, "down": dn_w},
         }
+        if executed:
+            for stage in (qkv_stage, o_stage, ffn_stage):
+                selected = list(stage["projections"].values())
+                for key in ("k_block", "n_block"):
+                    stage[key] = min(x[key] for x in selected)
+                stage["k_splits"] = max(x["k_splits"] for x in selected)
+                for key in ("n_blocks", "apack_repacks"):
+                    stage[key] = sum(x[key] for x in selected)
+                stage["flops"] = stage["workers"] * sum(x["flops"] for x in selected)
+            # Post-ops executed in ace_slice_qkv_tensor. Count one bias vector
+            # per worker and a read+write pass over the FP32 outputs. These are
+            # logical L1/L2 demands, not guaranteed external DDR transfers.
+            do_bias = qkv_bias and not fusion.get("bias_residual_tile", True)
+            elements = padded_m * (d + 2 * kv)
+            bias_bytes = 4 * attn_groups * (d + 2 * kv) if do_bias else 0
+            bias_rmw = 4 * elements if do_bias else 0
+            read_v = 0 if v_fused else 4 * padded_m * kv
+            write_v = 0 if v_fused else 2 * padded_m * kv
+            qkv_stage["host_fixup"] = dict(bias_bytes=bias_bytes, bias_rmw_bytes=2*bias_rmw,
+                                            pack_read_bytes=read_v, pack_write_bytes=write_v)
+            qkv_stage["logical_read_bytes"] += bias_bytes + bias_rmw + read_v
+            qkv_stage["logical_write_bytes"] += bias_rmw + write_v
         if include_movement:
             for stage in (qkv_stage, attn_kv_stage, o_stage, ffn_stage):
                 stage["movement"] = _stage_movement(stage)
@@ -543,7 +580,7 @@ def build_compiled_stage_profile(
     }
     kv_semantics = {
         "shared_single_copy_weights": bool(prefill_ch_mask == 15 and pim_ch_mask == 15),
-        "v_proj_bf16_epilogue_fused": True,
+        "v_proj_bf16_epilogue_fused": bool(v_fused),
         "k_proj_requires_fp32_rope_then_avx_pack": True,
         "staged_prefix_to_pim_cache_memcpy_on_publish": True,
         "true_zero_copy_kv": False,

@@ -145,6 +145,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
             "disabling tensor_kv_fusion requires tensor parallelism for bias and V packing")
     require(type(tensor_fuse_siblings) is bool and (tensor or not tensor_fuse_siblings),
             "tensor_fuse_siblings requires tensor parallelism")
+    require(type(tensor_sw_pipeline) is bool and type(tensor_prefetch_dist) is int and
+            0 <= tensor_prefetch_dist <= 2147483647, "invalid tensor pipeline settings")
     require(type(tensor_movement_timing) is bool and (not tensor_movement_timing or
             (tensor and deployment is None and placement == "shared" and not tensor_group_panels
              and (tensor_parallel, eff_ffn_tp) == (4, 8)
@@ -338,6 +340,9 @@ def open_bundle(bundle):
                 "inconsistent unified compiler plan digest")
         require(contract["prefill"].get("tensor_variants") == plan.get("tensor_auto_plan"),
                 "cannot reproduce tensor_auto_plan from unified compiler plan")
+    if schema == 2 and "unified_schedule_plan" in plan:
+        require(plan["unified_schedule_plan"] == derive_post_optimization_schedule_plan(plan["stage_profile"]),
+                "unified schedule descriptors disagree with the stage profile")
     if "decode_micro_batch" in plan or "decode_micro_batch" in manifest:
         width = plan.get("decode_micro_batch")
         require(type(width) is int and 1 <= width <= 64

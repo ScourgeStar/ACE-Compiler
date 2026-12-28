@@ -142,8 +142,11 @@ def _profile(cfg, plan, tp, ftp, variants, *, movement_timing, auto_spec, align_
     return movement_profile(profile) if movement_timing else profile
 
 
-def _receipt(folder, tp, ftp, align_apack):
-    return dict(version=1, verified_projections=7 * len(_ROWS), profile_threads=max(2 * tp, ftp),
+def _receipt(folder, tp, ftp, align_apack, plan):
+    contract = plan.get("compiler_plan", {})
+    siblings = (contract.get("version") == 2 and
+                contract["prefill"]["fusion"].get("sibling_shared_apack", False))
+    return dict(version=1, verified_projections=(9 if siblings else 7) * len(_ROWS), profile_threads=max(2 * tp, ftp),
                 apack_alignment_bytes=64 if align_apack else None,
                 sha256={name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
                         for name in _ARTIFACTS})
@@ -168,7 +171,7 @@ def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp):
     for name in _ARTIFACTS:
         if not (bundle / name).is_file():
             raise ValueError(f"missing tensor artifact {name}")
-    actual = _receipt(bundle, tp, ftp, align)
+    actual = _receipt(bundle, tp, ftp, align, plan)
     if receipt != actual:
         raise ValueError("tensor lowering receipt or artifact digest mismatch")
     variants = {m: (bundle / f"tensor_m{m}.opt.mlir").read_text(encoding="utf-8") for m in _ROWS}
@@ -258,6 +261,9 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
         updates["compiler_plan"] = manual
     pending = {key: value for key, value in plan.items() if key not in _SCHEDULE_KEYS}
     pending.update(updates)
+    if fuse_siblings != pending.get("compiler_plan", {}).get("prefill", {}).get(
+            "fusion", {}).get("sibling_shared_apack", False):
+        raise ValueError("sibling dispatch does not match the compiler plan")
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
         objs = []
@@ -297,7 +303,7 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
         prof_header = build / "stage_profile.h"
         prof_header.write_text(emit_stage_profile_header(stage_prof), encoding="utf-8")
         if auto_spec is not None or align_apack:
-            updates["tensor_lowering"] = _receipt(build, tp, ftp, align_apack)
+            updates["tensor_lowering"] = _receipt(build, tp, ftp, align_apack, pending)
         files = [*objs, header, prof_header]
         if n_block is not None or group_panels or prefer_single_k or movement_timing or norm_auto or align_apack:
             files.extend(build / f"tensor_m{m}.opt.mlir" for m in _ROWS)
