@@ -1656,12 +1656,13 @@ struct ACEKVLayoutEpilogueFusionPass
     // Panel32/DDR-PIM contract. Reject experimental option values here so a
     // bundle can never advertise a parameterized layout that the backend
     // silently ignores.
-    if (numChannels != 4 or numBanks != 16 or pimGranularity != 1 or
-        not useTcvtRowBf16):
+    if (numChannels != 4 || numBanks != 16 || pimGranularity != 1 ||
+        !useTcvtRowBf16) {
       func.emitError("ACE KV fusion currently supports only num-channels=4, "
-                     "num-banks=16, pim-granularity=1 and use-tcvtrow=true")
-      signalPassFailure()
-      return
+                     "num-banks=16, pim-granularity=1 and use-tcvtrow=true");
+      signalPassFailure();
+      return;
+    }
 
     Value kvOutMemref = findTaggedFuncArg(func, "ace.kv_out");
     Value bf16OutMemref = findTaggedFuncArg(func, "ace.bf16_out");
