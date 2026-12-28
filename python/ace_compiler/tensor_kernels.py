@@ -162,12 +162,17 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                        .get("tensor_variants"))
     auto_spec = None
     if norm_auto:
-        if shared_variants is None:
-            raise ValueError("unified compiler plan is missing tensor auto variants")
-        # The unified plan is the source of truth. Recompute only as a cheap
-        # integrity check so stale or hand-edited receipts cannot be compiled.
+        # Keep the public compile_tensor_kernels API compatible with callers
+        # that build a plan dict directly. New framework builds already carry
+        # these variants from unified_plan.py. Legacy callers are upgraded in
+        # place using the same canonical selector.
         expected = plan_tensor_projections(cfg, tp, ftp, mode=norm_auto, l2_bytes=target)
-        if json.dumps(shared_variants, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        if shared_variants is None:
+            shared_variants = expected
+            compiler_plan = plan.setdefault("compiler_plan", {})
+            prefill_plan = compiler_plan.setdefault("prefill", {})
+            prefill_plan["tensor_variants"] = shared_variants
+        elif json.dumps(shared_variants, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise ValueError("unified tensor variants disagree with auto_plan")
         auto_spec = shared_variants
         updates["tensor_auto_plan"] = auto_spec
