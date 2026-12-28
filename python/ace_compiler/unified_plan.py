@@ -93,6 +93,8 @@ def pass_options(plan: dict, *, n_block: int | None = None, align_apack: bool = 
              f"interleave={'true' if swp.get('load_compute_interleave', True) else 'false'}",
              f"k-unroll={int(swp.get('k_unroll', 2))}",
              f"prefetch-dist={int(swp.get('prefetch_distance', 16))}"]
-    return "--ace-prefill-tile-blocking=" + " ".join(tile),
-           "--ace-kv-layout-fusion=" + " ".join(fusion),
-           "--ace-schedule-prefetch=" + " ".join(sched)
+    return (
+        "--ace-prefill-tile-blocking=" + " ".join(tile),
+        "--ace-kv-layout-fusion=" + " ".join(fusion),
+        "--ace-schedule-prefetch=" + " ".join(sched),
+    )
