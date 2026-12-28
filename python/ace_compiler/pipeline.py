@@ -252,7 +252,7 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
         plan = _parse_plan(cfg, optimized_text, placement, target)
         if explicit_target:
             plan["compile_target"] = target.as_dict()
-                plan["compiler_plan"] = compiler_plan
+            plan["compiler_plan"] = compiler_plan
             receipt = _compiler_lowering_receipt(optimized_text)
             _verify_compiler_lowering(compiler_plan, receipt)
             plan["compiler_lowering"] = receipt
