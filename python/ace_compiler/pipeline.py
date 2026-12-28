@@ -23,18 +23,30 @@ _SCHEDULE = dict(prefill_channel_mask=3, pim_channel_mask=12, pipeline_mode=1,
 _MODES = {"full": 1, "shared": 2, "staggered": 3, "selective": 4, "cpu": 2, "cpu_ace": 2, "grouped": 5}
 
 
-def _emit(cfg, out, placement=None):
+def _emit(cfg, out, placement=None, compiler_plan=None):
     d, f = cfg["hidden_size"], cfg["intermediate_size"]
     kv = cfg["num_key_value_heads"] * cfg["head_dim"]
     if any(n <= 0 or n % 32 for n in (d, kv, f)):
         raise ValueError("addressed ACE kernels require D, KV width and FFN width divisible by 32")
     kernels = []
+    projection_plan = (((compiler_plan or {}).get("prefill") or {}).get("projections") or {})
     for name, k, n in (("q", d, d), ("k", d, kv), ("v", d, kv), ("o", d, d),
                        ("gate", d, f), ("up", d, f), ("down", f, d)):
+        spec = projection_plan.get(name)
+        lowering_attrs = None
+        if spec:
+            lowering_attrs = {
+                "k_block": spec.get("k_block"),
+                "n_block": spec.get("n_block"),
+                "anti_alias_pad": spec.get("anti_alias_pad"),
+                "snake_order": bool((compiler_plan.get("prefill") or {}).get("blocking", {}).get("snake_order", False)),
+                "tile_transpose_pack": bool((compiler_plan.get("prefill") or {}).get("blocking", {}).get("tile_transpose_pack", True)),
+            }
         kernels.append(emit_kernel_func(
             f"model_{name}_proj", _CHUNK, n, k,
             has_bias=cfg["qkv_bias"] and name in ("q", "k", "v"),
-            has_residual=name in ("o", "down"), is_kv_proj=name == "v"))
+            has_residual=name in ("o", "down"), is_kv_proj=name == "v",
+            lowering_attrs=lowering_attrs))
     attrs = ""
     if placement:
         masks = ", ".join(map(str, placement["masks"]))
@@ -215,7 +227,8 @@ def _verify_compiler_lowering(compiler_plan: dict, receipt: dict) -> None:
 
 
 def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, deployment=None,
-                    l2_bytes=DEFAULT_L2_BYTES, target=None) -> dict:
+                    l2_bytes=DEFAULT_L2_BYTES, target=None, tensor_parallel=1,
+                    ffn_tensor_parallel=None, tensor_auto_mode=None) -> dict:
     """Compile normalized cfg into an existing directory and return its verified plan.
 
     Source scripts/env_13950hx.sh or set ACE_MLIR_TRANSLATE and ACE_LLC first.
@@ -240,8 +253,10 @@ def compile_kernels(cfg: dict, out: Path, ace_opt: Path, placement=None, *, depl
     # Keep prior outputs intact if validation, translation or the backend fails.
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
-        _emit(cfg, build, placement)
-        compiler_plan = build_unified_compiler_plan(cfg, target, placement)
+        compiler_plan = build_unified_compiler_plan(
+            cfg, target, placement, tensor_parallel=tensor_parallel,
+            ffn_tensor_parallel=ffn_tensor_parallel, tensor_auto_mode=tensor_auto_mode)
+        _emit(cfg, build, placement, compiler_plan)
         tile_opt, fusion_opt, schedule_opt = pass_options(compiler_plan)
         subprocess.run([
             ace_opt, build / "model.mlir", "--ace-ddr-pim-partition=" + options,

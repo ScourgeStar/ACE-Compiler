@@ -158,8 +158,18 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
             raise ValueError("expected tensor N-block 0 or 256")
         updates["tensor_n_block"] = n_block
     ftp = tp if ffn_tp is None else ffn_tp
-    auto_spec = plan_tensor_projections(cfg, tp, ftp, mode=norm_auto, l2_bytes=target) if norm_auto else None
-    if auto_spec is not None:
+    shared_variants = (((plan.get("compiler_plan") or {}).get("prefill") or {})
+                       .get("tensor_variants"))
+    auto_spec = None
+    if norm_auto:
+        if shared_variants is None:
+            raise ValueError("unified compiler plan is missing tensor auto variants")
+        # The unified plan is the source of truth. Recompute only as a cheap
+        # integrity check so stale or hand-edited receipts cannot be compiled.
+        expected = plan_tensor_projections(cfg, tp, ftp, mode=norm_auto, l2_bytes=target)
+        if json.dumps(shared_variants, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("unified tensor variants disagree with auto_plan")
+        auto_spec = shared_variants
         updates["tensor_auto_plan"] = auto_spec
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)

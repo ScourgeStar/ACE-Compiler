@@ -175,8 +175,12 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     out.mkdir(parents=True)
     write(out / "config.json", cfg)
     compile_target = target_for_build(cfg, weights, deployment, l2_bytes=target_l2)
-    plan = compile_kernels(cfg, out, ace_opt.resolve(), weights, deployment=deployment,
-                           l2_bytes=target_l2, target=compile_target)
+    plan = compile_kernels(
+        cfg, out, ace_opt.resolve(), weights, deployment=deployment,
+        l2_bytes=target_l2, target=compile_target,
+        tensor_parallel=tensor_parallel if tensor else 1,
+        ffn_tensor_parallel=eff_ffn_tp if tensor else None,
+        tensor_auto_mode=norm_auto_plan if tensor else None)
     if deployment is not None:
         # Keep runtime queue width distinct from the one-vector addressed
         # compiler command stream. This prevents deployment search metadata
