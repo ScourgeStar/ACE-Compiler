@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "source": "p91:6999214:031-042",
+  "manifest_sha256": "07080e3755113b8af481d4ba8fb633f6868d43ec89034a5ba135e3295463cb33",
+  "family": "BF16-3584-18944-28Q-4KV-128-TP4-FFN8-DDR5-4ch-rank-qdiv8-private512",
+  "kernels": {
+    "TF": {
+      "16": {
+        "indices": [
+          31,
+          32
+        ],
+        "guest_sha256": [
+          "a7293495d43fc3f78a360548c9841a713fdf0d0905588e05240c10b288badda0",
+          "9bb877a446f09df6396b64dba68238af4435b8d245d14c0ef8c0f388e0702e6d"
+        ],
+        "text_sha256": "df7716e575a18438a058bfb1c63544fbd1c424dc4ab467cdf03ce6ccc83f4530",
+        "solo_us": 7891.456,
+        "shared_us": 14466.609,
+        "overlap_us": 12489.042,
+        "active_decode_us": 14062.638,
+        "work_per_us": 35001.077072681146,
+        "lost_service": 0.5264737679639481
+      },
+      "32": {
+        "indices": [
+          33,
+          34
+        ],
+        "guest_sha256": [
+          "de3b1ab38e20942a678078d0e1bda0856a6eb32acd319d306da10f144b62866e",
+          "af29795702e14cb80d3b1aa78b7458f6e241c07da5d6b1544c86e6f472fa3cb7"
+        ],
+        "text_sha256": "59ac1ece302188bd7f8303f5e7a3e39e5932b56fde6208d9dffa541c91b78cff",
+        "solo_us": 7879.544,
+        "shared_us": 15271.362,
+        "overlap_us": 11991.441,
+        "active_decode_us": 13971.912,
+        "work_per_us": 36744.31067122107,
+        "lost_service": 0.6164244981066077
+      },
+      "64": {
+        "indices": [
+          35,
+          36
+        ],
+        "guest_sha256": [
+          "9ac142150e3acb89fba944e34abb458957376cf6f9c5cd11ffb5271d175fa17c",
+          "0bddc7715ffb3c52b2d64ab14f1a735765e77f8abee00965523d2d7ad1e764c8"
+        ],
+        "text_sha256": "bb72b75c9aa886ecffde0133a1706b646fa550776ba7764b2822d1f38bb58a6a",
+        "solo_us": 11747.454,
+        "shared_us": 17914.392,
+        "overlap_us": 10247.346,
+        "active_decode_us": 13489.902,
+        "work_per_us": 28673.381381065723,
+        "lost_service": 0.6018083121229635
+      }
+    },
+    "TFP": {
+      "16": {
+        "indices": [
+          37,
+          38
+        ],
+        "guest_sha256": [
+          "52857f0398cdd5b80dc707e05585cc19297493eedc7e59056e2d8e8dc1c648e9",
+          "dd74807ec69ff87005c0bfc79360588a036cf54239c0fb793a9e64897e56ec0d"
+        ],
+        "text_sha256": "5880dbbd832030fd2bf684239f4112fc825b931f350b2b12e97e1fb85bd9dd80",
+        "solo_us": 7811.423,
+        "shared_us": 15110.925,
+        "overlap_us": 12771.72,
+        "active_decode_us": 14313.385,
+        "work_per_us": 35359.68538276215,
+        "lost_service": 0.5715363318331439
+      },
+      "32": {
+        "indices": [
+          39,
+          40
+        ],
+        "guest_sha256": [
+          "fdd6b614115b6514ba30b53f34ad5e50e8e6fa2489d2f1bb2ee5124a43edf2cd",
+          "91402fd78cb2233f4268edb7f433e0f2b71595371a398245bc9e1ad641475fda"
+        ],
+        "text_sha256": "6c9b20874a4bef6d51c25c00adc585d423dfd03ee5d782759df000850fa505b9",
+        "solo_us": 7705.859,
+        "shared_us": 15049.303,
+        "overlap_us": 12261.766,
+        "active_decode_us": 14205.294,
+        "work_per_us": 37572.503296979085,
+        "lost_service": 0.5988895889874264
+      },
+      "64": {
+        "indices": [
+          41,
+          42
+        ],
+        "guest_sha256": [
+          "b878797486b4de2d94b8676bf6989fbf9609fd96130b22069355943e8a4b9a69",
+          "184e73737abc90e79bbc4f6e743dabc38b58f0e19253d6f980f051340f19281a"
+        ],
+        "text_sha256": "98160c0ac55613a11080ad580d8aaf42f473ddb5b2c0777e1f7e1e210631ae53",
+        "solo_us": 9863.766,
+        "shared_us": 16341.271,
+        "overlap_us": 10447.969,
+        "active_decode_us": 13849.448,
+        "work_per_us": 34149.15041562483,
+        "lost_service": 0.6199774329345733
+      }
+    }
+  },
+  "pipeline_decode_loss": 0.02377791440627221
+}
