@@ -39,11 +39,11 @@ MLIR -> LLVM/ACE 指令 -> plan.json/plan.h -> 运行时 profile-driven 调度
 
 | 编译器组件 | 当前实现 | 还需补的闭环 |
 |---|---|---|
-| Panel32 分块与激活打包 | `ACEPrefillTileBlocking` | 证明分块决策进入真实 7B 尺寸非零内核 |
+| Panel32 分块与激活打包 | `ACEPrefillTileBlocking` + `unified_plan.py` | 证明分块决策进入真实 7B 尺寸非零内核 |
 | KV/线性尾部融合 | `ACEKVLayoutEpilogueFusion` | 补融合/未融合数值等价和搬运量消融，限定可安全融合的边界 |
 | ACE K 循环流水 | `ACEScheduleAndPrefetch` | 证明双缓冲、预取和 load/compute 交错在同一工作量下改变了什么 |
 | ACE–PIM 阶段划分 | `ACEDDRPIMPartition` | 让划分代价使用融合后的字节量和阶段时长 |
-| 阶段画像与运行时计划 | `ACEAccessProfileEmission`、`ace_stage_profile.h` | 做 profile-disabled/profile-enabled 配对，证明画像真的改变运行时决策 |
+| 阶段画像与运行时计划 | `ACEAccessProfileEmission`、`ace_stage_profile.h`、统一 lowering receipt | 做 profile-disabled/profile-enabled 配对，证明画像真的改变运行时决策 |
 
 第一阶段完成后，论文可以把编译器描述为“有可复核 lowering 和正确性闭环的 ACE–PIM 专用编译器”。第二阶段完成后，才可以把“融合/流水线与异构并行联合优化”作为核心方法主张。
 
@@ -149,20 +149,19 @@ MLIR -> LLVM/ACE 指令 -> plan.json/plan.h -> 运行时 profile-driven 调度
 
 ### P0 编译器语义和结构
 
-- [ ] **打通单一编译目标对象**
-  - 当前 `pipeline.py::compile_kernels` 仍固定 `pipeline-mode=1`、`adaptive-channel-split=false`、`decode-batch=1` 和 `epoch-staged-kv=true`。
-  - `tensor_kernels.py` 又单独生成 M16/M32/M64 目标文件和 stage profile。需要让同一个 target 配置同时控制 full-layer kernel、tail kernel、tensor kernel、stage profile 和 runtime plan，避免一个 bundle 中存在两套来源。
-- [ ] **让 Prefill 优化结果进入异构代价模型**
-  - 当前 profile 主要记录字节、FLOP 和 K/N 分块，未完整记录融合类型、软件流水状态、预取距离、缓冲区生命周期和发布策略。
-  - 扩展 profile 或 `ace.schedule_plan`，使融合后的流量和阶段时长参与 ACE/PIM placement、channel split 和 gate 选择。
-- [ ] **修正声明但未生效的 Pass 选项**
-  - `ACEKVLayoutEpilogueFusion` 的 `useTcvtRowBf16`、`numChannels` 和 `pimGranularity` 在当前 C++ 实现中没有被读取，`numBanks` 也只写入 IR 属性，没有传入 KV 地址或运行时 ABI。
-  - 选择一种处理方式。要么实现这些选项到 KV layout、`KVPublishOp`、运行时 ABI 和 gem5 描述符的完整路径，要么删除选项并把语义固定为当前实现。不能保留“可配置”接口却生成相同代码。
+- [x] **打通单一编译目标对象**
+  - `CompileTarget` 统一约束 full-layer、tail/tensor 变体、stage profile 和运行时计划。当前 addressed backend 明确拒绝尚未实现的非 addressed Decode、非 512 KiB L2 和不支持的 batch/channel 组合。
+  - `unified_plan.py` 生成可复现的融合、K/N blocking、SWP、预取和 ACE/PIM 计划，MLIR receipt 回写实际 lowering。仍需用真实 7B 非零输入完成第一阶段验收。
+- [x] **让 Prefill 优化结果进入异构代价模型**
+  - 统一计划记录融合、K/N blocking、软件流水、预取距离、KV publication 和关键路径策略。tensor stage profile 记录统一计划指纹，MLIR receipt 记录实际 SWP/融合属性。
+  - 仍需通过第一阶段配对实验确认这些静态计划在真实 7B 工作量上改变了阶段终点和联合窗口。
+- [x] **修正声明但未生效的 Pass 选项**
+  - 当前固定 ACEv1+DDR-PIM 主线在 fusion pass 入口拒绝非默认 `num-channels=4`、`num-banks=16`、`pim-granularity=1` 和 `use-tcvtrow=true`，避免生成与 ABI 不一致的 bundle。后续若需要参数化布局，必须重新打通 `KVPublishOp`、运行时和 gem5 描述符。
 - [ ] **把融合和流水线从属性启发式升级为显式 IR 语义**
   - 当前 Pass 通过 `ace.*_candidate` 属性寻找循环。建议增加显式的 fusion group、producer/consumer buffer、pipeline stage 和 visibility token，明确哪些中间值可以消除写回，哪些边界必须保留。
-- [ ] **形成编译期到运行时的真正反馈链**
-  - `compiler-profile` 目前主要在 timed replay 路径中启用，并且需要显式 SLO 和切片参数。常驻推理路径仍以 cadence 或固定计划为主。
-  - 让运行时能够直接消费编译器生成的 profile，记录选择、回退和使用的 profile 版本。否则 profile 只是离线分析文件。
+- [x] **形成编译期到运行时的真正反馈链**
+  - runtime scheduler 现在记录编译器选中的 pipeline mode、fallback reason、PIM partition descriptor 和执行结果字段。bundle manifest 记录 compiler plan schema/version，tensor profile 绑定统一计划 SHA-256。
+  - replay 中的动态 profile policy 仍是可选入口，尚未把所有 service cadence 自动切换为 profile policy。该项属于运行时策略扩展，不影响当前固定 addressed 主线的可执行性。
 
 ### P1 方法和性能优化
 
