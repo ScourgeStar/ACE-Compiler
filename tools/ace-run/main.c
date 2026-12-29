@@ -3,6 +3,9 @@
 #ifdef ACE_JOINT_PREFILL
 #include "ace/Runtime/ace_joint_report.h"
 #endif
+#ifdef ACE_CORUN_PREFILL
+#include "ace/Runtime/ace_corun_report.h"
+#endif
 #ifdef ACE_TENSOR_PARALLEL
 #include "tensor_kernels.h"
 #if !defined(ACE_HOST_REFERENCE) && defined(__has_include)
@@ -166,6 +169,15 @@ static int report(const ace_batch_t *batch, const ace_result_t *r) {
         }
     }
 #endif
+#ifdef ACE_CORUN_PREFILL
+    if (r->corun) {
+        printf("],\"corun\":[");
+        for (size_t i = 0; i < r->epochs; ++i) {
+            if (i) putchar(',');
+            ace_corun_report(&r->corun[i]);
+        }
+    }
+#endif
     printf("],\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64
            ",\"pim_gate_windows\":%" PRIu64 ",\"pim_gate_wait_ticks\":%" PRIu64
            ",\"selected_pipeline_mode\":%" PRIu32 ",\"schedule_fallback_reason\":%" PRIu32 "}\n",
@@ -188,7 +200,13 @@ int main(int argc, char **argv) {
     int argi = 1;
     int phase_requested = 0;
 #ifdef ACE_JOINT_PREFILL
-    unsigned joint_policy = ACE_JOINT_OFF, decode_budget = 0, budget_set = 0;
+    unsigned joint_policy = ACE_JOINT_OFF;
+#endif
+#ifdef ACE_CORUN_PREFILL
+    unsigned corun_policy = ACE_CORUN_OFF;
+#endif
+#if defined(ACE_JOINT_PREFILL) || defined(ACE_CORUN_PREFILL)
+    unsigned decode_budget = 0, budget_set = 0;
 #endif
     uint32_t slice_layers = 0;
     while (argi < argc) {
@@ -270,6 +288,21 @@ int main(int argc, char **argv) {
             else if (!strcmp(name, "tfp")) joint_policy = ACE_JOINT_TFP_ONLY;
             else return EXIT_FAILURE;
             argi += 2;
+#endif
+#ifdef ACE_CORUN_PREFILL
+        } else if (!strcmp(argv[argi], "--corun-policy") && argi + 1 < argc) {
+            const char *name = argv[argi+1];
+            if (corun_policy) return EXIT_FAILURE;
+            if (!strcmp(name, "joint")) corun_policy = ACE_CORUN_JOINT;
+            else if (!strcmp(name, "sequential")) corun_policy = ACE_CORUN_SEQUENTIAL;
+            else if (!strcmp(name, "joint_2a")) corun_policy = ACE_CORUN_2A_ONLY;
+            else if (!strcmp(name, "joint_2b")) corun_policy = ACE_CORUN_2B_ONLY;
+            else if (!strcmp(name, "corun4")) corun_policy = ACE_CORUN_FIXED_CORUN4;
+            else if (!strcmp(name, "solo8")) corun_policy = ACE_CORUN_FIXED_SOLO8;
+            else return EXIT_FAILURE;
+            argi += 2;
+#endif
+#if defined(ACE_JOINT_PREFILL) || defined(ACE_CORUN_PREFILL)
         } else if (!strcmp(argv[argi], "--decode-budget-us") && argi + 1 < argc) {
             const char *value = argv[argi+1];
             char *end;
@@ -303,14 +336,30 @@ int main(int argc, char **argv) {
         fprintf(stderr, "ace-run requires a little-endian host\n");
         return EXIT_FAILURE;
     }
+#if defined(ACE_JOINT_PREFILL) || defined(ACE_CORUN_PREFILL)
+    {
+        unsigned any_dual = 0
 #ifdef ACE_JOINT_PREFILL
-    if ((!joint_policy && budget_set) || (joint_policy && (live || phase_requested)))
-        return EXIT_FAILURE;
-    if (joint_policy) phase_requested = 1;
+            | joint_policy
+#endif
+#ifdef ACE_CORUN_PREFILL
+            | corun_policy
+#endif
+            ;
+        if ((!any_dual && budget_set) || (any_dual && (live || phase_requested)))
+            return EXIT_FAILURE;
+        if (any_dual) phase_requested = 1;
+    }
 #endif
     const ace_program_t program = {
 #ifdef ACE_JOINT_PREFILL
-        .joint_policy=joint_policy, .decode_budget_us=decode_budget,
+        .joint_policy=joint_policy,
+#endif
+#ifdef ACE_CORUN_PREFILL
+        .corun_policy=corun_policy,
+#endif
+#if defined(ACE_JOINT_PREFILL) || defined(ACE_CORUN_PREFILL)
+        .decode_budget_us=decode_budget,
 #endif
         .on_stream_finish=replay && phase_requested ? replay_phase_report : NULL,
         .cfg=model_get_model_config(), .kernels=model_get_kernel_table(),

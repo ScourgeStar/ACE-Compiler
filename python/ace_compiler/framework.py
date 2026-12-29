@@ -116,10 +116,12 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
           tensor_prefer_single_k=False, tensor_movement_timing=False, tensor_auto_plan=False,
           tensor_l2_bytes=None, tensor_align_apack=False,
           tensor_kv_fusion=True, tensor_fuse_siblings=False,
-          tensor_sw_pipeline=True, tensor_prefetch_dist=16, joint_prefill=False):
+          tensor_sw_pipeline=True, tensor_prefetch_dist=16, joint_prefill=False,
+          joint_corun=False):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
-    require(type(joint_prefill) is bool, "invalid joint Prefill flag")
+    require(type(joint_prefill) is bool and type(joint_corun) is bool
+            and not (joint_prefill and joint_corun), "invalid or conflicting joint Prefill flags")
     if joint_prefill:
         require(deployment is None and placement == "shared" and fast_runtime and
                 (tensor_parallel, ffn_tensor_parallel) == (4, 8) and cfg["qkv_bias"] and
@@ -130,6 +132,17 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
                 "joint Prefill requires explicit shared fast TP4/FFN8, QKV bias, auto blocking, "
                 "one Decode group, KV fusion and default pipelining")
         tensor_fuse_siblings = tensor_auto_plan = tensor_movement_timing = True
+    if joint_corun:
+        require(deployment is None and placement == "shared" and fast_runtime and
+                (tensor_parallel, ffn_tensor_parallel) == (4, 8) and cfg["qkv_bias"] and
+                group_size == 1 and layer_skew in (None, 0) and not decode_micro_batch
+                and not pim_lm_head and not tensor_align_apack and tensor_kv_fusion
+                and tensor_sw_pipeline and tensor_prefetch_dist == 16
+                and normalize_auto_mode(tensor_auto_plan) in (None, "balanced"),
+                "joint corun requires explicit shared fast TP4/FFN8, QKV bias, balanced blocking, "
+                "one Decode group, KV fusion and default pipelining")
+        tensor_fuse_siblings = tensor_movement_timing = True
+        tensor_auto_plan = "balanced"
     if deployment is not None:
         from .deployment import validate_deployment
         require(not pim_lm_head, "deployment owns PIM lm_head placement")
@@ -289,6 +302,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
             from .joint import compile_joint
             accel_objs.extend(compile_joint(cfg, out, ace_opt.resolve(), plan, host_cc))
             accel_flags.append("-DACE_JOINT_PREFILL=1")
+        if joint_corun:
+            from .corun_joint import compile_corun
+            accel_objs.extend(compile_corun(cfg, out, ace_opt.resolve(), plan, host_cc))
+            accel_flags.append("-DACE_CORUN_PREFILL=1")
         if "stage_profile" in plan and (norm_auto_plan or plan_overrides):
             plan["unified_schedule_plan"] = derive_post_optimization_schedule_plan(plan["stage_profile"])
         write(out / "plan.json", plan)
@@ -315,6 +332,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         from .joint import AUXILIARY, verify_joint
         manifest["joint_prefill_version"] = 1
         manifest["sha256"].update({k: digest(out/k) for k in AUXILIARY})
+    if joint_corun:
+        from .corun_joint import AUXILIARY as CORUN_AUXILIARY, verify_corun
+        manifest["corun_prefill_version"] = 1
+        manifest["sha256"].update({k: digest(out/k) for k in CORUN_AUXILIARY})
     if pim_lm_head:
         manifest["pim_lm_head"] = True
     if decode_micro_batch:
@@ -340,6 +361,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         manifest["attention_order_version"] = 1
     if joint_prefill:
         verify_joint(cfg, out, plan, manifest)
+    if joint_corun:
+        verify_corun(cfg, out, plan, manifest)
     write(out / "manifest.json", manifest)
     return dict(bundle=str(out), source=manifest["source"], model=cfg["model_name"],
                 commands_per_layer=plan["decode_commands_per_layer"])
@@ -400,6 +423,10 @@ def open_bundle(bundle):
             or "joint_catalog.h" in manifest["sha256"]):
         from .joint import verify_joint
         verify_joint(cfg, bundle, plan, manifest)
+    if ("corun_prefill" in plan or "corun_prefill_version" in manifest
+            or "corun_catalog.h" in manifest["sha256"]):
+        from .corun_joint import verify_corun
+        verify_corun(cfg, bundle, plan, manifest)
     if "placement" in plan:
         p = plan["placement"]
         require(plan_placement(cfg, p["policy"], p["replica_budget_bytes"], p["benefits"],
@@ -432,7 +459,8 @@ def apply_tensor_l2(layout, plan, private_l2):
 
 def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2,
                   placement=None, fast_runtime=False, prefill_slice_layers=0,
-                  tensor_parallel=1, prefill_threads=1, min_slice_override=0, joint_trace=False):
+                  tensor_parallel=1, prefill_threads=1, min_slice_override=0,
+                  joint_trace=False, corun_trace=False):
     require(1 <= len(requests) <= 65536 and type(slots) is int and slots > 0,
             "invalid number of requests or slots")
     require(type(decode_batch) is int and decode_batch > 0 and abi in (1, 2),
@@ -481,6 +509,9 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
     if joint_trace:
         # Upper bound on the separate per-epoch journal (C static assertion).
         host += 160 * sum(slices*((len(r["prompt"])+63)//64) + r["max_new_tokens"]-1
+                          for r in requests)
+    if corun_trace:
+        host += 192 * sum(slices*((len(r["prompt"])+63)//64) + r["max_new_tokens"]-1
                           for r in requests)
     if capture:
         host += sum(4*v*r["max_new_tokens"] + history for r in requests)
@@ -594,6 +625,9 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
     if layout.get("joint_policy") and policy == "cross":
         args[0:0] = ["--joint-policy", layout["joint_policy"],
                      "--decode-budget-us", str(layout["decode_budget_us"])]
+    if layout.get("corun_policy") and policy == "cross":
+        args[0:0] = ["--corun-policy", layout["corun_policy"],
+                     "--decode-budget-us", str(layout["decode_budget_us"])]
     if layout.get("prefill_threads", 1) > 1:
         args[0:0] = ["--prefill-threads", str(layout["prefill_threads"])]
     if layout.get("prefill_slice_layers"):
@@ -673,7 +707,8 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
     require(len(rows) == 1, "missing or duplicate execution record")
     execution = json.loads(rows[0])
     phases = [line.removeprefix("ACE_PHASE_JSON ") for line in lines if line.startswith("ACE_PHASE_JSON ")]
-    require(len(phases) == int(replay and ("pim_phase_aware" in layout or "joint_policy" in layout)),
+    require(len(phases) == int(replay and ("pim_phase_aware" in layout or "joint_policy" in layout
+                                           or "corun_policy" in layout)),
             "unexpected phase record count")
     if phases:
         counters = json.loads(phases[0])
@@ -791,7 +826,9 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False, *, b
     cursor = admitted = current = begin = 0
     dispatch = DispatchAudit(plan, layout)
     from .joint import JointAudit
+    from .corun_joint import CorunAudit
     joint = JointAudit(bundle, plan, layout, serial, g, len(batches))
+    corun = CorunAudit(bundle, plan, layout, serial, g, len(batches))
     layers = plan["layers"]
     for ordinal, ((epoch, p, d, valid), batch, observed) in enumerate(zip(g["events"], batches, ranges)):
         due = last + 1
@@ -840,11 +877,16 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False, *, b
             steps += 1
         peak = max(peak, len(batch))
         kv_sum = sum(pre[i] + count[i] - 1 for i in batch)
-        do_serial = (joint.epoch(dispatch, valid, pos, begin, end, batch, kv_sum) if joint.policy else
-                     serial_epoch(plan, int(serial), begin, valid, batch, kv_sum,
-                                  decode_thread=bool(layout.get("decode_thread")), end=end))
+        corun_ko = None
+        if corun.policy:
+            do_serial, corun_ko = corun.epoch(dispatch, valid, pos, begin, end, batch, kv_sum)
+        elif joint.policy:
+            do_serial = joint.epoch(dispatch, valid, pos, begin, end, batch, kv_sum)
+        else:
+            do_serial = serial_epoch(plan, int(serial), begin, valid, batch, kv_sum,
+                                     decode_thread=bool(layout.get("decode_thread")), end=end)
         if not do_serial:
-            dispatch.paired_epoch(ordinal, begin, end, pos=pos, count=len(batch))
+            dispatch.paired_epoch(ordinal, begin, end, pos=pos, count=len(batch), k_ovlp=corun_ko)
             pairs += 1
             paired_decodes += len(batch)
         begin = 0 if end == layers else end
@@ -853,6 +895,7 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False, *, b
                 del active[slots[i]]
     require(not active and count == lengths, "queue did not drain")
     joint.finish()
+    corun.finish()
     dispatch.check(g)
     if layout.get("fast_runtime"):
         exp_cmds = ring_command_count(plan, layout, batches, len(inputs))
@@ -990,7 +1033,17 @@ def check_device(directory, cfg, results, requests, execution, layout):
                 active = dispatch["active_threads"]
                 ffn_active = dispatch.get("ffn_active_threads", active)
                 require(max(active, ffn_active) <= len(per_core), "tensor grid exceeds simulated cores")
-                if ffn_active == active:
+                if "corun" in execution:
+                    c4 = execution["corun"][i]["corun4_layers"]
+                    s8 = execution["corun"][i]["solo8_layers"]
+                    require(c4 + s8 == end - begin, "corun layer split mismatch")
+                    for core in range(4):
+                        per_core[core] += m * c4 * matrices // (512 * 4)
+                    for core in range(active):
+                        per_core[core] += m * s8 * attn_matrices // (512 * active)
+                    for core in range(ffn_active):
+                        per_core[core] += m * s8 * ffn_matrices // (512 * ffn_active)
+                elif ffn_active == active:
                     for core in range(active):
                         per_core[core] += m * (end-begin) * matrices // (512 * active)
                 else:
@@ -1077,9 +1130,10 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         pim_cacheable_io=False, num_cores=1, private_l2=False,
         prefill_threads=1, decode_thread=False, fast_zero_weights=False, prefill_slice_layers=0,
         attention_order="fused", stable_argv=False, pim_phase_aware=None,
-        joint_policy=None, decode_budget_us=0):
+        joint_policy=None, corun_policy=None, decode_budget_us=0):
     """Run new requests without rebuilding the kernels or changing the bundle."""
     require(engine in ("sde", "gem5", "host") and policy in ("cross", "serial", "adaptive"), "invalid execution mode")
+    require(not (joint_policy and corun_policy), "cannot combine --joint-policy and --corun-policy")
     require(0 < max_ticks < 2**64, "invalid simulation tick limit")
     require(not pim_detail or engine == "gem5", "detailed PIM requires gem5")
     bundle, out = bundle.resolve(), out.resolve()
@@ -1097,7 +1151,9 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     layout = prepare_batch(cfg, requests, slots, verify, decode_batch, memory_gib, manifest["abi"],
                            tensor_parallel=tp, prefill_threads=prefill_threads,
                            placement=plan.get("placement"), fast_runtime=fast_rt,
-                           prefill_slice_layers=prefill_slice_layers, joint_trace=joint_policy is not None)
+                           prefill_slice_layers=prefill_slice_layers,
+                           joint_trace=joint_policy is not None,
+                           corun_trace=corun_policy is not None)
     apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
     apply_head_layout(layout, cfg, manifest, memory_gib)
     if "decode_micro_batch" in plan:
@@ -1134,8 +1190,12 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         require(layout["doorbell_va"] == WIDE_DOORBELL or
                 (layout["doorbell_va"] == 0x80000000 and layout["host_estimate_bytes"] < 2**31),
                 "guest heap may overlap the old MMIO region, rebuild the model bundle")
-    from .joint import configure
-    configure(layout, plan, engine, policy, joint_policy, decode_budget_us)
+    if corun_policy is not None:
+        from .corun_joint import configure as configure_corun
+        configure_corun(layout, plan, engine, policy, corun_policy, decode_budget_us)
+    else:
+        from .joint import configure
+        configure(layout, plan, engine, policy, joint_policy, decode_budget_us)
     out.mkdir(parents=True)
     write(out / "requests.json", requests)
     report = dict(abi=manifest["abi"], model=cfg["model_name"], source=manifest["source"],
@@ -1164,6 +1224,7 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
             report["simulator_sha256"] = digest(simulator)
             report["max_ticks"] = max_ticks
     reference = None
+    reference_results = None
     mode_map = {"cross": 0, "serial": 1, "adaptive": 2}
     for backend, mode in runs:
         case = out / f"{backend}-{mode}"
@@ -1177,13 +1238,15 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         write(case / "execution.json", metrics)
         if reference is None:
             reference = digest(actual)
+            reference_results = results
             if verify:
-                oracle_script = "tests/framework/oracle_hybrid.py" if ffn_tp != tp else "tests/framework/oracle.py"
+                eff_oracle_ftp = 4 if (corun_policy == "corun4" and mode == "cross") else ffn_tp
+                oracle_script = "tests/framework/oracle_hybrid.py" if eff_oracle_ftp != tp else "tests/framework/oracle.py"
                 command = [sys.executable, "-B", ROOT / oracle_script,
                            "--config", bundle / "config.json", "--weights", bundle / "weights.bin",
                            "--actual", actual, "--tensor-parallel", str(tp)]
-                if ffn_tp != tp:
-                    command.extend(["--ffn-tensor-parallel", str(ffn_tp)])
+                if eff_oracle_ftp != tp:
+                    command.extend(["--ffn-tensor-parallel", str(eff_oracle_ftp)])
                 checked = subprocess.run(command, stdout=subprocess.PIPE, text=True)
                 (out / "oracle.json").write_text(checked.stdout, encoding="utf-8")
                 require(checked.returncode == 0, f"independent model check failed, see {out/'oracle.json'}")
@@ -1193,10 +1256,27 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
                                        ("atol", "max_abs_logits", "max_abs_kv", "greedy_match")}
                 if tp > 1:
                     report["reference"]["tensor_parallel"] = tp
-                    if ffn_tp != tp:
-                        report["reference"]["ffn_tensor_parallel"] = ffn_tp
-                    report["unsplit_reference"] = {key: oracle["unsplit_reference"][key] for key in
-                                                   ("atol", "max_abs_logits", "max_abs_kv", "greedy_match", "passed")}
+                    if eff_oracle_ftp != tp:
+                        report["reference"]["ffn_tensor_parallel"] = eff_oracle_ftp
+                    elif "unsplit_reference" in oracle:
+                        report["reference"]["ffn_tensor_parallel"] = tp
+                    if "unsplit_reference" in oracle:
+                        report["unsplit_reference"] = {key: oracle["unsplit_reference"][key] for key in
+                                                       ("atol", "max_abs_logits", "max_abs_kv", "greedy_match", "passed")}
+        elif verify and corun_policy in ("corun4", "joint", "joint_2b"):
+            # CORUN4 uses 4-way FP32 K-reduction on Down while serial SOLO8 uses 8-way.
+            # Greedy token sequences and valid KV lengths must match identically, and
+            # the serial run must also pass the independent NumPy reference.
+            require(results == reference_results,
+                    f"{backend}/{mode} token sequence disagrees with the reference run")
+            ser_cmd = [sys.executable, "-B", ROOT / "tests/framework/oracle_hybrid.py",
+                       "--config", bundle / "config.json", "--weights", bundle / "weights.bin",
+                       "--actual", actual, "--tensor-parallel", str(tp),
+                       "--ffn-tensor-parallel", str(ffn_tp)]
+            ser_chk = subprocess.run(ser_cmd, stdout=subprocess.PIPE, text=True)
+            (out / "oracle_serial.json").write_text(ser_chk.stdout, encoding="utf-8")
+            require(ser_chk.returncode == 0 and read(out / "oracle_serial.json")["passed"],
+                    f"{backend}/{mode} failed independent NumPy check")
         else:
             require(digest(actual) == reference, f"{backend}/{mode} disagrees with the reference run")
         if backend == engine and mode == policy:

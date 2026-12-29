@@ -41,6 +41,8 @@ def main():
                                help="disable in-tile Bias/Residual and V BF16 fusion for a tensor-parallel ablation")
     compile_model.add_argument("--joint-prefill", action="store_true",
                                help="compile TF and TFP into one calibrated shared 7B TP4/FFN8 bundle")
+    compile_model.add_argument("--joint-corun", action="store_true",
+                               help="compile CORUN4 (TP4/FFN4) and SOLO8 (TP4/FFN8) into one 2A+2B bundle")
     compile_model.add_argument("--tensor-fuse-siblings", action="store_true",
                                help="enable intra-Kb shared-aPack fusion across Q+K+V and Gate+Up")
     compile_model.add_argument("--no-tensor-sw-pipeline", action="store_true",
@@ -64,6 +66,15 @@ def main():
     window.add_argument("--kv-before", type=int, nargs="+", required=True,
                         help="rows per Decode request before appending the current token")
     window.add_argument("--decode-budget-us", type=int, default=0)
+    cwindow = actions.add_parser("corun-plan", help="explain 2A+2B corun kernel and gate choices for one paired window")
+    cwindow.add_argument("--bundle", type=Path, required=True)
+    cwindow.add_argument("--rows", type=int, required=True, help="valid prompt rows in this chunk")
+    cwindow.add_argument("--pos", type=int, required=True, help="previously committed prompt rows")
+    cwindow.add_argument("--prefill-layers", type=int, required=True)
+    cwindow.add_argument("--decode-layers", type=int, required=True)
+    cwindow.add_argument("--kv-before", type=int, nargs="+", required=True,
+                         help="rows per Decode request before appending the current token")
+    cwindow.add_argument("--decode-budget-us", type=int, default=0)
     audit = actions.add_parser("verify-tensor", help="verify a retained automatic or aligned tensor build")
     audit.add_argument("--bundle", type=Path, required=True)
     audit.add_argument("--result", type=Path, help="also check saved dispatch and gem5 ROI counters if present")
@@ -186,6 +197,9 @@ def main():
     for command in (execute, timed):
         command.add_argument("--joint-policy", choices=("joint", "sequential", "tf", "tfp"),
                              help="choose a Prefill kernel and execution mode per queue epoch")
+        command.add_argument("--corun-policy",
+                             choices=("joint", "sequential", "joint_2a", "joint_2b", "corun4", "solo8"),
+                             help="choose a 2A+2B Prefill concurrency kernel and Host/PIM gate per epoch")
         command.add_argument("--decode-budget-us", type=int, default=0,
                              help="predicted Decode worker budget per epoch, 0 disables filtering")
         command.add_argument("--fast-zero-weights", action="store_true",
@@ -274,6 +288,10 @@ def main():
             from .joint import explain
             response = explain(a.bundle, a.rows, a.pos, a.prefill_layers, a.decode_layers,
                                a.kv_before, a.decode_budget_us)
+        elif a.action == "corun-plan":
+            from .corun_joint import explain as explain_corun
+            response = explain_corun(a.bundle, a.rows, a.pos, a.prefill_layers, a.decode_layers,
+                                     a.kv_before, a.decode_budget_us)
         elif a.action == "tensor-plan":
             from .tensor_schedule import explain_tensor_plan
             response = explain_tensor_plan(normalize_config(read(a.config)), a.tensor_parallel,
@@ -302,7 +320,8 @@ def main():
                              tensor_kv_fusion=not a.no_tensor_kv_fusion,
                              tensor_fuse_siblings=a.tensor_fuse_siblings,
                              tensor_sw_pipeline=not a.no_tensor_sw_pipeline,
-                             joint_prefill=a.joint_prefill)
+                             joint_prefill=a.joint_prefill,
+                             joint_corun=a.joint_corun)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
             if a.pim_lm_head and (a.placement != "shared" or not a.fast_runtime or cfg["vocab_size"] % 32):
@@ -355,7 +374,8 @@ def main():
                              prefill_slice_layers=a.prefill_slice_layers)
         else:
             options = dict(slots=a.slots, policy=a.policy, decode_batch=a.decode_batch,
-                           joint_policy=a.joint_policy, decode_budget_us=a.decode_budget_us,
+                           joint_policy=a.joint_policy, corun_policy=a.corun_policy,
+                           decode_budget_us=a.decode_budget_us,
                            fast_zero_weights=a.fast_zero_weights,
                            attention_order=a.attention_order, pim_phase_aware=a.pim_phase_aware,
                            prefill_slice_layers=a.prefill_slice_layers, prefill_threads=a.prefill_threads,

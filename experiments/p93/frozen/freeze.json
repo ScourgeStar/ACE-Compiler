@@ -1,0 +1,4646 @@
+{
+  "version": 1,
+  "source_commit": "dfc07763d12bf15d0ece856958d57426f3addf0e",
+  "script_sha256": "ec74b13651759086502dbeb7d29829d58eaa0a9be9c77d7042e5c9fd3ce7e3aa",
+  "bundle_sha256": "2587e0013457d34fcc6f47cf98f235cc398453a089aff0f5b9be37182ccbc06b",
+  "bundle_path": "/home/hlx/workspace/ACE/.scratch_p93/sde_verify/t02",
+  "ace_opt_sha256": "a398c2b4205836338d7b2b9c70635aea837ae5d16df98b882f1c0395f8f09bec",
+  "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+  "calibration_sha256": "017b97b0c5f7f64e812c5f43fcd54548fbdfc64fccac880df1043c84814e6eec",
+  "functional": {
+    "corun4": {
+      "audit": {
+        "engine": "sde",
+        "result_sha256": "20b9201c8fec8e1f01c24a603cba7d3ac32e27ef59d8c9e4ed65c6dce384f177",
+        "epochs": 3,
+        "graph_events": 268,
+        "expected_prefill": {
+          "totals": {
+            "matrix_op": 50978816,
+            "pack_matrix_mov": 369600,
+            "output_matrix_mov": 1465536,
+            "preload_matrix_mov": 913408,
+            "release_matrix_mov": 48,
+            "matrix_mov": 2748592
+          },
+          "per_core": {
+            "matrix_op": [
+              12744704,
+              12744704,
+              12744704,
+              12744704,
+              0,
+              0,
+              0,
+              0
+            ],
+            "matrix_mov": [
+              687148,
+              687148,
+              687148,
+              687148,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "counters_checked": false
+      },
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 1.6689300537109375e-06,
+        "max_abs_kv": 0.0,
+        "greedy_match": true,
+        "tensor_parallel": 4,
+        "ffn_tensor_parallel": 4
+      },
+      "unsplit": {
+        "atol": 0.01,
+        "max_abs_logits": 0.00013512372970581055,
+        "max_abs_kv": 0.0,
+        "greedy_match": true,
+        "passed": true
+      },
+      "output_sha256": "f4a95d1aa8bfb5079c7d31f30517bd5f620823e02478760e8fa463090299425f",
+      "requests_sha256": "90afea5669c1d8c591a9157e895340de4c0c7aea877c89b930f55a7bf23bab5d"
+    },
+    "solo8": {
+      "audit": {
+        "engine": "sde",
+        "result_sha256": "dff559ab804f3ff846409f4b66b6b4368097348b14dda395663cfb5dca85ad47",
+        "epochs": 3,
+        "graph_events": 268,
+        "expected_prefill": {
+          "totals": {
+            "matrix_op": 50978816,
+            "pack_matrix_mov": 473088,
+            "output_matrix_mov": 1456832,
+            "preload_matrix_mov": 804864,
+            "release_matrix_mov": 88,
+            "matrix_mov": 2734872
+          },
+          "per_core": {
+            "matrix_op": [
+              6487040,
+              6487040,
+              6487040,
+              6487040,
+              6257664,
+              6257664,
+              6257664,
+              6257664
+            ],
+            "matrix_mov": [
+              348450,
+              348450,
+              348450,
+              348450,
+              335268,
+              335268,
+              335268,
+              335268
+            ]
+          }
+        },
+        "counters_checked": false
+      },
+      "reference": {
+        "atol": 0.01,
+        "max_abs_logits": 1.6689300537109375e-06,
+        "max_abs_kv": 0.0,
+        "greedy_match": true,
+        "tensor_parallel": 4,
+        "ffn_tensor_parallel": 8
+      },
+      "unsplit": {
+        "atol": 0.01,
+        "max_abs_logits": 0.00018668174743652344,
+        "max_abs_kv": 0.0,
+        "greedy_match": true,
+        "passed": true
+      },
+      "output_sha256": "1a56df4da56b7c32e4628450a8f852eef6f95dd1e4dfdcf5082c3419fbe28fb2",
+      "requests_sha256": "90afea5669c1d8c591a9157e895340de4c0c7aea877c89b930f55a7bf23bab5d"
+    }
+  },
+  "cases": [
+    {
+      "index": 0,
+      "name": "00_w1_p92_protect_m16_50ms_sequential",
+      "window_id": "w1_p92_protect_m16_50ms",
+      "policy": "sequential",
+      "window": {
+        "rows": 13,
+        "pos": 64,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 50000
+      },
+      "args": [
+        "corun02",
+        "13",
+        "2",
+        "1536",
+        "64",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "50000",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 1,
+      "name": "01_w1_p92_protect_m16_50ms_joint",
+      "window_id": "w1_p92_protect_m16_50ms",
+      "policy": "joint",
+      "window": {
+        "rows": 13,
+        "pos": 64,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 50000
+      },
+      "args": [
+        "corun01",
+        "13",
+        "2",
+        "1536",
+        "64",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "50000",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 2,
+      "name": "02_w2_p92_transfer_m16_0ms_sequential",
+      "window_id": "w2_p92_transfer_m16_0ms",
+      "policy": "sequential",
+      "window": {
+        "rows": 13,
+        "pos": 64,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 0
+      },
+      "args": [
+        "corun02",
+        "13",
+        "2",
+        "1536",
+        "64",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "0",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 3,
+      "name": "03_w2_p92_transfer_m16_0ms_joint",
+      "window_id": "w2_p92_transfer_m16_0ms",
+      "policy": "joint",
+      "window": {
+        "rows": 13,
+        "pos": 64,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 0
+      },
+      "args": [
+        "corun01",
+        "13",
+        "2",
+        "1536",
+        "64",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "0",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 4,
+      "name": "04_w3a_synergy_m32_50800us_sequential",
+      "window_id": "w3a_synergy_m32_50800us",
+      "policy": "sequential",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 50800
+      },
+      "args": [
+        "corun02",
+        "32",
+        "2",
+        "1536",
+        "128",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "50800",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 5,
+      "name": "05_w3a_synergy_m32_50800us_joint",
+      "window_id": "w3a_synergy_m32_50800us",
+      "policy": "joint",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 50800
+      },
+      "args": [
+        "corun01",
+        "32",
+        "2",
+        "1536",
+        "128",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "50800",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 6,
+      "name": "06_w3b_handover_m32_52500us_sequential",
+      "window_id": "w3b_handover_m32_52500us",
+      "policy": "sequential",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 52500
+      },
+      "args": [
+        "corun02",
+        "32",
+        "2",
+        "1536",
+        "128",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "52500",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 7,
+      "name": "07_w3b_handover_m32_52500us_joint_2a",
+      "window_id": "w3b_handover_m32_52500us",
+      "policy": "joint_2a",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 52500
+      },
+      "args": [
+        "corun03",
+        "32",
+        "2",
+        "1536",
+        "128",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "52500",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 8,
+      "name": "08_w3b_handover_m32_52500us_joint",
+      "window_id": "w3b_handover_m32_52500us",
+      "policy": "joint",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 52500
+      },
+      "args": [
+        "corun01",
+        "32",
+        "2",
+        "1536",
+        "128",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "52500",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 9,
+      "name": "09_w4_fullchunk_m64_53000us_sequential",
+      "window_id": "w4_fullchunk_m64_53000us",
+      "policy": "sequential",
+      "window": {
+        "rows": 64,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 53000
+      },
+      "args": [
+        "corun02",
+        "64",
+        "2",
+        "1536",
+        "128",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "53000",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    },
+    {
+      "index": 10,
+      "name": "10_w4_fullchunk_m64_53000us_joint",
+      "window_id": "w4_fullchunk_m64_53000us",
+      "policy": "joint",
+      "window": {
+        "rows": 64,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 53000
+      },
+      "args": [
+        "corun01",
+        "64",
+        "2",
+        "1536",
+        "128",
+        "8",
+        "1",
+        "fused",
+        "1",
+        "15032385536",
+        "53000",
+        "24",
+        "4",
+        "28",
+        "1024,1536"
+      ]
+    }
+  ],
+  "predictions": {
+    "00_w1_p92_protect_m16_50ms_sequential": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 2,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "selected": {
+        "kernel": 1,
+        "mode": 0,
+        "k_ovlp": 0,
+        "handover": 0,
+        "feasible": 1,
+        "roi_us": 81560.73385367852,
+        "decode_us": 45873.04,
+        "host_gate_wait_us": 0
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 91735.01785367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 76867.08929660615,
+          "decode_us": 50101.318906347275,
+          "host_gate_wait_us": 19836.755105480042
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 81560.73385367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 76612.60027147582,
+          "decode_us": 49846.82988121694,
+          "host_gate_wait_us": 28742.721936793598
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 71664.46668927315,
+          "decode_us": 53820.61976243388,
+          "host_gate_wait_us": 11612.403873587196
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "01_w1_p92_protect_m16_50ms_joint": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 1,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "selected": {
+        "kernel": 1,
+        "mode": 3,
+        "k_ovlp": 1,
+        "handover": 1,
+        "feasible": 1,
+        "roi_us": 76612.60027147582,
+        "decode_us": 49846.82988121694,
+        "host_gate_wait_us": 28742.721936793598
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 91735.01785367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 76867.08929660615,
+          "decode_us": 50101.318906347275,
+          "host_gate_wait_us": 19836.755105480042
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 81560.73385367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 76612.60027147582,
+          "decode_us": 49846.82988121694,
+          "host_gate_wait_us": 28742.721936793598
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 71664.46668927315,
+          "decode_us": 53820.61976243388,
+          "host_gate_wait_us": 11612.403873587196
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "02_w2_p92_transfer_m16_0ms_sequential": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 2,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "selected": {
+        "kernel": 1,
+        "mode": 1,
+        "k_ovlp": 4,
+        "handover": 1,
+        "feasible": 1,
+        "roi_us": 68286.15199800611,
+        "decode_us": 56506.55349827285,
+        "host_gate_wait_us": 0
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 91735.01785367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 76867.08929660615,
+          "decode_us": 50101.318906347275,
+          "host_gate_wait_us": 19836.755105480042
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 81560.73385367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 76612.60027147582,
+          "decode_us": 49846.82988121694,
+          "host_gate_wait_us": 28742.721936793598
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 71664.46668927315,
+          "decode_us": 53820.61976243388,
+          "host_gate_wait_us": 11612.403873587196
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "03_w2_p92_transfer_m16_0ms_joint": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 1,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "selected": {
+        "kernel": 1,
+        "mode": 1,
+        "k_ovlp": 4,
+        "handover": 1,
+        "feasible": 1,
+        "roi_us": 68286.15199800611,
+        "decode_us": 56506.55349827285,
+        "host_gate_wait_us": 0
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 91735.01785367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 76867.08929660615,
+          "decode_us": 50101.318906347275,
+          "host_gate_wait_us": 19836.755105480042
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 73878.69856003183,
+          "decode_us": 53318.7471191852,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 81560.73385367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 76612.60027147582,
+          "decode_us": 49846.82988121694,
+          "host_gate_wait_us": 28742.721936793598
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 71664.46668927315,
+          "decode_us": 53820.61976243388,
+          "host_gate_wait_us": 11612.403873587196
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "04_w3a_synergy_m32_50800us_sequential": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 2,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "selected": {
+        "kernel": 1,
+        "mode": 0,
+        "k_ovlp": 0,
+        "handover": 0,
+        "feasible": 1,
+        "roi_us": 88855.12074752472,
+        "decode_us": 45873.04,
+        "host_gate_wait_us": 0
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 103599.44149504945,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82644.41255884581,
+          "decode_us": 50407.85199820226,
+          "host_gate_wait_us": 12479.061642356588
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 89019.53977877845,
+          "decode_us": 82141.09196812841,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 88855.12074752472,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 83161.60285816473,
+          "decode_us": 50925.042297521184,
+          "host_gate_wait_us": 25434.86968941418
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 77468.08496880473,
+          "decode_us": 55977.04459504236,
+          "host_gate_wait_us": 4996.699378828354
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75739.67534229747,
+          "decode_us": 72100.63752254154,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "05_w3a_synergy_m32_50800us_joint": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 1,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "f9196f5df859cf61861c1216cbb14d875beb6aa5a9b94d05932e90f2a309ee2b",
+      "selected": {
+        "kernel": 0,
+        "mode": 3,
+        "k_ovlp": 1,
+        "handover": 1,
+        "feasible": 1,
+        "roi_us": 82644.41255884581,
+        "decode_us": 50407.85199820226,
+        "host_gate_wait_us": 12479.061642356588
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 103599.44149504945,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82644.41255884581,
+          "decode_us": 50407.85199820226,
+          "host_gate_wait_us": 12479.061642356588
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 89019.53977877845,
+          "decode_us": 82141.09196812841,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 88855.12074752472,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 83161.60285816473,
+          "decode_us": 50925.042297521184,
+          "host_gate_wait_us": 25434.86968941418
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 77468.08496880473,
+          "decode_us": 55977.04459504236,
+          "host_gate_wait_us": 4996.699378828354
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75739.67534229747,
+          "decode_us": 72100.63752254154,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "06_w3b_handover_m32_52500us_sequential": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 2,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "selected": {
+        "kernel": 1,
+        "mode": 0,
+        "k_ovlp": 0,
+        "handover": 0,
+        "feasible": 1,
+        "roi_us": 88855.12074752472,
+        "decode_us": 45873.04,
+        "host_gate_wait_us": 0
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 103599.44149504945,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82644.41255884581,
+          "decode_us": 50407.85199820226,
+          "host_gate_wait_us": 12479.061642356588
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 89019.53977877845,
+          "decode_us": 82141.09196812841,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 88855.12074752472,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 83161.60285816473,
+          "decode_us": 50925.042297521184,
+          "host_gate_wait_us": 25434.86968941418
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 77468.08496880473,
+          "decode_us": 55977.04459504236,
+          "host_gate_wait_us": 4996.699378828354
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75739.67534229747,
+          "decode_us": 72100.63752254154,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "07_w3b_handover_m32_52500us_joint_2a": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 3,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "selected": {
+        "kernel": 1,
+        "mode": 3,
+        "k_ovlp": 1,
+        "handover": 1,
+        "feasible": 1,
+        "roi_us": 83161.60285816473,
+        "decode_us": 50925.042297521184,
+        "host_gate_wait_us": 25434.86968941418
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 103599.44149504945,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82644.41255884581,
+          "decode_us": 50407.85199820226,
+          "host_gate_wait_us": 12479.061642356588
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 89019.53977877845,
+          "decode_us": 82141.09196812841,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 88855.12074752472,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 83161.60285816473,
+          "decode_us": 50925.042297521184,
+          "host_gate_wait_us": 25434.86968941418
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 77468.08496880473,
+          "decode_us": 55977.04459504236,
+          "host_gate_wait_us": 4996.699378828354
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75739.67534229747,
+          "decode_us": 72100.63752254154,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "08_w3b_handover_m32_52500us_joint": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 1,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "f9196f5df859cf61861c1216cbb14d875beb6aa5a9b94d05932e90f2a309ee2b",
+      "selected": {
+        "kernel": 0,
+        "mode": 1,
+        "k_ovlp": 4,
+        "handover": 1,
+        "feasible": 1,
+        "roi_us": 82397.30131885511,
+        "decode_us": 52057.15197057383,
+        "host_gate_wait_us": 0
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 103599.44149504945,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82644.41255884581,
+          "decode_us": 50407.85199820226,
+          "host_gate_wait_us": 12479.061642356588
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 89019.53977877845,
+          "decode_us": 82141.09196812841,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 88855.12074752472,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 83161.60285816473,
+          "decode_us": 50925.042297521184,
+          "host_gate_wait_us": 25434.86968941418
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 77468.08496880473,
+          "decode_us": 55977.04459504236,
+          "host_gate_wait_us": 4996.699378828354
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75931.3364842094,
+          "decode_us": 57162.53743458957,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 75739.67534229747,
+          "decode_us": 72100.63752254154,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "09_w4_fullchunk_m64_53000us_sequential": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 2,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "selected": {
+        "kernel": 1,
+        "mode": 0,
+        "k_ovlp": 0,
+        "handover": 0,
+        "feasible": 1,
+        "roi_us": 102926.53749504947,
+        "decode_us": 45873.04,
+        "host_gate_wait_us": 0
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 139685.59899009892,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 101701.21425103903,
+          "decode_us": 52459.391595728215,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 101701.21425103903,
+          "decode_us": 52459.391595728215,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 101701.21425103903,
+          "decode_us": 52459.391595728215,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 101701.21425103903,
+          "decode_us": 52459.391595728215,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 118231.84256543154,
+          "decode_us": 98679.62193272001,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 102926.53749504947,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 95168.15783236487,
+          "decode_us": 52378.03471107778,
+          "host_gate_wait_us": 16299.85500999253
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 90695.13738695592,
+          "decode_us": 55904.6990629732,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 90695.13738695592,
+          "decode_us": 55904.6990629732,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 90695.13738695592,
+          "decode_us": 55904.6990629732,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 89818.0406085746,
+          "decode_us": 84422.44691258826,
+          "host_gate_wait_us": 0
+        }
+      ]
+    },
+    "10_w4_fullchunk_m64_53000us_joint": {
+      "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+      "policy": 1,
+      "fallback": 0,
+      "solo_kernel": 1,
+      "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "selected": {
+        "kernel": 1,
+        "mode": 3,
+        "k_ovlp": 1,
+        "handover": 1,
+        "feasible": 1,
+        "roi_us": 95168.15783236487,
+        "decode_us": 52378.03471107778,
+        "host_gate_wait_us": 16299.85500999253
+      },
+      "options": [
+        {
+          "kernel": 0,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 139685.59899009892,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 101701.21425103903,
+          "decode_us": 52459.391595728215,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 101701.21425103903,
+          "decode_us": 52459.391595728215,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 101701.21425103903,
+          "decode_us": 52459.391595728215,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 101701.21425103903,
+          "decode_us": 52459.391595728215,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 0,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 118231.84256543154,
+          "decode_us": 98679.62193272001,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 102926.53749504947,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 95168.15783236487,
+          "decode_us": 52378.03471107778,
+          "host_gate_wait_us": 16299.85500999253
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 2,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 90695.13738695592,
+          "decode_us": 55904.6990629732,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 3,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 90695.13738695592,
+          "decode_us": 55904.6990629732,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 90695.13738695592,
+          "decode_us": 55904.6990629732,
+          "host_gate_wait_us": 0
+        },
+        {
+          "kernel": 1,
+          "mode": 2,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 0,
+          "roi_us": 89818.0406085746,
+          "decode_us": 84422.44691258826,
+          "host_gate_wait_us": 0
+        }
+      ]
+    }
+  },
+  "all_policy_predictions": {
+    "w1_p92_protect_m16_50ms": {
+      "sequential": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 2,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 81560.73385367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 91735.01785367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 76867.08929660615,
+            "decode_us": 50101.318906347275,
+            "host_gate_wait_us": 19836.755105480042
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 81560.73385367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76612.60027147582,
+            "decode_us": 49846.82988121694,
+            "host_gate_wait_us": 28742.721936793598
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 71664.46668927315,
+            "decode_us": 53820.61976243388,
+            "host_gate_wait_us": 11612.403873587196
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2a": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 3,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 76612.60027147582,
+          "decode_us": 49846.82988121694,
+          "host_gate_wait_us": 28742.721936793598
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 91735.01785367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 76867.08929660615,
+            "decode_us": 50101.318906347275,
+            "host_gate_wait_us": 19836.755105480042
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 81560.73385367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76612.60027147582,
+            "decode_us": 49846.82988121694,
+            "host_gate_wait_us": 28742.721936793598
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 71664.46668927315,
+            "decode_us": 53820.61976243388,
+            "host_gate_wait_us": 11612.403873587196
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2b": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 4,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 81560.73385367852,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 91735.01785367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 76867.08929660615,
+            "decode_us": 50101.318906347275,
+            "host_gate_wait_us": 19836.755105480042
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 81560.73385367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76612.60027147582,
+            "decode_us": 49846.82988121694,
+            "host_gate_wait_us": 28742.721936793598
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 71664.46668927315,
+            "decode_us": 53820.61976243388,
+            "host_gate_wait_us": 11612.403873587196
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 1,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 76612.60027147582,
+          "decode_us": 49846.82988121694,
+          "host_gate_wait_us": 28742.721936793598
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 91735.01785367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 76867.08929660615,
+            "decode_us": 50101.318906347275,
+            "host_gate_wait_us": 19836.755105480042
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 81560.73385367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76612.60027147582,
+            "decode_us": 49846.82988121694,
+            "host_gate_wait_us": 28742.721936793598
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 71664.46668927315,
+            "decode_us": 53820.61976243388,
+            "host_gate_wait_us": 11612.403873587196
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          }
+        ]
+      }
+    },
+    "w2_p92_transfer_m16_0ms": {
+      "sequential": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 2,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 91735.01785367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76867.08929660615,
+            "decode_us": 50101.318906347275,
+            "host_gate_wait_us": 19836.755105480042
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 81560.73385367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76612.60027147582,
+            "decode_us": 49846.82988121694,
+            "host_gate_wait_us": 28742.721936793598
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 71664.46668927315,
+            "decode_us": 53820.61976243388,
+            "host_gate_wait_us": 11612.403873587196
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2a": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 3,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 91735.01785367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76867.08929660615,
+            "decode_us": 50101.318906347275,
+            "host_gate_wait_us": 19836.755105480042
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 81560.73385367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76612.60027147582,
+            "decode_us": 49846.82988121694,
+            "host_gate_wait_us": 28742.721936793598
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 71664.46668927315,
+            "decode_us": 53820.61976243388,
+            "host_gate_wait_us": 11612.403873587196
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2b": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 4,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 91735.01785367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76867.08929660615,
+            "decode_us": 50101.318906347275,
+            "host_gate_wait_us": 19836.755105480042
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 81560.73385367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76612.60027147582,
+            "decode_us": 49846.82988121694,
+            "host_gate_wait_us": 28742.721936793598
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 71664.46668927315,
+            "decode_us": 53820.61976243388,
+            "host_gate_wait_us": 11612.403873587196
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 1,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 68286.15199800611,
+          "decode_us": 56506.55349827285,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 91735.01785367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76867.08929660615,
+            "decode_us": 50101.318906347275,
+            "host_gate_wait_us": 19836.755105480042
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 73878.69856003183,
+            "decode_us": 53318.7471191852,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 81560.73385367852,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 76612.60027147582,
+            "decode_us": 49846.82988121694,
+            "host_gate_wait_us": 28742.721936793598
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 71664.46668927315,
+            "decode_us": 53820.61976243388,
+            "host_gate_wait_us": 11612.403873587196
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 68286.15199800611,
+            "decode_us": 56506.55349827285,
+            "host_gate_wait_us": 0
+          }
+        ]
+      }
+    },
+    "w3a_synergy_m32_50800us": {
+      "sequential": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 2,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 88855.12074752472,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 103599.44149504945,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82644.41255884581,
+            "decode_us": 50407.85199820226,
+            "host_gate_wait_us": 12479.061642356588
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89019.53977877845,
+            "decode_us": 82141.09196812841,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 88855.12074752472,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 83161.60285816473,
+            "decode_us": 50925.042297521184,
+            "host_gate_wait_us": 25434.86968941418
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 77468.08496880473,
+            "decode_us": 55977.04459504236,
+            "host_gate_wait_us": 4996.699378828354
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75739.67534229747,
+            "decode_us": 72100.63752254154,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2a": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 3,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 88855.12074752472,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 103599.44149504945,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82644.41255884581,
+            "decode_us": 50407.85199820226,
+            "host_gate_wait_us": 12479.061642356588
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89019.53977877845,
+            "decode_us": 82141.09196812841,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 88855.12074752472,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 83161.60285816473,
+            "decode_us": 50925.042297521184,
+            "host_gate_wait_us": 25434.86968941418
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 77468.08496880473,
+            "decode_us": 55977.04459504236,
+            "host_gate_wait_us": 4996.699378828354
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75739.67534229747,
+            "decode_us": 72100.63752254154,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2b": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 4,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 88855.12074752472,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 103599.44149504945,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82644.41255884581,
+            "decode_us": 50407.85199820226,
+            "host_gate_wait_us": 12479.061642356588
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89019.53977877845,
+            "decode_us": 82141.09196812841,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 88855.12074752472,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 83161.60285816473,
+            "decode_us": 50925.042297521184,
+            "host_gate_wait_us": 25434.86968941418
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 77468.08496880473,
+            "decode_us": 55977.04459504236,
+            "host_gate_wait_us": 4996.699378828354
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75739.67534229747,
+            "decode_us": 72100.63752254154,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 1,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "f9196f5df859cf61861c1216cbb14d875beb6aa5a9b94d05932e90f2a309ee2b",
+        "selected": {
+          "kernel": 0,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82644.41255884581,
+          "decode_us": 50407.85199820226,
+          "host_gate_wait_us": 12479.061642356588
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 103599.44149504945,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82644.41255884581,
+            "decode_us": 50407.85199820226,
+            "host_gate_wait_us": 12479.061642356588
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89019.53977877845,
+            "decode_us": 82141.09196812841,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 88855.12074752472,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 83161.60285816473,
+            "decode_us": 50925.042297521184,
+            "host_gate_wait_us": 25434.86968941418
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 77468.08496880473,
+            "decode_us": 55977.04459504236,
+            "host_gate_wait_us": 4996.699378828354
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75739.67534229747,
+            "decode_us": 72100.63752254154,
+            "host_gate_wait_us": 0
+          }
+        ]
+      }
+    },
+    "w3b_handover_m32_52500us": {
+      "sequential": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 2,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 88855.12074752472,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 103599.44149504945,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82644.41255884581,
+            "decode_us": 50407.85199820226,
+            "host_gate_wait_us": 12479.061642356588
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89019.53977877845,
+            "decode_us": 82141.09196812841,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 88855.12074752472,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 83161.60285816473,
+            "decode_us": 50925.042297521184,
+            "host_gate_wait_us": 25434.86968941418
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 77468.08496880473,
+            "decode_us": 55977.04459504236,
+            "host_gate_wait_us": 4996.699378828354
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75739.67534229747,
+            "decode_us": 72100.63752254154,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2a": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 3,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 83161.60285816473,
+          "decode_us": 50925.042297521184,
+          "host_gate_wait_us": 25434.86968941418
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 103599.44149504945,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82644.41255884581,
+            "decode_us": 50407.85199820226,
+            "host_gate_wait_us": 12479.061642356588
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89019.53977877845,
+            "decode_us": 82141.09196812841,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 88855.12074752472,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 83161.60285816473,
+            "decode_us": 50925.042297521184,
+            "host_gate_wait_us": 25434.86968941418
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 77468.08496880473,
+            "decode_us": 55977.04459504236,
+            "host_gate_wait_us": 4996.699378828354
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75739.67534229747,
+            "decode_us": 72100.63752254154,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2b": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 4,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "f9196f5df859cf61861c1216cbb14d875beb6aa5a9b94d05932e90f2a309ee2b",
+        "selected": {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 103599.44149504945,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82644.41255884581,
+            "decode_us": 50407.85199820226,
+            "host_gate_wait_us": 12479.061642356588
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89019.53977877845,
+            "decode_us": 82141.09196812841,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 88855.12074752472,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 83161.60285816473,
+            "decode_us": 50925.042297521184,
+            "host_gate_wait_us": 25434.86968941418
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 77468.08496880473,
+            "decode_us": 55977.04459504236,
+            "host_gate_wait_us": 4996.699378828354
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75739.67534229747,
+            "decode_us": 72100.63752254154,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 1,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "f9196f5df859cf61861c1216cbb14d875beb6aa5a9b94d05932e90f2a309ee2b",
+        "selected": {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 82397.30131885511,
+          "decode_us": 52057.15197057383,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 103599.44149504945,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82644.41255884581,
+            "decode_us": 50407.85199820226,
+            "host_gate_wait_us": 12479.061642356588
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 82397.30131885511,
+            "decode_us": 52057.15197057383,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89019.53977877845,
+            "decode_us": 82141.09196812841,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 88855.12074752472,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 83161.60285816473,
+            "decode_us": 50925.042297521184,
+            "host_gate_wait_us": 25434.86968941418
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 77468.08496880473,
+            "decode_us": 55977.04459504236,
+            "host_gate_wait_us": 4996.699378828354
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75931.3364842094,
+            "decode_us": 57162.53743458957,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 75739.67534229747,
+            "decode_us": 72100.63752254154,
+            "host_gate_wait_us": 0
+          }
+        ]
+      }
+    },
+    "w4_fullchunk_m64_53000us": {
+      "sequential": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 2,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 0,
+          "k_ovlp": 0,
+          "handover": 0,
+          "feasible": 1,
+          "roi_us": 102926.53749504947,
+          "decode_us": 45873.04,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 139685.59899009892,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 118231.84256543154,
+            "decode_us": 98679.62193272001,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 102926.53749504947,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 95168.15783236487,
+            "decode_us": 52378.03471107778,
+            "host_gate_wait_us": 16299.85500999253
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89818.0406085746,
+            "decode_us": 84422.44691258826,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2a": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 3,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 95168.15783236487,
+          "decode_us": 52378.03471107778,
+          "host_gate_wait_us": 16299.85500999253
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 139685.59899009892,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 118231.84256543154,
+            "decode_us": 98679.62193272001,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 102926.53749504947,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 95168.15783236487,
+            "decode_us": 52378.03471107778,
+            "host_gate_wait_us": 16299.85500999253
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89818.0406085746,
+            "decode_us": 84422.44691258826,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint_2b": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 4,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "f9196f5df859cf61861c1216cbb14d875beb6aa5a9b94d05932e90f2a309ee2b",
+        "selected": {
+          "kernel": 0,
+          "mode": 1,
+          "k_ovlp": 4,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 101701.21425103903,
+          "decode_us": 52459.391595728215,
+          "host_gate_wait_us": 0
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 139685.59899009892,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 118231.84256543154,
+            "decode_us": 98679.62193272001,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 102926.53749504947,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 95168.15783236487,
+            "decode_us": 52378.03471107778,
+            "host_gate_wait_us": 16299.85500999253
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89818.0406085746,
+            "decode_us": 84422.44691258826,
+            "host_gate_wait_us": 0
+          }
+        ]
+      },
+      "joint": {
+        "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+        "policy": 1,
+        "fallback": 0,
+        "solo_kernel": 1,
+        "profile": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+        "selected": {
+          "kernel": 1,
+          "mode": 3,
+          "k_ovlp": 1,
+          "handover": 1,
+          "feasible": 1,
+          "roi_us": 95168.15783236487,
+          "decode_us": 52378.03471107778,
+          "host_gate_wait_us": 16299.85500999253
+        },
+        "options": [
+          {
+            "kernel": 0,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 139685.59899009892,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 101701.21425103903,
+            "decode_us": 52459.391595728215,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 0,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 118231.84256543154,
+            "decode_us": 98679.62193272001,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 0,
+            "k_ovlp": 0,
+            "handover": 0,
+            "feasible": 1,
+            "roi_us": 102926.53749504947,
+            "decode_us": 45873.04,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 1,
+            "handover": 1,
+            "feasible": 1,
+            "roi_us": 95168.15783236487,
+            "decode_us": 52378.03471107778,
+            "host_gate_wait_us": 16299.85500999253
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 2,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 3,
+            "k_ovlp": 3,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 1,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 90695.13738695592,
+            "decode_us": 55904.6990629732,
+            "host_gate_wait_us": 0
+          },
+          {
+            "kernel": 1,
+            "mode": 2,
+            "k_ovlp": 4,
+            "handover": 1,
+            "feasible": 0,
+            "roi_us": 89818.0406085746,
+            "decode_us": 84422.44691258826,
+            "host_gate_wait_us": 0
+          }
+        ]
+      }
+    }
+  },
+  "driver": {
+    "cc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "flags": [
+      "-O2",
+      "-std=c11",
+      "-pthread",
+      "-static",
+      "-ffp-contract=off",
+      "-DACE_ADDRESSED_PIM",
+      "-DACE_INFERENCE_ROPE_RNE",
+      "-DACE_ASYNC_RING=1",
+      "-DACE_ENABLE_AVX10_OPS=1",
+      "-DACE_GEM5_DOORBELL",
+      "-DACE_DOORBELL_VA=137438953472ULL",
+      "-DACE_TENSOR_PARALLEL=4",
+      "-DACE_FFN_TENSOR_PARALLEL=8",
+      "-DACE_HAS_STAGE_PROFILE=1",
+      "-DACE_CORUN_PREFILL=1"
+    ],
+    "guest_sha256": "8f8223543537281366400e4c96928d3540b83cf83af79c7a3052c6989ab96d4b",
+    "linked": {
+      "CORUN4": {
+        "binaries": [
+          "qwen7b-tp-gem5"
+        ],
+        "functions_per_binary": 27,
+        "callback_sites_per_binary": 78,
+        "text_sha256": {
+          "tensor_m16.o": "c83121ac288e69e92cabef202d6ad09c638cdde12a67ce8b744edfa1f310dad7",
+          "tensor_m32.o": "f1dfab80807f0845df7db40333390b038916052ecfb6a710b348863fc2c7cd59",
+          "tensor_m64.o": "ec522a15f9649ed79fffe450c09e9eddb1de75bb7d9dd9e114dd3189a7f95785"
+        }
+      },
+      "SOLO8": {
+        "binaries": [
+          "qwen7b-tp-gem5"
+        ],
+        "functions_per_binary": 27,
+        "callback_sites_per_binary": 78,
+        "text_sha256": {
+          "tensor_m16.o": "4997d8839f035a71ae367d6765a12762d3842f4310eb088b055b435e72b2256b",
+          "tensor_m32.o": "e7e76c6557549e5c6148acbac5ebc83a2eb0d0928899269dd199fe360528dc1a",
+          "tensor_m64.o": "98160c0ac55613a11080ad580d8aaf42f473ddb5b2c0777e1f7e1e210631ae53"
+        }
+      }
+    }
+  },
+  "expected_pim": {
+    "pim_macs": 13564780544,
+    "commands": 644,
+    "publications": 56,
+    "kv_visible_bytes": 114688
+  },
+  "simulator_sha256": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+  "se_sha256": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+  "mapping": [
+    "--addressed-pim",
+    "--dram",
+    "ddr5_4ch",
+    "--placement",
+    "shared_ddr",
+    "--prefill-channels",
+    "2",
+    "--wide-pim",
+    "--wide-mmio",
+    "--pim-window-bytes",
+    "15032385536",
+    "--mem-size",
+    "32GiB",
+    "--num-cores",
+    "9",
+    "--private-l2",
+    "--max-ticks",
+    "4000000000000",
+    "--pim-detail",
+    "--pim-quantum-divisor",
+    "8",
+    "--pim-cacheable-io",
+    "--pim-window-base",
+    "19327352832"
+  ]
+}

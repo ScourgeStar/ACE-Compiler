@@ -1,0 +1,1417 @@
+{
+  "version": 1,
+  "freeze_sha256": "a3b2122f8363535d66dfe171e701ab88876d22c938da1ff97f92dbd109fe3f93",
+  "source_commit": "dfc07763d12bf15d0ece856958d57426f3addf0e",
+  "catalog": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+  "calibration_sha256": "017b97b0c5f7f64e812c5f43fcd54548fbdfc64fccac880df1043c84814e6eec",
+  "matched_matrix_op_per_window": true,
+  "matched_pim_macs": true,
+  "zero_refresh_deadline_misses": true,
+  "all_budgets_met": true,
+  "comparisons": {
+    "w1_p92_protect_m16_50ms": {
+      "sequential_roi_us": 80726.813,
+      "joint_roi_us": 76000.0045,
+      "net_us_saved": 4726.808,
+      "roi_reduction_pct": 5.8553,
+      "sequential_decode_end_us": 45619.0155,
+      "joint_decode_end_us": 49747.8145,
+      "sequential_budget_met": true,
+      "joint_budget_met": true,
+      "policies": {
+        "sequential": {
+          "selected_kernel": "SOLO8",
+          "selected_mode": "serial",
+          "k_ovlp": 0,
+          "dispatched": "SOLO8",
+          "corun4_layers": 0,
+          "solo8_layers": 4,
+          "roi_us": 80726.813,
+          "decode_end_us": 45619.0155,
+          "budget_met": true,
+          "predicted_roi_us": 81560.734,
+          "predicted_decode_us": 45873.04,
+          "roi_pred_err_pct": 1.033,
+          "decode_pred_err_pct": 0.5568,
+          "barrier_us": 82.476,
+          "host_gate_wait_us": 0.0,
+          "host_read_mib": 1836.24,
+          "matrix_mov_total": 1002848
+        },
+        "joint": {
+          "selected_kernel": "SOLO8",
+          "selected_mode": "host_gated",
+          "k_ovlp": 1,
+          "dispatched": "SOLO8",
+          "corun4_layers": 0,
+          "solo8_layers": 4,
+          "roi_us": 76000.0045,
+          "decode_end_us": 49747.8145,
+          "budget_met": true,
+          "predicted_roi_us": 76612.6,
+          "predicted_decode_us": 49846.83,
+          "roi_pred_err_pct": 0.806,
+          "decode_pred_err_pct": 0.199,
+          "barrier_us": 481.673,
+          "host_gate_wait_us": 28072.906,
+          "host_read_mib": 1836.28,
+          "matrix_mov_total": 1002848
+        }
+      }
+    },
+    "w2_p92_transfer_m16_0ms": {
+      "sequential_roi_us": 68544.6705,
+      "joint_roi_us": 68451.285,
+      "net_us_saved": 93.385,
+      "roi_reduction_pct": 0.1362,
+      "sequential_decode_end_us": 56218.2345,
+      "joint_decode_end_us": 56123.746,
+      "sequential_budget_met": true,
+      "joint_budget_met": true,
+      "policies": {
+        "sequential": {
+          "selected_kernel": "SOLO8",
+          "selected_mode": "immediate",
+          "k_ovlp": 4,
+          "dispatched": "SOLO8",
+          "corun4_layers": 0,
+          "solo8_layers": 4,
+          "roi_us": 68544.6705,
+          "decode_end_us": 56218.2345,
+          "budget_met": true,
+          "predicted_roi_us": 68286.152,
+          "predicted_decode_us": 56506.553,
+          "roi_pred_err_pct": -0.3772,
+          "decode_pred_err_pct": 0.5129,
+          "barrier_us": 788.356,
+          "host_gate_wait_us": 0.0,
+          "host_read_mib": 1836.17,
+          "matrix_mov_total": 1002848
+        },
+        "joint": {
+          "selected_kernel": "SOLO8",
+          "selected_mode": "immediate",
+          "k_ovlp": 4,
+          "dispatched": "SOLO8",
+          "corun4_layers": 0,
+          "solo8_layers": 4,
+          "roi_us": 68451.285,
+          "decode_end_us": 56123.746,
+          "budget_met": true,
+          "predicted_roi_us": 68286.152,
+          "predicted_decode_us": 56506.553,
+          "roi_pred_err_pct": -0.2412,
+          "decode_pred_err_pct": 0.6821,
+          "barrier_us": 573.716,
+          "host_gate_wait_us": 0.0,
+          "host_read_mib": 1836.46,
+          "matrix_mov_total": 1002848
+        }
+      }
+    },
+    "w3a_synergy_m32_50800us": {
+      "sequential_roi_us": 88156.6565,
+      "joint_roi_us": 82211.399,
+      "net_us_saved": 5945.257,
+      "roi_reduction_pct": 6.744,
+      "sequential_decode_end_us": 45613.658,
+      "joint_decode_end_us": 50468.48,
+      "sequential_budget_met": true,
+      "joint_budget_met": true,
+      "policies": {
+        "sequential": {
+          "selected_kernel": "SOLO8",
+          "selected_mode": "serial",
+          "k_ovlp": 0,
+          "dispatched": "SOLO8",
+          "corun4_layers": 0,
+          "solo8_layers": 4,
+          "roi_us": 88156.6565,
+          "decode_end_us": 45613.658,
+          "budget_met": true,
+          "predicted_roi_us": 88855.121,
+          "predicted_decode_us": 45873.04,
+          "roi_pred_err_pct": 0.7923,
+          "decode_pred_err_pct": 0.5686,
+          "barrier_us": 355.885,
+          "host_gate_wait_us": 0.0,
+          "host_read_mib": 2128.21,
+          "matrix_mov_total": 2478720
+        },
+        "joint": {
+          "selected_kernel": "CORUN4",
+          "selected_mode": "host_gated",
+          "k_ovlp": 1,
+          "dispatched": "CORUN4+SOLO8",
+          "corun4_layers": 1,
+          "solo8_layers": 3,
+          "roi_us": 82211.399,
+          "decode_end_us": 50468.48,
+          "budget_met": true,
+          "predicted_roi_us": 82644.413,
+          "predicted_decode_us": 50407.852,
+          "roi_pred_err_pct": 0.5267,
+          "decode_pred_err_pct": -0.1201,
+          "barrier_us": 514.457,
+          "host_gate_wait_us": 12861.5885,
+          "host_read_mib": 2068.14,
+          "matrix_mov_total": 2418672
+        }
+      }
+    },
+    "w3b_handover_m32_52500us": {
+      "sequential_roi_us": 88156.6565,
+      "joint_roi_us": 81870.8735,
+      "net_us_saved": 6285.783,
+      "roi_reduction_pct": 7.1302,
+      "sequential_decode_end_us": 45613.658,
+      "joint_decode_end_us": 52303.007,
+      "sequential_budget_met": true,
+      "joint_budget_met": true,
+      "policies": {
+        "sequential": {
+          "selected_kernel": "SOLO8",
+          "selected_mode": "serial",
+          "k_ovlp": 0,
+          "dispatched": "SOLO8",
+          "corun4_layers": 0,
+          "solo8_layers": 4,
+          "roi_us": 88156.6565,
+          "decode_end_us": 45613.658,
+          "budget_met": true,
+          "predicted_roi_us": 88855.121,
+          "predicted_decode_us": 45873.04,
+          "roi_pred_err_pct": 0.7923,
+          "decode_pred_err_pct": 0.5686,
+          "barrier_us": 355.885,
+          "host_gate_wait_us": 0.0,
+          "host_read_mib": 2128.21,
+          "matrix_mov_total": 2478720
+        },
+        "joint_2a": {
+          "selected_kernel": "SOLO8",
+          "selected_mode": "host_gated",
+          "k_ovlp": 1,
+          "dispatched": "SOLO8",
+          "corun4_layers": 0,
+          "solo8_layers": 4,
+          "roi_us": 82525.0555,
+          "decode_end_us": 50697.348,
+          "budget_met": true,
+          "predicted_roi_us": 83161.603,
+          "predicted_decode_us": 50925.042,
+          "roi_pred_err_pct": 0.7713,
+          "decode_pred_err_pct": 0.4491,
+          "barrier_us": 754.052,
+          "host_gate_wait_us": 25669.9185,
+          "host_read_mib": 2128.66,
+          "matrix_mov_total": 2478720
+        },
+        "joint": {
+          "selected_kernel": "CORUN4",
+          "selected_mode": "immediate",
+          "k_ovlp": 4,
+          "dispatched": "CORUN4+SOLO8",
+          "corun4_layers": 2,
+          "solo8_layers": 2,
+          "roi_us": 81870.8735,
+          "decode_end_us": 52303.007,
+          "budget_met": true,
+          "predicted_roi_us": 82397.301,
+          "predicted_decode_us": 52057.152,
+          "roi_pred_err_pct": 0.643,
+          "decode_pred_err_pct": -0.4701,
+          "barrier_us": 526.423,
+          "host_gate_wait_us": 0.0,
+          "host_read_mib": 2010.32,
+          "matrix_mov_total": 2358624
+        }
+      }
+    },
+    "w4_fullchunk_m64_53000us": {
+      "sequential_roi_us": 101411.2435,
+      "joint_roi_us": 93784.502,
+      "net_us_saved": 7626.742,
+      "roi_reduction_pct": 7.5206,
+      "sequential_decode_end_us": 45622.425,
+      "joint_decode_end_us": 52019.0705,
+      "sequential_budget_met": true,
+      "joint_budget_met": true,
+      "policies": {
+        "sequential": {
+          "selected_kernel": "SOLO8",
+          "selected_mode": "serial",
+          "k_ovlp": 0,
+          "dispatched": "SOLO8",
+          "corun4_layers": 0,
+          "solo8_layers": 4,
+          "roi_us": 101411.2435,
+          "decode_end_us": 45622.425,
+          "budget_met": true,
+          "predicted_roi_us": 102926.537,
+          "predicted_decode_us": 45873.04,
+          "roi_pred_err_pct": 1.4942,
+          "decode_pred_err_pct": 0.5493,
+          "barrier_us": 695.644,
+          "host_gate_wait_us": 0.0,
+          "host_read_mib": 2316.76,
+          "matrix_mov_total": 7457920
+        },
+        "joint": {
+          "selected_kernel": "SOLO8",
+          "selected_mode": "host_gated",
+          "k_ovlp": 1,
+          "dispatched": "SOLO8",
+          "corun4_layers": 0,
+          "solo8_layers": 4,
+          "roi_us": 93784.502,
+          "decode_end_us": 52019.0705,
+          "budget_met": true,
+          "predicted_roi_us": 95168.158,
+          "predicted_decode_us": 52378.035,
+          "roi_pred_err_pct": 1.4754,
+          "decode_pred_err_pct": 0.6901,
+          "barrier_us": 783.658,
+          "host_gate_wait_us": 18252.5195,
+          "host_read_mib": 2318.24,
+          "matrix_mov_total": 7457920
+        }
+      }
+    }
+  },
+  "runs": {
+    "00_w1_p92_protect_m16_50ms_sequential": {
+      "window_id": "w1_p92_protect_m16_50ms",
+      "policy": "sequential",
+      "window": {
+        "rows": 13,
+        "pos": 64,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 50000
+      },
+      "selected_kernel": "SOLO8",
+      "selected_mode": "serial",
+      "selected_k_ovlp": 0,
+      "dispatched": "SOLO8",
+      "corun4_layers": 0,
+      "solo8_layers": 4,
+      "roi_us": 80726.813,
+      "decode_end_us": 45619.0155,
+      "selector_us": 5.606,
+      "prefill_compute_us": 35104.395,
+      "barrier_us": 82.476,
+      "host_gate_wait_us": 0.0,
+      "predicted_roi_us": 81560.73385367852,
+      "predicted_decode_us": 45873.04,
+      "roi_pred_err_pct": 1.033,
+      "decode_pred_err_pct": 0.5568,
+      "budget_us": 50000,
+      "budget_met": true,
+      "matrix_op_total": 29130752,
+      "matrix_mov_total": 1002848,
+      "matrix_op_per_core": [
+        4100096,
+        4100096,
+        4100096,
+        4100096,
+        3182592,
+        3182592,
+        3182592,
+        3182592,
+        0
+      ],
+      "matrix_mov_per_core": [
+        151720,
+        151720,
+        151720,
+        151720,
+        98992,
+        98992,
+        98992,
+        98992,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 1925437824,
+      "host_write_bytes": 50232128,
+      "pim_wait_host_ms": 0.2632,
+      "host_pkts_blocked_by_pim": 175066,
+      "l2_demand_misses": [
+        4210179,
+        4208893,
+        4209090,
+        4208869,
+        3266368,
+        3264541,
+        3263977,
+        3263348
+      ],
+      "p_layers_us": [
+        [
+          45620.255,
+          47356.063,
+          47356.063,
+          54474.983
+        ],
+        [
+          54475.587,
+          56160.448,
+          56160.448,
+          63231.016
+        ],
+        [
+          63231.59,
+          64912.716,
+          64912.716,
+          71971.14
+        ],
+        [
+          71971.672,
+          73650.98,
+          73650.98,
+          80726.36
+        ]
+      ],
+      "sha256": {
+        "config.ini": "e956d1afdb7ad57128d36bad9fe0f8392a85eb476b536b2161347f5604f1fbad",
+        "summary.json": "27bb9a369c5b95cf8d7f9dfc076c752778e3489c3b90700f6b36b6345df3ba41",
+        "guest.bin": "c248ef7390eca54f8b5623249a5479ea533d0864f5be341501876bd1d08108ce",
+        "launch.json": "0c33fe05ad477d69ae74458e0a5e6e70fb9bb34ba7372341739722d125f9bb93",
+        "stats.txt": "cb66fc4e2bc039bc2be77d491dae86c337e6c44c99a311f3811367be85b9400d"
+      }
+    },
+    "01_w1_p92_protect_m16_50ms_joint": {
+      "window_id": "w1_p92_protect_m16_50ms",
+      "policy": "joint",
+      "window": {
+        "rows": 13,
+        "pos": 64,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 50000
+      },
+      "selected_kernel": "SOLO8",
+      "selected_mode": "host_gated",
+      "selected_k_ovlp": 1,
+      "dispatched": "SOLO8",
+      "corun4_layers": 0,
+      "solo8_layers": 4,
+      "roi_us": 76000.0045,
+      "decode_end_us": 49747.8145,
+      "selector_us": 5.975,
+      "prefill_compute_us": 47916.707,
+      "barrier_us": 481.673,
+      "host_gate_wait_us": 28072.906,
+      "predicted_roi_us": 76612.60027147582,
+      "predicted_decode_us": 49846.82988121694,
+      "roi_pred_err_pct": 0.806,
+      "decode_pred_err_pct": 0.199,
+      "budget_us": 50000,
+      "budget_met": true,
+      "matrix_op_total": 29130752,
+      "matrix_mov_total": 1002848,
+      "matrix_op_per_core": [
+        4100096,
+        4100096,
+        4100096,
+        4100096,
+        3182592,
+        3182592,
+        3182592,
+        3182592,
+        0
+      ],
+      "matrix_mov_per_core": [
+        151720,
+        151720,
+        151720,
+        151720,
+        98992,
+        98992,
+        98992,
+        98992,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 1925479040,
+      "host_write_bytes": 50361600,
+      "pim_wait_host_ms": 9.2332,
+      "host_pkts_blocked_by_pim": 22929218,
+      "l2_demand_misses": [
+        4209394,
+        4208725,
+        4210241,
+        4208699,
+        3264612,
+        3264537,
+        3265953,
+        3265813
+      ],
+      "p_layers_us": [
+        [
+          7.43,
+          4132.429,
+          4132.429,
+          21675.281
+        ],
+        [
+          49748.918,
+          51437.146,
+          51437.146,
+          58515.899
+        ],
+        [
+          58516.583,
+          60208.04,
+          60208.04,
+          67244.665
+        ],
+        [
+          67245.644,
+          68922.803,
+          68922.803,
+          75999.437
+        ]
+      ],
+      "sha256": {
+        "config.ini": "92747acc636114c5aa546f223d515c1f79493aae9ecd10dcadee5b792437220e",
+        "summary.json": "0943fe3ee7b680410813462f91d2de0be2d86699eff1dbe8c8e608ee295c2d03",
+        "guest.bin": "f12e603ae01366d9360c46a6ae25a255e6a740bfe067cbf72a8cb8bfe05c4c20",
+        "launch.json": "ac5e189416e1605a6fb7795264f76c53793416437547450d75d5190371f5c6c9",
+        "stats.txt": "9adecd93bafe961df61bfd047ac0425d2c316712648ea7d0037502a2be280770"
+      }
+    },
+    "02_w2_p92_transfer_m16_0ms_sequential": {
+      "window_id": "w2_p92_transfer_m16_0ms",
+      "policy": "sequential",
+      "window": {
+        "rows": 13,
+        "pos": 64,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 0
+      },
+      "selected_kernel": "SOLO8",
+      "selected_mode": "immediate",
+      "selected_k_ovlp": 4,
+      "dispatched": "SOLO8",
+      "corun4_layers": 0,
+      "solo8_layers": 4,
+      "roi_us": 68544.6705,
+      "decode_end_us": 56218.2345,
+      "selector_us": 5.898,
+      "prefill_compute_us": 68530.068,
+      "barrier_us": 788.356,
+      "host_gate_wait_us": 0.0,
+      "predicted_roi_us": 68286.15199800611,
+      "predicted_decode_us": 56506.55349827285,
+      "roi_pred_err_pct": -0.3772,
+      "decode_pred_err_pct": 0.5129,
+      "budget_us": 0,
+      "budget_met": true,
+      "matrix_op_total": 29130752,
+      "matrix_mov_total": 1002848,
+      "matrix_op_per_core": [
+        4100096,
+        4100096,
+        4100096,
+        4100096,
+        3182592,
+        3182592,
+        3182592,
+        3182592,
+        0
+      ],
+      "matrix_mov_per_core": [
+        151720,
+        151720,
+        151720,
+        151720,
+        98992,
+        98992,
+        98992,
+        98992,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 1925365056,
+      "host_write_bytes": 50524608,
+      "pim_wait_host_ms": 23.1266,
+      "host_pkts_blocked_by_pim": 56745084,
+      "l2_demand_misses": [
+        4209694,
+        4209154,
+        4209817,
+        4208807,
+        3264263,
+        3264901,
+        3265181,
+        3263885
+      ],
+      "p_layers_us": [
+        [
+          7.37,
+          4131.05,
+          4131.05,
+          21678.209
+        ],
+        [
+          21678.891,
+          25624.659,
+          25624.659,
+          42875.873
+        ],
+        [
+          42880.755,
+          47452.067,
+          47452.067,
+          59777.218
+        ],
+        [
+          59777.797,
+          61455.625,
+          61455.625,
+          68543.581
+        ]
+      ],
+      "sha256": {
+        "config.ini": "1517aca94a160ae7ab9de6b536d470a2a254110566fea23a7f57d12dcf22f8d2",
+        "summary.json": "2bd5ddfb49bd342dcdc7205fda52b0fe9fd9bc8b034efe2f867f3664f9c221d0",
+        "guest.bin": "5c88d8048c69e60dc085b10aafe7d706f62299b9f6da22e03f25f8e738d71627",
+        "launch.json": "4b3f0b3fba229420955672dbf4af3be41b9cdb2dd4b6177d27b3b41429640f05",
+        "stats.txt": "bbe58a3a36903a76db8ea221300fc6653214662a49bbbacc0825e0117aa0deff"
+      }
+    },
+    "03_w2_p92_transfer_m16_0ms_joint": {
+      "window_id": "w2_p92_transfer_m16_0ms",
+      "policy": "joint",
+      "window": {
+        "rows": 13,
+        "pos": 64,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 0
+      },
+      "selected_kernel": "SOLO8",
+      "selected_mode": "immediate",
+      "selected_k_ovlp": 4,
+      "dispatched": "SOLO8",
+      "corun4_layers": 0,
+      "solo8_layers": 4,
+      "roi_us": 68451.285,
+      "decode_end_us": 56123.746,
+      "selector_us": 6.132,
+      "prefill_compute_us": 68440.42,
+      "barrier_us": 573.716,
+      "host_gate_wait_us": 0.0,
+      "predicted_roi_us": 68286.15199800611,
+      "predicted_decode_us": 56506.55349827285,
+      "roi_pred_err_pct": -0.2412,
+      "decode_pred_err_pct": 0.6821,
+      "budget_us": 0,
+      "budget_met": true,
+      "matrix_op_total": 29130752,
+      "matrix_mov_total": 1002848,
+      "matrix_op_per_core": [
+        4100096,
+        4100096,
+        4100096,
+        4100096,
+        3182592,
+        3182592,
+        3182592,
+        3182592,
+        0
+      ],
+      "matrix_mov_per_core": [
+        151720,
+        151720,
+        151720,
+        151720,
+        98992,
+        98992,
+        98992,
+        98992,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 1925663040,
+      "host_write_bytes": 50407744,
+      "pim_wait_host_ms": 23.3243,
+      "host_pkts_blocked_by_pim": 58122588,
+      "l2_demand_misses": [
+        4209370,
+        4210777,
+        4209919,
+        4209094,
+        3265812,
+        3264766,
+        3264878,
+        3266341
+      ],
+      "p_layers_us": [
+        [
+          7.511,
+          4126.818,
+          4126.818,
+          21664.507
+        ],
+        [
+          21665.161,
+          25787.066,
+          25787.066,
+          42804.997
+        ],
+        [
+          42805.666,
+          47416.323,
+          47416.323,
+          59682.961
+        ],
+        [
+          59683.861,
+          61370.865,
+          61370.865,
+          68450.153
+        ]
+      ],
+      "sha256": {
+        "config.ini": "e46ab56146ef9d5d2bbaabb2c6ab7c257f16ee9ce25d850c60068e7a24ebaa7a",
+        "summary.json": "937cf0d6586b5f5589115021ed2ca55c517f45580ea97ad284f97eb63318d9d3",
+        "guest.bin": "c868f671a261dee973e239edda3dc1d1e031638118630b9beec0cc962efa6fb0",
+        "launch.json": "b02d0f56b195a11153e45f6eeca693cc046ad3e05f536bb9a6f85b6712e02c32",
+        "stats.txt": "02072255c6ff98b2cbc71f806d24e9ebc3a939ba1de52d87059f6faa65d8e856"
+      }
+    },
+    "04_w3a_synergy_m32_50800us_sequential": {
+      "window_id": "w3a_synergy_m32_50800us",
+      "policy": "sequential",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 50800
+      },
+      "selected_kernel": "SOLO8",
+      "selected_mode": "serial",
+      "selected_k_ovlp": 0,
+      "dispatched": "SOLO8",
+      "corun4_layers": 0,
+      "solo8_layers": 4,
+      "roi_us": 88156.6565,
+      "decode_end_us": 45613.658,
+      "selector_us": 6.437,
+      "prefill_compute_us": 42539.537,
+      "barrier_us": 355.885,
+      "host_gate_wait_us": 0.0,
+      "predicted_roi_us": 88855.12074752472,
+      "predicted_decode_us": 45873.04,
+      "roi_pred_err_pct": 0.7923,
+      "decode_pred_err_pct": 0.5686,
+      "budget_us": 50800,
+      "budget_met": true,
+      "matrix_op_total": 58261504,
+      "matrix_mov_total": 2478720,
+      "matrix_op_per_core": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "matrix_mov_per_core": [
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2231587776,
+      "host_write_bytes": 112795264,
+      "pim_wait_host_ms": 0.2611,
+      "host_pkts_blocked_by_pim": 154331,
+      "l2_demand_misses": [
+        4336776,
+        4338651,
+        4338349,
+        4334098,
+        4334954,
+        4337327,
+        4340548,
+        4338238
+      ],
+      "p_layers_us": [
+        [
+          45614.624,
+          46989.307,
+          48237.431,
+          56236.652
+        ],
+        [
+          56237.329,
+          57568.432,
+          58807.213,
+          66891.585
+        ],
+        [
+          66892.209,
+          68205.954,
+          69435.746,
+          77506.527
+        ],
+        [
+          77506.987,
+          78835.985,
+          80074.957,
+          88155.922
+        ]
+      ],
+      "sha256": {
+        "config.ini": "d864278714096d3a4f409c96b257aa9e7d225589508efc9d498a02dfaa8f04c2",
+        "summary.json": "99276588f8b78e26657f700843f4a25b22ddc1c9a9c70231463c31e3b698aef7",
+        "guest.bin": "af0ca3506c1cccfdf4c156e051ab43ffcd3fd794a3b05b73be1bcd54cd9d3246",
+        "launch.json": "50eb503f7640e6e91c92a0bdfd6e1c5eb19ea4ff2f7c8f2881e139ce9991bc88",
+        "stats.txt": "15eceeb8a9a864beb96fc8926260c31381c1fa646437f95585b3d74573c83023"
+      }
+    },
+    "05_w3a_synergy_m32_50800us_joint": {
+      "window_id": "w3a_synergy_m32_50800us",
+      "policy": "joint",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 50800
+      },
+      "selected_kernel": "CORUN4",
+      "selected_mode": "host_gated",
+      "selected_k_ovlp": 1,
+      "dispatched": "CORUN4+SOLO8",
+      "corun4_layers": 1,
+      "solo8_layers": 3,
+      "roi_us": 82211.399,
+      "decode_end_us": 50468.48,
+      "selector_us": 6.7955,
+      "prefill_compute_us": 69337.505,
+      "barrier_us": 514.457,
+      "host_gate_wait_us": 12861.5885,
+      "predicted_roi_us": 82644.41255884581,
+      "predicted_decode_us": 50407.85199820226,
+      "roi_pred_err_pct": 0.5267,
+      "decode_pred_err_pct": -0.1201,
+      "budget_us": 50800,
+      "budget_met": true,
+      "matrix_op_total": 58261504,
+      "matrix_mov_total": 2418672,
+      "matrix_op_per_core": [
+        9103360,
+        9103360,
+        9103360,
+        9103360,
+        5462016,
+        5462016,
+        5462016,
+        5462016,
+        0
+      ],
+      "matrix_mov_per_core": [
+        372288,
+        372288,
+        372288,
+        372288,
+        232380,
+        232380,
+        232380,
+        232380,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2168597376,
+      "host_write_bytes": 109955968,
+      "pim_wait_host_ms": 13.5428,
+      "host_pkts_blocked_by_pim": 10821500,
+      "l2_demand_misses": [
+        5175155,
+        5176307,
+        5176952,
+        5176497,
+        3251536,
+        3251276,
+        3250860,
+        3251831
+      ],
+      "p_layers_us": [
+        [
+          8.511,
+          5829.964,
+          5829.964,
+          37605.846
+        ],
+        [
+          50469.588,
+          51830.164,
+          53069.715,
+          61037.666
+        ],
+        [
+          61038.332,
+          62353.888,
+          63596.54,
+          71646.728
+        ],
+        [
+          71647.239,
+          72981.611,
+          74220.087,
+          82210.936
+        ]
+      ],
+      "sha256": {
+        "config.ini": "608ed47804e26b38d7074790f20231299b5a807b272c7455b61e67be8ebfe909",
+        "summary.json": "4c3db942a5150acbf8f16da16bba1808e21ce98a4fd4d2b9f521197b99456f69",
+        "guest.bin": "6c76eb798617ebaf07aece67f337cff0889fffbd627f16b53033e61f16f8c3a0",
+        "launch.json": "d3e3746720292b0c5b8ace7bbdedd4ff617ec25cc5331b3dadef50a7098c2fbe",
+        "stats.txt": "2b488a4ca56794b74de1553522e56e020eec10e1aa0a70abfb36d412742b3883"
+      }
+    },
+    "06_w3b_handover_m32_52500us_sequential": {
+      "window_id": "w3b_handover_m32_52500us",
+      "policy": "sequential",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 52500
+      },
+      "selected_kernel": "SOLO8",
+      "selected_mode": "serial",
+      "selected_k_ovlp": 0,
+      "dispatched": "SOLO8",
+      "corun4_layers": 0,
+      "solo8_layers": 4,
+      "roi_us": 88156.6565,
+      "decode_end_us": 45613.658,
+      "selector_us": 6.437,
+      "prefill_compute_us": 42539.537,
+      "barrier_us": 355.885,
+      "host_gate_wait_us": 0.0,
+      "predicted_roi_us": 88855.12074752472,
+      "predicted_decode_us": 45873.04,
+      "roi_pred_err_pct": 0.7923,
+      "decode_pred_err_pct": 0.5686,
+      "budget_us": 52500,
+      "budget_met": true,
+      "matrix_op_total": 58261504,
+      "matrix_mov_total": 2478720,
+      "matrix_op_per_core": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "matrix_mov_per_core": [
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2231587776,
+      "host_write_bytes": 112795264,
+      "pim_wait_host_ms": 0.2611,
+      "host_pkts_blocked_by_pim": 154331,
+      "l2_demand_misses": [
+        4336776,
+        4338651,
+        4338349,
+        4334098,
+        4334954,
+        4337327,
+        4340548,
+        4338238
+      ],
+      "p_layers_us": [
+        [
+          45614.624,
+          46989.307,
+          48237.431,
+          56236.652
+        ],
+        [
+          56237.329,
+          57568.432,
+          58807.213,
+          66891.585
+        ],
+        [
+          66892.209,
+          68205.954,
+          69435.746,
+          77506.527
+        ],
+        [
+          77506.987,
+          78835.985,
+          80074.957,
+          88155.922
+        ]
+      ],
+      "sha256": {
+        "config.ini": "a279114bc8fe7960fb090e8bfe922c3cd64436494f8b58d1bbbd90797d580e1c",
+        "summary.json": "205640e5d3d96641b952a1fd034b4a327b8689d4a3c5869b9e1f41434de8550e",
+        "guest.bin": "eb25dccf5873cc8475da58740f4e731ead5bc7594905acbae4538a8e86131a07",
+        "launch.json": "d3f7b03be67c24766367e7331a36d34bb3a7b4976e462d0547e2690e03a864c1",
+        "stats.txt": "8a1a1963598d1e5af8d7b8776ac297aea257e67a086e89335cf3bc942317c0b2"
+      }
+    },
+    "07_w3b_handover_m32_52500us_joint_2a": {
+      "window_id": "w3b_handover_m32_52500us",
+      "policy": "joint_2a",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 52500
+      },
+      "selected_kernel": "SOLO8",
+      "selected_mode": "host_gated",
+      "selected_k_ovlp": 1,
+      "dispatched": "SOLO8",
+      "corun4_layers": 0,
+      "solo8_layers": 4,
+      "roi_us": 82525.0555,
+      "decode_end_us": 50697.348,
+      "selector_us": 6.7125,
+      "prefill_compute_us": 56844.361,
+      "barrier_us": 754.052,
+      "host_gate_wait_us": 25669.9185,
+      "predicted_roi_us": 83161.60285816473,
+      "predicted_decode_us": 50925.042297521184,
+      "roi_pred_err_pct": 0.7713,
+      "decode_pred_err_pct": 0.4491,
+      "budget_us": 52500,
+      "budget_met": true,
+      "matrix_op_total": 58261504,
+      "matrix_mov_total": 2478720,
+      "matrix_op_per_core": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "matrix_mov_per_core": [
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2232065600,
+      "host_write_bytes": 113482624,
+      "pim_wait_host_ms": 10.6074,
+      "host_pkts_blocked_by_pim": 28331414,
+      "l2_demand_misses": [
+        4337482,
+        4339162,
+        4340797,
+        4336903,
+        4338349,
+        4339467,
+        4338108,
+        4336386
+      ],
+      "p_layers_us": [
+        [
+          8.017,
+          2787.061,
+          5611.27,
+          25027.714
+        ],
+        [
+          50698.412,
+          52032.139,
+          53270.723,
+          61322.916
+        ],
+        [
+          61323.621,
+          62638.61,
+          63881.872,
+          71945.651
+        ],
+        [
+          71946.207,
+          73270.313,
+          74508.846,
+          82524.338
+        ]
+      ],
+      "sha256": {
+        "config.ini": "06a82802d3dababd5c24b75f47cc11a143f10a81a21cbed9949c60daed0ec421",
+        "summary.json": "3c844f4f6970540d8f61a46bcc2009561695b711af50d7521c772fb7a2690265",
+        "guest.bin": "6fb3c8ccd8403373b97739fc544ff5408415e8e0eede7361617644bf01d85f53",
+        "launch.json": "bf9840d6875d7d18f9a632d430f7ffc528b82ea208aa7aee475719e2a9b63076",
+        "stats.txt": "710fdbb70671129ae42de7335d4f470efd702f9f6b9c0e4ddf9e739e5fbf97cd"
+      }
+    },
+    "08_w3b_handover_m32_52500us_joint": {
+      "window_id": "w3b_handover_m32_52500us",
+      "policy": "joint",
+      "window": {
+        "rows": 32,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 52500
+      },
+      "selected_kernel": "CORUN4",
+      "selected_mode": "immediate",
+      "selected_k_ovlp": 4,
+      "dispatched": "CORUN4+SOLO8",
+      "corun4_layers": 2,
+      "solo8_layers": 2,
+      "roi_us": 81870.8735,
+      "decode_end_us": 52303.007,
+      "selector_us": 6.8435,
+      "prefill_compute_us": 81859.648,
+      "barrier_us": 526.423,
+      "host_gate_wait_us": 0.0,
+      "predicted_roi_us": 82397.30131885511,
+      "predicted_decode_us": 52057.15197057383,
+      "roi_pred_err_pct": 0.643,
+      "decode_pred_err_pct": -0.4701,
+      "budget_us": 52500,
+      "budget_met": true,
+      "matrix_op_total": 58261504,
+      "matrix_mov_total": 2358624,
+      "matrix_op_per_core": [
+        10924032,
+        10924032,
+        10924032,
+        10924032,
+        3641344,
+        3641344,
+        3641344,
+        3641344,
+        0
+      ],
+      "matrix_mov_per_core": [
+        434736,
+        434736,
+        434736,
+        434736,
+        154920,
+        154920,
+        154920,
+        154920,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2107973888,
+      "host_write_bytes": 108009856,
+      "pim_wait_host_ms": 19.1301,
+      "host_pkts_blocked_by_pim": 15852919,
+      "l2_demand_misses": [
+        6020306,
+        6019895,
+        6019048,
+        6018512,
+        2168044,
+        2168226,
+        2169010,
+        2167608
+      ],
+      "p_layers_us": [
+        [
+          8.511,
+          5831.893,
+          5831.893,
+          37025.118
+        ],
+        [
+          37025.828,
+          43099.736,
+          43099.736,
+          60617.054
+        ],
+        [
+          60617.689,
+          61976.374,
+          63221.452,
+          71259.938
+        ],
+        [
+          71260.469,
+          72588.519,
+          73839.693,
+          81870.035
+        ]
+      ],
+      "sha256": {
+        "config.ini": "7c54f7cf90894a86877b41e137992436585b258b75fefe98ca1de1c2b15b6506",
+        "summary.json": "809c073a0236595d85656c54128cfe89099c4237c63e9ca7261d8684dfd351cd",
+        "guest.bin": "fb084648f354492352809cd202d461ff359c9e04bddc95e0067a76edb7a1cfbb",
+        "launch.json": "1c635f275f2447b85fc2e10021655c2e00303b4d25a3664d9afc9e0742c2b83b",
+        "stats.txt": "1cd549fe799901e94bc9c18a41a3373186ea1df784f361d917802c14e3048ecc"
+      }
+    },
+    "09_w4_fullchunk_m64_53000us_sequential": {
+      "window_id": "w4_fullchunk_m64_53000us",
+      "policy": "sequential",
+      "window": {
+        "rows": 64,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 53000
+      },
+      "selected_kernel": "SOLO8",
+      "selected_mode": "serial",
+      "selected_k_ovlp": 0,
+      "dispatched": "SOLO8",
+      "corun4_layers": 0,
+      "solo8_layers": 4,
+      "roi_us": 101411.2435,
+      "decode_end_us": 45622.425,
+      "selector_us": 6.4275,
+      "prefill_compute_us": 55785.52,
+      "barrier_us": 695.644,
+      "host_gate_wait_us": 0.0,
+      "predicted_roi_us": 102926.53749504947,
+      "predicted_decode_us": 45873.04,
+      "roi_pred_err_pct": 1.4942,
+      "decode_pred_err_pct": 0.5493,
+      "budget_us": 53000,
+      "budget_met": true,
+      "matrix_op_total": 116523008,
+      "matrix_mov_total": 7457920,
+      "matrix_op_per_core": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "matrix_mov_per_core": [
+        932240,
+        932240,
+        932240,
+        932240,
+        932240,
+        932240,
+        932240,
+        932240,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2429303872,
+      "host_write_bytes": 294603072,
+      "pim_wait_host_ms": 0.2631,
+      "host_pkts_blocked_by_pim": 166445,
+      "l2_demand_misses": [
+        4730050,
+        4726684,
+        4724749,
+        4724703,
+        4729012,
+        4726349,
+        4725688,
+        4721735
+      ],
+      "p_layers_us": [
+        [
+          45623.683,
+          47262.305,
+          49000.361,
+          59598.052
+        ],
+        [
+          59598.625,
+          61222.819,
+          62957.638,
+          73512.193
+        ],
+        [
+          73512.811,
+          75139.446,
+          76866.867,
+          87490.713
+        ],
+        [
+          87491.101,
+          89094.239,
+          90854.723,
+          101410.781
+        ]
+      ],
+      "sha256": {
+        "config.ini": "5badf934bba0b2cd3e587b4082268687991e93d7fb0ee3614759373e20c40f2b",
+        "summary.json": "3525c6c89deb0afb9223f51e01822c796dc34ca539d0a369995dbf921ddc3174",
+        "guest.bin": "3d03584c4c4c88d50e0470820deb9a1c972b783cc8459dd0d7e59698db85e38a",
+        "launch.json": "0255d37ff36b7dfe8b2f8afcca9b6638433f1105c5e3532918d2cf6e7463c3e7",
+        "stats.txt": "9208bbb2e2409187e03ab82313dbcc16dd867a6bf3f7da271c816bbf95caee24"
+      }
+    },
+    "10_w4_fullchunk_m64_53000us_joint": {
+      "window_id": "w4_fullchunk_m64_53000us",
+      "policy": "joint",
+      "window": {
+        "rows": 64,
+        "pos": 128,
+        "p_layers": 4,
+        "d_layers": 28,
+        "batch": 2,
+        "kv_sum": 2562,
+        "budget_us": 53000
+      },
+      "selected_kernel": "SOLO8",
+      "selected_mode": "host_gated",
+      "selected_k_ovlp": 1,
+      "dispatched": "SOLO8",
+      "corun4_layers": 0,
+      "solo8_layers": 4,
+      "roi_us": 93784.502,
+      "decode_end_us": 52019.0705,
+      "selector_us": 6.654,
+      "prefill_compute_us": 75521.61,
+      "barrier_us": 783.658,
+      "host_gate_wait_us": 18252.5195,
+      "predicted_roi_us": 95168.15783236487,
+      "predicted_decode_us": 52378.03471107778,
+      "roi_pred_err_pct": 1.4754,
+      "decode_pred_err_pct": 0.6901,
+      "budget_us": 53000,
+      "budget_met": true,
+      "matrix_op_total": 116523008,
+      "matrix_mov_total": 7457920,
+      "matrix_op_per_core": [
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        14565376,
+        0
+      ],
+      "matrix_mov_per_core": [
+        932240,
+        932240,
+        932240,
+        932240,
+        932240,
+        932240,
+        932240,
+        932240,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2430851200,
+      "host_write_bytes": 295363008,
+      "pim_wait_host_ms": 14.4464,
+      "host_pkts_blocked_by_pim": 36628283,
+      "l2_demand_misses": [
+        4731480,
+        4727345,
+        4732008,
+        4725933,
+        4723926,
+        4730708,
+        4727703,
+        4728295
+      ],
+      "p_layers_us": [
+        [
+          7.907,
+          3758.133,
+          7504.569,
+          33766.904
+        ],
+        [
+          52020.302,
+          53649.912,
+          55412.488,
+          65994.64
+        ],
+        [
+          65995.217,
+          67611.647,
+          69334.257,
+          79912.068
+        ],
+        [
+          79912.58,
+          81539.883,
+          83275.082,
+          93784.003
+        ]
+      ],
+      "sha256": {
+        "config.ini": "aed589cae84ce50de5cb78a04d1ffd0153419e072bcd8d108e686eb447cf922e",
+        "summary.json": "74df13b0da390037648e60859675a26c388a056657af0df7fcffc5296002f953",
+        "guest.bin": "1d1217978fc3efe9ed7c15ea9421b33a85d15e17d8e017dc46e7bfc27f0f04bf",
+        "launch.json": "cc1b17c51665d7028536a96800f749e9968d2fd67f6a6dde3c761c1fd4fc7aca",
+        "stats.txt": "952a6baffc4eca9f44ce457b56ed3c92b19c0ebd04a3bf4e0eea112e3ad18c82"
+      }
+    }
+  }
+}

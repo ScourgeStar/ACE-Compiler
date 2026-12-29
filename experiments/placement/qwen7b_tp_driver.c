@@ -28,6 +28,12 @@
 #include "ace/Runtime/ace_joint_dispatch.h"
 #include "ace/Runtime/ace_joint_report.h"
 #endif
+#ifdef ACE_CORUN_PREFILL
+#include "ace/Runtime/ace_corun_dispatch.h"
+#include "ace/Runtime/ace_corun_report.h"
+#elif defined(ACE_CORUN_CALIB_DRIVER)
+#include "corun/tensor_kernels.h"
+#endif
 #ifdef ACE_HAS_STAGE_PROFILE
 #include "stage_profile.h"
 #endif
@@ -128,6 +134,12 @@ typedef struct {
 #ifdef ACE_JOINT_PREFILL
     ace_joint_record_t joint;
 #endif
+#ifdef ACE_CORUN_PREFILL
+    ace_corun_record_t corun;
+#endif
+#if defined(ACE_CORUN_PREFILL) || defined(ACE_CORUN_CALIB_DRIVER)
+    int force_corun4;
+#endif
     uint32_t tr_p_cnt;
     uint64_t tr_p_start[ACE_PHASE_TRACE_MAX];
     uint64_t tr_p_qkv_end[ACE_PHASE_TRACE_MAX];
@@ -147,6 +159,9 @@ typedef struct {
     _Alignas(64) _Atomic unsigned pre_done_a;
     _Alignas(64) _Atomic unsigned pre_workers_sleeping;
     _Alignas(64) _Atomic int pre_main_sleeping;
+    _Alignas(64) _Atomic unsigned pre_ready_a;
+    _Alignas(64) _Atomic unsigned dec_ready_a;
+    _Alignas(64) _Atomic int dec_done_a;
     unsigned pre_active;
 
 #ifdef ACE_TENSOR_PARALLEL
@@ -207,6 +222,12 @@ static int reserve_bytes(size_t *left, size_t count, size_t size) {
 
 typedef struct { ctx_t *c; unsigned tid; } warg_t;
 static warg_t g_wargs[7];
+
+static __attribute__((noinline)) void ace_prefault_stack_256k(void) {
+    volatile unsigned char frame[256u * 1024u];
+    for (size_t off = 0; off < sizeof(frame); off += 4096u)
+        frame[off] = (unsigned char)(off >> 12);
+}
 
 static void *layer_alloc(ctx_t *c, unsigned layer, size_t bytes) {
 #if ACE_COLORED_LAYERS
@@ -322,6 +343,8 @@ static void *pre_worker(void *arg) {
     ctx_t *c = w->c;
     unsigned tid = w->tid;
     ace_tls_subworker = 1;
+    ace_prefault_stack_256k();
+    atomic_fetch_add_explicit(&c->pre_ready_a, 1u, memory_order_release);
     uint64_t seen = 0;
     for (;;) {
         uint64_t st = atomic_load_explicit(&c->pre_state_a, memory_order_acquire);
@@ -400,6 +423,8 @@ static uint64_t dispatch_timed(ctx_t *c, unsigned threads, int phase) {
 static void *dec_worker(void *arg) {
     ctx_t *c = (ctx_t *)arg;
     ace_tls_subworker = 1;
+    ace_prefault_stack_256k();
+    atomic_store_explicit(&c->dec_ready_a, 1u, memory_order_release);
     uint64_t seen = 0;
     for (;;) {
         pthread_mutex_lock(&c->dec_mu);
@@ -425,6 +450,10 @@ static void *dec_worker(void *arg) {
 #ifdef ACE_JOINT_PREFILL
         if (c->joint.policy) c->joint.decode_end_ticks = tdiff(c->roi_t0_tick, t1);
 #endif
+#ifdef ACE_CORUN_PREFILL
+        if (c->corun.policy) c->corun.decode_end_ticks = tdiff(c->roi_t0_tick, t1);
+#endif
+        atomic_store_explicit(&c->dec_done_a, 1, memory_order_release);
         pthread_mutex_lock(&c->dec_mu);
         c->dec_done = 1;
         pthread_cond_signal(&c->dec_done_cv);
@@ -441,6 +470,7 @@ static void dec_start(ctx_t *c, const ace_decode_batch_t *b,
     c->dec_l1 = l1;
     c->dec_reps = reps;
     c->dec_done = 0;
+    atomic_store_explicit(&c->dec_done_a, 0, memory_order_release);
     ++c->dec_gen;
     pthread_cond_signal(&c->dec_cv);
     pthread_mutex_unlock(&c->dec_mu);
@@ -468,6 +498,29 @@ static void run_prefill_layer(ctx_t *c, unsigned pl) {
     unsigned ffn_groups = c->p_threads / ffn_tp;
     if (groups > (unsigned)pcfg.chunk_m / 16u) groups = (unsigned)pcfg.chunk_m / 16u;
     if (ffn_groups > (unsigned)pcfg.chunk_m / 16u) ffn_groups = (unsigned)pcfg.chunk_m / 16u;
+#if defined(ACE_CORUN_PREFILL) || defined(ACE_CORUN_CALIB_DRIVER)
+    int corun_d_fin = 1;
+    unsigned corun_cur_k = 1u;
+#ifdef ACE_CORUN_PREFILL
+    if (c->corun.policy) {
+        corun_d_fin = atomic_load_explicit(&c->dec_done_a, memory_order_acquire) != 0;
+        corun_cur_k = ace_corun_layer_kernel(&c->corun, c->corun.bound_layers, corun_d_fin);
+        if (corun_cur_k == ACE_CORUN_KERNEL_CORUN4) {
+            tp = 4u;
+            ffn_tp = 4u;
+            groups = 1u;
+            ffn_groups = 1u;
+        }
+    } else
+#endif
+    if (c->force_corun4) {
+        corun_cur_k = 0u;
+        tp = 4u;
+        ffn_tp = 4u;
+        groups = 1u;
+        ffn_groups = 1u;
+    }
+#endif
     unsigned eff_p = groups * tp;
     unsigned ffn_eff_p = ffn_groups * ffn_tp;
     unsigned norm_eff_p = ffn_eff_p > eff_p ? ffn_eff_p : eff_p;
@@ -486,6 +539,21 @@ static void run_prefill_layer(ctx_t *c, unsigned pl) {
     };
 #ifdef ACE_JOINT_PREFILL
     if (c->joint.policy && ace_joint_observe(&c->joint, &c->tensor, local_m, ffn_local_m)) abort();
+#endif
+#ifdef ACE_CORUN_PREFILL
+    if (c->corun.policy) {
+        c->tensor.kernels = ace_corun_table(corun_cur_k, local_m);
+        c->tensor.ffn_kernels = ace_corun_table(corun_cur_k, ffn_local_m);
+        if (ace_corun_observe(&c->corun, &c->tensor, local_m, ffn_local_m, corun_d_fin)) abort();
+    } else
+#endif
+#if defined(ACE_CORUN_PREFILL) || defined(ACE_CORUN_CALIB_DRIVER)
+    if (c->force_corun4) {
+        c->tensor.kernels = (local_m == 16u) ? &ace_tensor_m16_corun
+                          : (local_m == 32u ? &ace_tensor_m32_corun : &ace_tensor_m64_corun);
+        c->tensor.ffn_kernels = (ffn_local_m == 16u) ? &ace_tensor_m16_corun
+                              : (ffn_local_m == 32u ? &ace_tensor_m32_corun : &ace_tensor_m64_corun);
+    }
 #endif
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     if (c->pim_gate_active)
@@ -578,6 +646,12 @@ int main(int argc, char **argv) {
 #ifdef ACE_JOINT_PREFILL
     unsigned joint_policy = ACE_JOINT_OFF;
 #endif
+#ifdef ACE_CORUN_PREFILL
+    unsigned corun_policy = ACE_CORUN_OFF;
+#endif
+#if defined(ACE_CORUN_PREFILL) || defined(ACE_CORUN_CALIB_DRIVER)
+    int calib_corun4 = 0;
+#endif
     if (p8) {
         if (!strcmp(mode, "preonly")) mode = "prefill";
         else if (!strcmp(mode, "deconly")) mode = "decode";
@@ -588,10 +662,28 @@ int main(int argc, char **argv) {
         else if (!strcmp(mode, "joint01")) { mode = "cross"; joint_policy = ACE_JOINT_SEARCH; }
         else if (!strcmp(mode, "joint02")) { mode = "cross"; joint_policy = ACE_JOINT_SEQUENTIAL; }
 #endif
+#ifdef ACE_CORUN_PREFILL
+        else if (!strcmp(mode, "corun01")) { mode = "cross"; corun_policy = ACE_CORUN_JOINT; }
+        else if (!strcmp(mode, "corun02")) { mode = "cross"; corun_policy = ACE_CORUN_SEQUENTIAL; }
+        else if (!strcmp(mode, "corun03")) { mode = "cross"; corun_policy = ACE_CORUN_2A_ONLY; }
+        else if (!strcmp(mode, "corun04")) { mode = "cross"; corun_policy = ACE_CORUN_2B_ONLY; }
+        else if (!strcmp(mode, "corun05")) { mode = "cross"; corun_policy = ACE_CORUN_FIXED_CORUN4; }
+        else if (!strcmp(mode, "corun06")) { mode = "cross"; corun_policy = ACE_CORUN_FIXED_SOLO8; }
+#endif
+#if defined(ACE_CORUN_PREFILL) || defined(ACE_CORUN_CALIB_DRIVER)
+        else if (!strcmp(mode, "pre8sol")) { mode = "prefill"; }
+        else if (!strcmp(mode, "pre4cor")) { mode = "prefill"; calib_corun4 = 1; }
+        else if (!strcmp(mode, "crs8sol")) { mode = "cross"; }
+        else if (!strcmp(mode, "crs4cor")) { mode = "cross"; calib_corun4 = 1; }
+#endif
         for (int i = 2; i <= 14; ++i)
             if (i != 8 && (!argv[i][0] || argv[i][strspn(argv[i], "0123456789")])) return 2;
     }
     ctx_t c = {0};
+    atomic_store_explicit(&c.dec_done_a, 1, memory_order_relaxed);
+#if defined(ACE_CORUN_PREFILL) || defined(ACE_CORUN_CALIB_DRIVER)
+    c.force_corun4 = calib_corun4;
+#endif
     c.cfg = model_get_model_config();
     c.kt64 = model_get_kernel_table();
 #ifdef ACE_TENSOR_PARALLEL
@@ -806,6 +898,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    ace_prefault_stack_256k();
     if (c.p_threads > 1u) {
         if (c.p_threads > 8u) abort();
         for (unsigned t = 0; t < c.p_threads; ++t) {
@@ -820,6 +913,8 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < c.pre_workers; ++i) {
             g_wargs[i] = (warg_t){&c, i + 1u};
             if (pthread_create(&c.pre_th[i], NULL, pre_worker, &g_wargs[i]) != 0) abort();
+            while (atomic_load_explicit(&c.pre_ready_a, memory_order_acquire) < i + 1u)
+                __asm__ __volatile__("pause");
         }
     }
     if (c.d_thread) {
@@ -828,6 +923,8 @@ int main(int argc, char **argv) {
         pthread_cond_init(&c.dec_done_cv, NULL);
         if (pthread_create(&c.dec_th, NULL, dec_worker, &c) != 0) abort();
         c.dec_alive = 1;
+        while (!atomic_load_explicit(&c.dec_ready_a, memory_order_acquire))
+            __asm__ __volatile__("pause");
     }
 
     ace_decode_batch_t batch = {
@@ -891,6 +988,21 @@ int main(int argc, char **argv) {
         c.joint.selector_ticks = tdiff(c.roi_t0_tick, ace_hw_cur_tick());
     }
 #endif
+#ifdef ACE_CORUN_PREFILL
+    unsigned corun_host_k_ovlp = 0u;
+    if (corun_policy) {
+        uint64_t kv_sum = 0;
+        for (unsigned j = 0; j < c.b_dec; ++j) kv_sum += (uint64_t)c.input_kv[j] + 1;
+        ace_corun_window_t w = {c.chunk_m, c.pos_offset, c.p_end - c.p_begin, c.d_end,
+                                c.b_dec, kv_sum, (uint32_t)c.phase_mode};
+        if (ace_corun_select(&c.corun, corun_policy, w)) abort();
+        mode = c.corun.selected.mode == ACE_CORUN_MODE_SERIAL ? "serial" : "cross";
+        c.phase_mode = (c.corun.selected.mode == ACE_CORUN_MODE_PIM_GATED) ? 1 : 0;
+        if (c.corun.selected.mode == ACE_CORUN_MODE_HOST_GATED)
+            corun_host_k_ovlp = c.corun.selected.k_ovlp;
+        c.corun.selector_ticks = tdiff(c.roi_t0_tick, ace_hw_cur_tick());
+    }
+#endif
     if (!strcmp(mode, "prefill")) {
         for (unsigned pl = c.p_begin; pl < c.p_end; ++pl) run_prefill_layer(&c, pl);
     } else if (!strcmp(mode, "decode")) {
@@ -934,6 +1046,12 @@ int main(int argc, char **argv) {
                     f_grp = c.p_threads / ACE_FFN_TENSOR_PARALLEL;
                     if (p_grp > m_pad / 16u) p_grp = m_pad / 16u;
                     if (f_grp > m_pad / 16u) f_grp = m_pad / 16u;
+#ifdef ACE_CORUN_PREFILL
+                    if (corun_policy && c.corun.selected.kernel == ACE_CORUN_KERNEL_CORUN4) {
+                        p_grp = 1u;
+                        f_grp = 1u;
+                    }
+#endif
 #endif
                     uint64_t kv_sum = 0ULL;
                     for (unsigned j = 0; j < c.b_dec; ++j) kv_sum += (uint64_t)(c.input_kv[j] + 1u);
@@ -951,15 +1069,36 @@ int main(int argc, char **argv) {
                 }
                 ace_ring_prefill_window(1);
                 dec_start(&c, &batch, 0, c.d_end, c.dec_batches);
-                for (unsigned pl = c.p_begin; pl < c.p_end; ++pl) run_prefill_layer(&c, pl);
-                if (c.pim_gate_active) {
-                    ace_phase_ctrl_free(&c.pim_phase_ctrl);
-                    c.pim_gate_active = 0;
-                    batch.pim_phase_gate = NULL;
-                    batch.pim_phase_ctrl = NULL;
+                int host_gated_joined = 0;
+                for (unsigned pl = c.p_begin; pl < c.p_end; ++pl) {
+#ifdef ACE_CORUN_PREFILL
+                    if (corun_policy && corun_host_k_ovlp &&
+                        (pl - c.p_begin) == corun_host_k_ovlp) {
+                        if (c.pim_gate_active) {
+                            ace_phase_ctrl_free(&c.pim_phase_ctrl);
+                            c.pim_gate_active = 0;
+                            batch.pim_phase_gate = NULL;
+                            batch.pim_phase_ctrl = NULL;
+                        }
+                        ace_ring_prefill_window(0);
+                        uint64_t hg0 = ace_hw_cur_tick();
+                        dec_wait(&c);
+                        c.corun.host_gate_wait_ticks += tdiff(hg0, ace_hw_cur_tick());
+                        host_gated_joined = 1;
+                    }
+#endif
+                    run_prefill_layer(&c, pl);
                 }
-                ace_ring_prefill_window(0);
-                dec_wait(&c);
+                if (!host_gated_joined) {
+                    if (c.pim_gate_active) {
+                        ace_phase_ctrl_free(&c.pim_phase_ctrl);
+                        c.pim_gate_active = 0;
+                        batch.pim_phase_gate = NULL;
+                        batch.pim_phase_ctrl = NULL;
+                    }
+                    ace_ring_prefill_window(0);
+                    dec_wait(&c);
+                }
             } else {
                 int all_pool0 = 0;
 #if ACE_COLORED_LAYERS
@@ -1071,6 +1210,27 @@ int main(int argc, char **argv) {
             c.joint.bound_layers != c.p_end - c.p_begin || !c.joint.decode_end_ticks) abort();
         printf(",\"joint\":");
         ace_joint_report(&c.joint);
+    }
+#endif
+#ifdef ACE_CORUN_PREFILL
+    if (corun_policy) {
+        if (!strcmp(mode, "serial")) {
+            c.corun.actual_mode = ACE_CORUN_MODE_SERIAL;
+            c.corun.actual_k_ovlp = 0u;
+        } else if (corun_host_k_ovlp) {
+            c.corun.actual_mode = ACE_CORUN_MODE_HOST_GATED;
+            c.corun.actual_k_ovlp = corun_host_k_ovlp;
+        } else {
+            c.corun.actual_mode = gate_enabled ? ACE_CORUN_MODE_PIM_GATED : ACE_CORUN_MODE_IMMEDIATE;
+            c.corun.actual_k_ovlp = c.p_end - c.p_begin;
+        }
+        if (c.corun.actual_mode != c.corun.selected.mode ||
+            c.corun.actual_k_ovlp != c.corun.selected.k_ovlp ||
+            c.corun.bound_layers != c.p_end - c.p_begin ||
+            c.corun.corun4_layers + c.corun.solo8_layers != c.p_end - c.p_begin ||
+            !c.corun.decode_end_ticks) abort();
+        printf(",\"corun\":");
+        ace_corun_report(&c.corun);
     }
 #endif
     if (use_profile_selector) {

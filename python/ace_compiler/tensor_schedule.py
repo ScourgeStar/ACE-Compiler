@@ -214,29 +214,41 @@ def dispatched_projections(spec, grid):
         yield name, workers, spec["by_local_m"][str(m)][name]
 
 
-def physical_projections(plan, grid, *, tf=False):
+def physical_projections(plan, grid, *, tf=False, corun=False):
     """Resolve symbols for a verified auto-plan using the actual two worker grids.
 
     A single-variant bundle can run at a different thread count from its
     compiled profile. Use its verified blocking in that case. A joint dispatch
     must have a profile for every physical call, including its pipeline.
     """
-    auto = plan["tensor_auto_plan"]
+    if tf and corun:
+        raise ValueError("cannot select both tf and corun variants")
     fusion = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
     fused = fusion.get("sibling_shared_apack", False)
-    variant = plan["joint_prefill"]["tf_plan"] if tf else plan
-    for name, workers, m in projection_grid(auto["tp_attn"], auto["tp_ffn"], grid, fused=fused):
+    if corun:
+        variant = plan["corun_prefill"]["corun_plan"]
+        auto = variant["tensor_auto_plan"]
+        eff_grid = dict(grid, active_threads=4, ffn_active_threads=4)
+        suffix = "_corun"
+        dual_key = "corun_prefill"
+    else:
+        variant = plan["joint_prefill"]["tf_plan"] if tf else plan
+        auto = plan["tensor_auto_plan"]
+        eff_grid = grid
+        suffix = "_tf" if tf else ""
+        dual_key = "corun_prefill" if "corun_prefill" in plan else "joint_prefill"
+    for name, workers, m in projection_grid(auto["tp_attn"], auto["tp_ffn"], eff_grid, fused=fused):
         local = auto["by_local_m"][str(m)]
         base = local[{"qkv": "q", "gate_up": "gate"}.get(name, name)]
-        symbol = f"tensor_m{m}{'_tf' if tf else ''}_{name}_proj"
+        symbol = f"tensor_m{m}{suffix}_{name}_proj"
         if fused:
             desc = next((stage["projections"][name]
                          for bucket in variant["stage_profile"]["buckets"]
-                         if bucket["padded_m"] == grid["padded_rows"] or "joint_prefill" not in plan
+                         if bucket["padded_m"] == eff_grid["padded_rows"] or dual_key not in plan
                          for stage in bucket["stages"].values()
                          if name in stage.get("projections", {}) and
                          stage["projections"][name]["shape_m"] == m), None)
-            if desc is None and "joint_prefill" in plan:
+            if desc is None and dual_key in plan:
                 raise ValueError(f"joint dispatch has no compiled descriptor for {symbol}")
             if desc is None and name in ("qkv", "gate_up"):
                 group = ("q", "k", "v") if name == "qkv" else ("gate", "up")

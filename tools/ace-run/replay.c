@@ -7,6 +7,9 @@
 #ifdef ACE_JOINT_PREFILL
 #include "ace/Runtime/ace_joint_report.h"
 #endif
+#ifdef ACE_CORUN_PREFILL
+#include "ace/Runtime/ace_corun_report.h"
+#endif
 
 #include <errno.h>
 #include <inttypes.h>
@@ -35,6 +38,9 @@ typedef struct {
     event_t *events;
 #ifdef ACE_JOINT_PREFILL
     ace_joint_record_t *joint;
+#endif
+#ifdef ACE_CORUN_PREFILL
+    ace_corun_record_t *corun;
 #endif
     uint32_t *decodes;
     size_t nevents, ndecodes, max_events, max_decodes;
@@ -131,6 +137,12 @@ static int read_trace(FILE *in, const ace_program_t *p, trace_t *t) {
         if (!t->joint) return -1;
     }
 #endif
+#ifdef ACE_CORUN_PREFILL
+    if (p->corun_policy) {
+        t->corun = calloc(t->max_events, sizeof(*t->corun));
+        if (!t->corun) return -1;
+    }
+#endif
     t->decodes = calloc(t->max_decodes, sizeof(*t->decodes));
     return !t->events || (t->max_decodes && !t->decodes) ? -1 : 0;
 }
@@ -156,6 +168,10 @@ static int record_step(trace_t *t, const ace_step_t *s, uint64_t start, uint64_t
 #ifdef ACE_JOINT_PREFILL
     if (!!t->joint != !!s->joint) return -1;
     if (t->joint) t->joint[t->nevents] = *s->joint;
+#endif
+#ifdef ACE_CORUN_PREFILL
+    if (!!t->corun != !!s->corun) return -1;
+    if (t->corun) t->corun[t->nevents] = *s->corun;
 #endif
     t->events[t->nevents++] = (event_t){s->epoch, start, end, s->prefill, s->chunk, s->ndecode,
                                       s->layer_begin, s->layer_end};
@@ -374,6 +390,16 @@ int ace_replay(const ace_program_t *program, const char *weights,
         putchar(']');
     }
 #endif
+#ifdef ACE_CORUN_PREFILL
+    if (t.corun) {
+        printf(",\"corun\":[");
+        for (size_t i = 0; i < t.nevents; ++i) {
+            if (i) putchar(',');
+            ace_corun_report(t.corun+i);
+        }
+        putchar(']');
+    }
+#endif
     puts("}");
     if (!fflush(stdout) && !ferror(stdout)) rc = EXIT_SUCCESS;
 done:
@@ -390,6 +416,9 @@ done:
     free(t.events);
 #ifdef ACE_JOINT_PREFILL
     free(t.joint);
+#endif
+#ifdef ACE_CORUN_PREFILL
+    free(t.corun);
 #endif
     free(t.decodes);
     return rc;

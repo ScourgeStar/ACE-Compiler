@@ -20,6 +20,17 @@ static uint64_t joint_tick(void) {
 #endif
 }
 #endif
+#ifdef ACE_CORUN_PREFILL
+#include "ace/Runtime/ace_corun_dispatch.h"
+_Static_assert(sizeof(ace_corun_record_t) <= 192, "adjust joint_trace host estimate");
+static uint64_t corun_tick(void) {
+#ifdef ACE_GEM5_DOORBELL
+    return ace_hw_cur_tick();
+#else
+    return 0;
+#endif
+}
+#endif
 
 #include <math.h>
 #include <pthread.h>
@@ -94,6 +105,9 @@ typedef struct {
     _Alignas(64) _Atomic unsigned pre_done_a;
     _Alignas(64) _Atomic unsigned pre_workers_sleeping;
     _Alignas(64) _Atomic int pre_main_sleeping;
+    _Alignas(64) _Atomic unsigned pre_ready_a;
+    _Alignas(64) _Atomic unsigned dec_ready_a;
+    _Alignas(64) _Atomic int dec_done_a;
     unsigned pre_active;
     ace_model_config_t pre_sub_cfg;
     const ace_layer_kernel_table_t *pre_sub_kt;
@@ -126,6 +140,10 @@ typedef struct {
     ace_joint_record_t joint;
     uint64_t joint_start;
 #endif
+#ifdef ACE_CORUN_PREFILL
+    ace_corun_record_t corun;
+    uint64_t corun_start;
+#endif
 } session_t;
 
 typedef struct {
@@ -133,6 +151,14 @@ typedef struct {
     unsigned tid;
 } pre_worker_arg_t;
 static pre_worker_arg_t g_pre_args[MAX_PREFILL_THREADS-1];
+
+/* Fault 64 contiguous 4 KiB stack pages (8 full sweeps of all 8 L2 page colors
+ * for a 512 KiB 16-way L2) sequentially per worker before ROI entry. */
+static __attribute__((noinline)) void ace_prefault_stack_256k(void) {
+    volatile unsigned char frame[256u * 1024u];
+    for (size_t off = 0; off < sizeof(frame); off += 4096u)
+        frame[off] = (unsigned char)(off >> 12);
+}
 
 static void *allocate(size_t elements, size_t bytes) {
     return ace_aligned64_alloc(elements * bytes, 0);
@@ -220,6 +246,15 @@ static int validate_shape(session_t *s) {
     REQUIRE(p->joint_policy || !p->decode_budget_us);
     if (p->joint_policy) {
         REQUIRE(p->joint_policy <= ACE_JOINT_TFP_ONLY && !b->serial && ace_decode_thread &&
+                ace_prefill_threads == 8 && ace_attention_order == ACE_ATTN_FUSED &&
+                !ace_pim_phase_aware && !ace_tpot_slo_ns && !ace_ttft_slo_ns &&
+                !ace_slice_coarse && ace_scheduler_policy == ACE_SCHED_CADENCE);
+    }
+#endif
+#ifdef ACE_CORUN_PREFILL
+    REQUIRE(p->corun_policy || !p->decode_budget_us);
+    if (p->corun_policy) {
+        REQUIRE(p->corun_policy <= ACE_CORUN_FIXED_SOLO8 && !b->serial && ace_decode_thread &&
                 ace_prefill_threads == 8 && ace_attention_order == ACE_ATTN_FUSED &&
                 !ace_pim_phase_aware && !ace_tpot_slo_ns && !ace_ttft_slo_ns &&
                 !ace_slice_coarse && ace_scheduler_policy == ACE_SCHED_CADENCE);
@@ -339,6 +374,12 @@ static int validate(session_t *s) {
     if (p->joint_policy) {
         res->joint = calloc(max_epochs, sizeof(*res->joint));
         REQUIRE(res->joint);
+    }
+#endif
+#ifdef ACE_CORUN_PREFILL
+    if (p->corun_policy) {
+        res->corun = calloc(max_epochs, sizeof(*res->corun));
+        REQUIRE(res->corun);
     }
 #endif
     if (max_decodes) {
@@ -778,6 +819,8 @@ static void *pre_worker_main(void *arg) {
     session_t *s = wa->s;
     unsigned tid = wa->tid;
     ace_tls_subworker = 1;
+    ace_prefault_stack_256k();
+    atomic_fetch_add_explicit(&s->pre_ready_a, 1u, memory_order_release);
     uint64_t seen = 0;
     for (;;) {
         uint64_t st = atomic_load_explicit(&s->pre_state_a, memory_order_acquire);
@@ -817,6 +860,8 @@ static void *pre_worker_main(void *arg) {
 static void *dec_worker_main(void *arg) {
     session_t *s = (session_t *)arg;
     ace_tls_subworker = 1;
+    ace_prefault_stack_256k();
+    atomic_store_explicit(&s->dec_ready_a, 1u, memory_order_release);
     uint64_t seen = 0;
     for (;;) {
         pthread_mutex_lock(&s->dec_mu);
@@ -832,6 +877,10 @@ static void *dec_worker_main(void *arg) {
 #ifdef ACE_JOINT_PREFILL
         if (s->program->joint_policy) s->joint.decode_end_ticks = joint_tick() - s->joint_start;
 #endif
+#ifdef ACE_CORUN_PREFILL
+        if (s->program->corun_policy) s->corun.decode_end_ticks = corun_tick() - s->corun_start;
+#endif
+        atomic_store_explicit(&s->dec_done_a, 1, memory_order_release);
         pthread_mutex_lock(&s->dec_mu);
         s->dec_status = rc;
         s->dec_in_flight = in_flight;
@@ -843,6 +892,8 @@ static void *dec_worker_main(void *arg) {
 }
 
 static int start_workers(session_t *s) {
+    ace_prefault_stack_256k();
+    atomic_store_explicit(&s->dec_done_a, 1, memory_order_relaxed);
     if (s->prefill_threads > 1u) {
         pthread_mutex_init(&s->pre_mu, NULL);
         pthread_cond_init(&s->pre_cv, NULL);
@@ -852,6 +903,8 @@ static int start_workers(session_t *s) {
             if (pthread_create(&s->pre_threads[i], NULL, pre_worker_main, &g_pre_args[i]) != 0)
                 return -1;
             ++s->pre_worker_count;
+            while (atomic_load_explicit(&s->pre_ready_a, memory_order_acquire) < i + 1u)
+                ACE_CPU_PAUSE();
         }
     }
     if (s->decode_thread_on) {
@@ -861,6 +914,8 @@ static int start_workers(session_t *s) {
         if (pthread_create(&s->dec_thread, NULL, dec_worker_main, s) != 0)
             return -1;
         s->dec_worker_alive = 1;
+        while (!atomic_load_explicit(&s->dec_ready_a, memory_order_acquire))
+            ACE_CPU_PAUSE();
     }
     return 0;
 }
@@ -906,6 +961,7 @@ static void dec_worker_start(session_t *s, const uint32_t *decoders, unsigned co
     s->dec_done = 0;
     s->dec_status = 0;
     s->dec_in_flight = 0;
+    atomic_store_explicit(&s->dec_done_a, 0, memory_order_release);
     ++s->dec_gen;
     pthread_cond_signal(&s->dec_cv);
     pthread_mutex_unlock(&s->dec_mu);
@@ -979,6 +1035,20 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
     unsigned m = pre_cfg->chunk_m;
     if (groups > m / 16) groups = m / 16;
     if (ffn_groups > m / 16) ffn_groups = m / 16;
+#ifdef ACE_CORUN_PREFILL
+    int corun_d_fin = 1;
+    unsigned corun_cur_k = ACE_CORUN_KERNEL_SOLO8;
+    if (program->corun_policy) {
+        corun_d_fin = atomic_load_explicit(&s->dec_done_a, memory_order_acquire) != 0;
+        corun_cur_k = ace_corun_layer_kernel(&s->corun, s->corun.bound_layers, corun_d_fin);
+        if (corun_cur_k == ACE_CORUN_KERNEL_CORUN4) {
+            tp = 4u;
+            ffn_tp = 4u;
+            groups = 1u;
+            ffn_groups = 1u;
+        }
+    }
+#endif
     unsigned eff_p = groups * tp;
     unsigned ffn_eff_p = ffn_groups * ffn_tp;
     unsigned norm_eff_p = ffn_eff_p > eff_p ? ffn_eff_p : eff_p;
@@ -1002,6 +1072,13 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
         s->tensor.kernels = ace_joint_table(k, local_m);
         s->tensor.ffn_kernels = ace_joint_table(k, ffn_local_m);
         if (ace_joint_observe(&s->joint, &s->tensor, local_m, ffn_local_m)) abort();
+    }
+#endif
+#ifdef ACE_CORUN_PREFILL
+    if (program->corun_policy) {
+        s->tensor.kernels = ace_corun_table(corun_cur_k, local_m);
+        s->tensor.ffn_kernels = ace_corun_table(corun_cur_k, ffn_local_m);
+        if (ace_corun_observe(&s->corun, &s->tensor, local_m, ffn_local_m, corun_d_fin)) abort();
     }
 #endif
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
@@ -1317,6 +1394,10 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
             if (s->program->joint_policy)
                 gate = s->joint.selected.mode == ACE_EXEC_CROSS_GATED;
 #endif
+#ifdef ACE_CORUN_PREFILL
+            if (s->program->corun_policy)
+                gate = s->corun.selected.mode == ACE_CORUN_MODE_PIM_GATED;
+#endif
             if (gate && ace_phase_eligible(s->queue.items[w->a].prefilled, groups)) {
                 unsigned tp = ACE_TENSOR_PARALLEL;
                 unsigned ffn_tp = ACE_FFN_TENSOR_PARALLEL;
@@ -1325,6 +1406,13 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
                 unsigned m_pad = (unsigned)w->cfg->chunk_m;
                 if (p_groups > m_pad / 16u) p_groups = m_pad / 16u;
                 if (ffn_groups > m_pad / 16u) ffn_groups = m_pad / 16u;
+#ifdef ACE_CORUN_PREFILL
+                if (s->program->corun_policy &&
+                    s->corun.selected.kernel == ACE_CORUN_KERNEL_CORUN4) {
+                    p_groups = 1u;
+                    ffn_groups = 1u;
+                }
+#endif
                 uint64_t kv_sum = 0ULL;
                 for (unsigned j = 0; j < w->batch->count; ++j) {
                     const ace_queue_item_t *it = s->queue.items + w->decoders[j];
@@ -1351,6 +1439,18 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
         if (s->program->joint_policy && p < pe)
             s->joint.actual_mode = s->pim_gate_active ? ACE_EXEC_CROSS_GATED : ACE_EXEC_CROSS_IMMEDIATE;
 #endif
+#ifdef ACE_CORUN_PREFILL
+        if (s->program->corun_policy && p < pe) {
+            if (s->corun.selected.mode == ACE_CORUN_MODE_HOST_GATED &&
+                (pe - p) < s->corun.window.p_layers) {
+                s->corun.actual_mode = ACE_CORUN_MODE_HOST_GATED;
+            } else {
+                s->corun.actual_mode = s->pim_gate_active ? ACE_CORUN_MODE_PIM_GATED
+                                                          : ACE_CORUN_MODE_IMMEDIATE;
+            }
+            s->corun.actual_k_ovlp = pe - p;
+        }
+#endif
         dec_worker_start(s, w->decoders, w->batch->count, w->batch, d, de);
     }
     int pre_error = 0;
@@ -1375,7 +1475,15 @@ static int worker_window(worker_epoch_t *w, unsigned p, unsigned pe, unsigned d,
 #if ACE_ASYNC_RING
         if (p < pe) ace_ring_prefill_window(0);
 #endif
+#ifdef ACE_CORUN_PREFILL
+        uint64_t hg_t0 = (s->program->corun_policy && p < pe &&
+                          s->corun.selected.mode == ACE_CORUN_MODE_HOST_GATED &&
+                          (pe - p) < s->corun.window.p_layers) ? corun_tick() : 0ULL;
+#endif
         REQUIRE(dec_worker_wait(s, &ticks) == 0);
+#ifdef ACE_CORUN_PREFILL
+        if (hg_t0) s->corun.host_gate_wait_ticks += corun_tick() - hg_t0;
+#endif
         r->pim_gate_wait_ticks += s->dec_batch.pim_gate_wait_ticks;
         if (p < pe) r->paired_in_flight_ticks += ticks;
     }
@@ -1521,17 +1629,28 @@ static int execute_stages(session_t *s, unsigned a, const uint32_t *decoders,
 #if ACE_COLORED_LAYERS && ACE_LAYER_SKEW
             REQUIRE(!dispatch_pools(&w, begin, end));
 #else
-            unsigned d = offset;
-            REQUIRE(d < s->l);
-            if (d) REQUIRE(!worker_window(&w, 0, 0, 0, d));
-            for (unsigned p = begin; p < end;) {
-                unsigned width = skew && skew < end-p ? skew : end-p;
-                unsigned de = !skew || width > s->l-d ? s->l : d + width;
-                REQUIRE(!worker_window(&w, p, p + width, d < de ? d : 0, d < de ? de : 0));
-                p += width;
-                d = de;
+#ifdef ACE_CORUN_PREFILL
+            if (s->program->corun_policy &&
+                s->corun.selected.mode == ACE_CORUN_MODE_HOST_GATED) {
+                unsigned ko = s->corun.selected.k_ovlp;
+                REQUIRE(!offset && ko >= 1u && ko < end - begin);
+                REQUIRE(!worker_window(&w, begin, begin + ko, 0, s->l));
+                REQUIRE(!worker_window(&w, begin + ko, end, 0, 0));
+            } else
+#endif
+            {
+                unsigned d = offset;
+                REQUIRE(d < s->l);
+                if (d) REQUIRE(!worker_window(&w, 0, 0, 0, d));
+                for (unsigned p = begin; p < end;) {
+                    unsigned width = skew && skew < end-p ? skew : end-p;
+                    unsigned de = !skew || width > s->l-d ? s->l : d + width;
+                    REQUIRE(!worker_window(&w, p, p + width, d < de ? d : 0, d < de ? de : 0));
+                    p += width;
+                    d = de;
+                }
+                if (d < s->l) REQUIRE(!worker_window(&w, 0, 0, d, s->l));
             }
-            if (d < s->l) REQUIRE(!worker_window(&w, 0, 0, d, s->l));
 #endif
         }
     } else {
@@ -1639,6 +1758,24 @@ static int advance(session_t *s, const ace_queue_plan_t *plan) {
         s->joint.selector_ticks = joint_tick() - s->joint_start;
     }
 #endif
+#ifdef ACE_CORUN_PREFILL
+    if (s->program->corun_policy) {
+        s->corun_start = corun_tick();
+        uint64_t kv_sum = 0;
+        for (unsigned j = 0; j < n; ++j) {
+            const ace_queue_item_t *it = s->queue.items + plan->decodes[j];
+            kv_sum += (uint64_t)it->prefilled + it->produced;
+        }
+        ace_corun_window_t w = {
+            a == NONE ? 0 : plan->chunk, a == NONE ? 0 : s->queue.items[a].prefilled,
+            a == NONE ? 0 : plan->layer_end - plan->layer_begin, n ? s->l : 0,
+            n, kv_sum, s->program->decode_budget_us
+        };
+        REQUIRE(!ace_corun_select(&s->corun, s->program->corun_policy, w));
+        do_serial = s->corun.selected.mode == ACE_CORUN_MODE_SERIAL;
+        s->corun.selector_ticks = corun_tick() - s->corun_start;
+    }
+#endif
     if (s->batch->serial == 2 && a != NONE && n)
         do_serial = adaptive_should_serialize(s, plan);
 #if ACE_LAYER_SKEW
@@ -1664,6 +1801,15 @@ static int advance(session_t *s, const ace_queue_plan_t *plan) {
         REQUIRE(s->joint.bound_layers == s->joint.window.p_layers &&
                 s->joint.actual_mode == s->joint.selected.mode);
         if (s->result->joint) s->result->joint[s->result->epochs] = s->joint;
+    }
+#endif
+#ifdef ACE_CORUN_PREFILL
+    if (s->program->corun_policy) {
+        REQUIRE(s->corun.bound_layers == s->corun.window.p_layers &&
+                s->corun.corun4_layers + s->corun.solo8_layers == s->corun.window.p_layers &&
+                s->corun.actual_mode == s->corun.selected.mode &&
+                s->corun.actual_k_ovlp == s->corun.selected.k_ovlp);
+        if (s->result->corun) s->result->corun[s->result->epochs] = s->corun;
     }
 #endif
     REQUIRE(!s->device.pending &&
@@ -1786,6 +1932,9 @@ void ace_result_destroy(ace_result_t *r) {
     free(r->events);
 #ifdef ACE_JOINT_PREFILL
     free(r->joint);
+#endif
+#ifdef ACE_CORUN_PREFILL
+    free(r->corun);
 #endif
     free(r->decode_indices);
     *r = (ace_result_t){0};
@@ -1988,6 +2137,9 @@ int ace_stream_step(ace_stream_t *st, ace_step_t *step) {
                          .decodes=st->decoded_ids,.samples=st->samples};
 #ifdef ACE_JOINT_PREFILL
     if (s->program->joint_policy) step->joint = &s->joint;
+#endif
+#ifdef ACE_CORUN_PREFILL
+    if (s->program->corun_policy) step->corun = &s->corun;
 #endif
     for (unsigned j = 0; j <= plan.decode_count; ++j) {
         unsigned i = j ? plan.decodes[j-1] : plan.prefill;

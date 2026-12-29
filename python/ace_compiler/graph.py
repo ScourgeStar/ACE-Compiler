@@ -204,6 +204,12 @@ def expand_execution(plan, requests, report, *, bundle=None):
         configure(expected, plan, report["engine"], report["policy"], layout.get("joint_policy"),
                   layout.get("decode_budget_us"))
         require(expected == layout, "joint execution layout mismatch")
+    if "corun_policy" in layout or "corun" in stats:
+        from .corun_joint import configure as configure_corun
+        expected = dict(layout)
+        configure_corun(expected, plan, report["engine"], report["policy"], layout.get("corun_policy"),
+                        layout.get("decode_budget_us"))
+        require(expected == layout, "corun execution layout mismatch")
     host = report["engine"] == "host"
     ids = [r["id"] for r in requests]
     require(len(set(ids)) == len(ids) and [o["id"] for o in outputs] == ids,
@@ -233,6 +239,7 @@ def expand_execution(plan, requests, report, *, bundle=None):
             dec[decoder].append(epoch)
         record = dict(epoch=epoch, prefill=rid, rows=size, decodes=batch)
         choice = stats["joint"][index] if "joint" in stats else None
+        corun_choice = stats["corun"][index] if "corun" in stats else None
         if choice:
             from .joint import KERNELS, MODES
             measured = report["engine"] == "gem5"
@@ -245,6 +252,31 @@ def expand_execution(plan, requests, report, *, bundle=None):
                                    predicted_roi_us=selected["roi_us"], predicted_decode_us=selected["decode_us"],
                                    selector_ticks=choice["selector_ticks"] if measured else None,
                                    decode_end_ticks=choice["decode_end_ticks"] if measured and batch else None)
+        if corun_choice:
+            from .corun_joint import KERNELS as CKERNELS, MODES as CMODES
+            measured = report["engine"] == "gem5"
+            require((corun_choice["selector_ticks"] > 0) == measured, "incorrect corun timing source")
+            selected = corun_choice["selected"]
+            disp = corun_choice["dispatched"]
+            k_label = (None if not rid else "CORUN4+SOLO8" if disp == 3 else CKERNELS[disp])
+            record["corun"] = dict(
+                kernel=k_label,
+                selected_kernel=CKERNELS[selected["kernel"]],
+                mode=CMODES[corun_choice["actual_mode"]],
+                k_ovlp=corun_choice["actual_k_ovlp"],
+                corun4_layers=corun_choice["corun4_layers"],
+                solo8_layers=corun_choice["solo8_layers"],
+                profile=corun_choice["profile"],
+                feasible=bool(selected["feasible"]),
+                fallback=bool(corun_choice["fallback"]),
+                fallback_reason="no_feasible_candidate" if corun_choice["fallback"] else None,
+                predicted_roi_us=selected["roi_us"],
+                predicted_decode_us=selected["decode_us"],
+                predicted_host_gate_wait_us=selected["host_gate_wait_us"],
+                selector_ticks=corun_choice["selector_ticks"] if measured else None,
+                decode_end_ticks=corun_choice["decode_end_ticks"] if measured and batch else None,
+                host_gate_wait_ticks=corun_choice["host_gate_wait_ticks"] if measured else None,
+            )
         if "decode_micro_batch" in plan:
             width = plan["decode_micro_batch"]
             record["decode_micro_batches"] = [batch[i:i+width] for i in range(0, len(batch), width)]
@@ -253,10 +285,23 @@ def expand_execution(plan, requests, report, *, bundle=None):
             if auto:
                 grid = record["prefill_dispatch"]
                 grid["projection_kernels"] = {}
-                tf = bool(choice and choice["dispatched"] == 0)
-                for name, symbol, _, desc in physical_projections(plan, grid, tf=tf):
-                    grid["projection_kernels"][name] = symbol
-                    kernel_table.setdefault(symbol, desc)
+                if corun_choice:
+                    if corun_choice["corun4_layers"] and corun_choice["solo8_layers"]:
+                        for name, sym_c, _, desc_c in physical_projections(plan, grid, corun=True):
+                            kernel_table.setdefault(sym_c, desc_c)
+                        for name, sym_s, _, desc_s in physical_projections(plan, grid, corun=False):
+                            grid["projection_kernels"][name] = f"{sym_c}+{sym_s}"
+                            kernel_table.setdefault(sym_s, desc_s)
+                    else:
+                        is_c4 = bool(corun_choice["corun4_layers"])
+                        for name, symbol, _, desc in physical_projections(plan, grid, corun=is_c4):
+                            grid["projection_kernels"][name] = symbol
+                            kernel_table.setdefault(symbol, desc)
+                else:
+                    tf = bool(choice and choice["dispatched"] == 0)
+                    for name, symbol, _, desc in physical_projections(plan, grid, tf=tf):
+                        grid["projection_kernels"][name] = symbol
+                        kernel_table.setdefault(symbol, desc)
         if (auto and batch and layout.get("fast_runtime")
                 and plan.get("placement", {}).get("policy") == "shared"):
             # The optional output head is separate from the seven projections and attention.
@@ -269,7 +314,8 @@ def expand_execution(plan, requests, report, *, bundle=None):
             # display does not imply lockstep execution within that window.
             layers = list(range(plan["layers"]))
             dedicated = bool(layout.get("decode_thread"))
-            do_serial = (choice["actual_mode"] == 0 if choice else
+            do_serial = (corun_choice["actual_mode"] == 0 if corun_choice else
+                         choice["actual_mode"] == 0 if choice else
                          serial_epoch(plan, mode_code, begin, size, batch,
                                       sum(pre_rows[d] + dec_steps[d] + 1 for d in batch),
                                       decode_thread=dedicated, end=end))
@@ -281,12 +327,21 @@ def expand_execution(plan, requests, report, *, bundle=None):
                 order = []
                 record["dispatch_windows"] = []
                 record["dispatch_verified"] = bool(plan.get("dispatch_version"))
-                for p, pe, d, de in worker_windows(plan, begin, end):
+                if corun_choice and corun_choice["actual_mode"] == 3:
+                    ko = corun_choice["actual_k_ovlp"]
+                    win_iter = ((begin, begin + ko, 0, plan["layers"]),
+                                (begin + ko, end, 0, 0))
+                else:
+                    win_iter = worker_windows(plan, begin, end)
+                for p, pe, d, de in win_iter:
                     record["dispatch_windows"].append(dict(
                         prefill=[p, pe], decode=[d, de],
                         prefill_masks=[weight_mask(plan, i) for i in range(p, pe)],
                         pim_masks=[decode_mask(plan, i) for i in range(d, de)]))
-                    if choice:
+                    if corun_choice:
+                        record["dispatch_windows"][-1]["pim_gate"] = (
+                            corun_choice["actual_mode"] == 2 and p < pe and d < de)
+                    elif choice:
                         record["dispatch_windows"][-1]["pim_gate"] = choice["actual_mode"] == 2
                     elif "pim_phase_aware" in layout:
                         record["dispatch_windows"][-1]["pim_gate"] = (

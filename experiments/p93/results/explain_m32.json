@@ -1,0 +1,834 @@
+{
+  "scope": "2A+2B model predictions excluding selection and token sampling",
+  "inputs": {
+    "rows": 32,
+    "pos": 128,
+    "p_layers": 4,
+    "d_layers": 28,
+    "batch": 2,
+    "kv_sum": 2562,
+    "budget_us": 52500
+  },
+  "padded_rows": 32,
+  "catalog_sha256": "1881f62fd509feb5fb9e9124f74e30cc6cc18014740fb9d13743a262bceebc3a",
+  "solo_prefill_winner": "SOLO8",
+  "decisions": {
+    "joint": {
+      "kernel": "CORUN4",
+      "mode": "immediate",
+      "k_ovlp": 4,
+      "handover": true,
+      "feasible": true,
+      "predicted_roi_us": 82397.30131885511,
+      "predicted_decode_us": 52057.15197057383,
+      "predicted_host_gate_wait_us": 0,
+      "fallback": false,
+      "profile_sha256": "f9196f5df859cf61861c1216cbb14d875beb6aa5a9b94d05932e90f2a309ee2b"
+    },
+    "sequential": {
+      "kernel": "SOLO8",
+      "mode": "serial",
+      "k_ovlp": 0,
+      "handover": false,
+      "feasible": true,
+      "predicted_roi_us": 88855.12074752472,
+      "predicted_decode_us": 45873.04,
+      "predicted_host_gate_wait_us": 0,
+      "fallback": false,
+      "profile_sha256": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992"
+    },
+    "joint_2a": {
+      "kernel": "SOLO8",
+      "mode": "host_gated",
+      "k_ovlp": 1,
+      "handover": true,
+      "feasible": true,
+      "predicted_roi_us": 83161.60285816473,
+      "predicted_decode_us": 50925.042297521184,
+      "predicted_host_gate_wait_us": 25434.86968941418,
+      "fallback": false,
+      "profile_sha256": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992"
+    },
+    "joint_2b": {
+      "kernel": "CORUN4",
+      "mode": "immediate",
+      "k_ovlp": 4,
+      "handover": true,
+      "feasible": true,
+      "predicted_roi_us": 82397.30131885511,
+      "predicted_decode_us": 52057.15197057383,
+      "predicted_host_gate_wait_us": 0,
+      "fallback": false,
+      "profile_sha256": "f9196f5df859cf61861c1216cbb14d875beb6aa5a9b94d05932e90f2a309ee2b"
+    }
+  },
+  "candidates": [
+    {
+      "kernel": "CORUN4",
+      "mode": "serial",
+      "k_ovlp": 0,
+      "handover": false,
+      "feasible": true,
+      "predicted_roi_us": 103599.44149504945,
+      "predicted_decode_us": 45873.04,
+      "predicted_host_gate_wait_us": 0
+    },
+    {
+      "kernel": "CORUN4",
+      "mode": "host_gated",
+      "k_ovlp": 1,
+      "handover": true,
+      "feasible": true,
+      "predicted_roi_us": 82644.41255884581,
+      "predicted_decode_us": 50407.85199820226,
+      "predicted_host_gate_wait_us": 12479.061642356588
+    },
+    {
+      "kernel": "CORUN4",
+      "mode": "host_gated",
+      "k_ovlp": 2,
+      "handover": true,
+      "feasible": true,
+      "predicted_roi_us": 82397.30131885511,
+      "predicted_decode_us": 52057.15197057383,
+      "predicted_host_gate_wait_us": 0
+    },
+    {
+      "kernel": "CORUN4",
+      "mode": "host_gated",
+      "k_ovlp": 3,
+      "handover": true,
+      "feasible": true,
+      "predicted_roi_us": 82397.30131885511,
+      "predicted_decode_us": 52057.15197057383,
+      "predicted_host_gate_wait_us": 0
+    },
+    {
+      "kernel": "CORUN4",
+      "mode": "immediate",
+      "k_ovlp": 4,
+      "handover": true,
+      "feasible": true,
+      "predicted_roi_us": 82397.30131885511,
+      "predicted_decode_us": 52057.15197057383,
+      "predicted_host_gate_wait_us": 0
+    },
+    {
+      "kernel": "CORUN4",
+      "mode": "pim_gated",
+      "k_ovlp": 4,
+      "handover": true,
+      "feasible": false,
+      "predicted_roi_us": 89019.53977877845,
+      "predicted_decode_us": 82141.09196812841,
+      "predicted_host_gate_wait_us": 0
+    },
+    {
+      "kernel": "SOLO8",
+      "mode": "serial",
+      "k_ovlp": 0,
+      "handover": false,
+      "feasible": true,
+      "predicted_roi_us": 88855.12074752472,
+      "predicted_decode_us": 45873.04,
+      "predicted_host_gate_wait_us": 0
+    },
+    {
+      "kernel": "SOLO8",
+      "mode": "host_gated",
+      "k_ovlp": 1,
+      "handover": true,
+      "feasible": true,
+      "predicted_roi_us": 83161.60285816473,
+      "predicted_decode_us": 50925.042297521184,
+      "predicted_host_gate_wait_us": 25434.86968941418
+    },
+    {
+      "kernel": "SOLO8",
+      "mode": "host_gated",
+      "k_ovlp": 2,
+      "handover": true,
+      "feasible": false,
+      "predicted_roi_us": 77468.08496880473,
+      "predicted_decode_us": 55977.04459504236,
+      "predicted_host_gate_wait_us": 4996.699378828354
+    },
+    {
+      "kernel": "SOLO8",
+      "mode": "host_gated",
+      "k_ovlp": 3,
+      "handover": true,
+      "feasible": false,
+      "predicted_roi_us": 75931.3364842094,
+      "predicted_decode_us": 57162.53743458957,
+      "predicted_host_gate_wait_us": 0
+    },
+    {
+      "kernel": "SOLO8",
+      "mode": "immediate",
+      "k_ovlp": 4,
+      "handover": true,
+      "feasible": false,
+      "predicted_roi_us": 75931.3364842094,
+      "predicted_decode_us": 57162.53743458957,
+      "predicted_host_gate_wait_us": 0
+    },
+    {
+      "kernel": "SOLO8",
+      "mode": "pim_gated",
+      "k_ovlp": 4,
+      "handover": true,
+      "feasible": false,
+      "predicted_roi_us": 75739.67534229747,
+      "predicted_decode_us": 72100.63752254154,
+      "predicted_host_gate_wait_us": 0
+    }
+  ],
+  "predicted_budget_ranges": {
+    "joint": [
+      {
+        "min_us": 1,
+        "max_us": 45873,
+        "kernel": "SOLO8",
+        "mode": "serial",
+        "k_ovlp": 0,
+        "handover": false,
+        "feasible": false,
+        "fallback": true
+      },
+      {
+        "min_us": 45874,
+        "max_us": 50407,
+        "kernel": "SOLO8",
+        "mode": "serial",
+        "k_ovlp": 0,
+        "handover": false,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 50408,
+        "max_us": 52057,
+        "kernel": "CORUN4",
+        "mode": "host_gated",
+        "k_ovlp": 1,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 52058,
+        "max_us": 55977,
+        "kernel": "CORUN4",
+        "mode": "immediate",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 55978,
+        "max_us": 57162,
+        "kernel": "SOLO8",
+        "mode": "host_gated",
+        "k_ovlp": 2,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 57163,
+        "max_us": 72100,
+        "kernel": "SOLO8",
+        "mode": "immediate",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 72101,
+        "max_us": 4294967295,
+        "kernel": "SOLO8",
+        "mode": "pim_gated",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      }
+    ],
+    "sequential": [
+      {
+        "min_us": 1,
+        "max_us": 45873,
+        "kernel": "SOLO8",
+        "mode": "serial",
+        "k_ovlp": 0,
+        "handover": false,
+        "feasible": false,
+        "fallback": true
+      },
+      {
+        "min_us": 45874,
+        "max_us": 57162,
+        "kernel": "SOLO8",
+        "mode": "serial",
+        "k_ovlp": 0,
+        "handover": false,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 57163,
+        "max_us": 72100,
+        "kernel": "SOLO8",
+        "mode": "immediate",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 72101,
+        "max_us": 4294967295,
+        "kernel": "SOLO8",
+        "mode": "pim_gated",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      }
+    ],
+    "joint_2a": [
+      {
+        "min_us": 1,
+        "max_us": 45873,
+        "kernel": "SOLO8",
+        "mode": "serial",
+        "k_ovlp": 0,
+        "handover": false,
+        "feasible": false,
+        "fallback": true
+      },
+      {
+        "min_us": 45874,
+        "max_us": 50925,
+        "kernel": "SOLO8",
+        "mode": "serial",
+        "k_ovlp": 0,
+        "handover": false,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 50926,
+        "max_us": 55977,
+        "kernel": "SOLO8",
+        "mode": "host_gated",
+        "k_ovlp": 1,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 55978,
+        "max_us": 57162,
+        "kernel": "SOLO8",
+        "mode": "host_gated",
+        "k_ovlp": 2,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 57163,
+        "max_us": 72100,
+        "kernel": "SOLO8",
+        "mode": "immediate",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 72101,
+        "max_us": 4294967295,
+        "kernel": "SOLO8",
+        "mode": "pim_gated",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      }
+    ],
+    "joint_2b": [
+      {
+        "min_us": 1,
+        "max_us": 45873,
+        "kernel": "SOLO8",
+        "mode": "serial",
+        "k_ovlp": 0,
+        "handover": false,
+        "feasible": false,
+        "fallback": true
+      },
+      {
+        "min_us": 45874,
+        "max_us": 52057,
+        "kernel": "SOLO8",
+        "mode": "serial",
+        "k_ovlp": 0,
+        "handover": false,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 52058,
+        "max_us": 57162,
+        "kernel": "CORUN4",
+        "mode": "immediate",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 57163,
+        "max_us": 72100,
+        "kernel": "SOLO8",
+        "mode": "immediate",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      },
+      {
+        "min_us": 72101,
+        "max_us": 4294967295,
+        "kernel": "SOLO8",
+        "mode": "pim_gated",
+        "k_ovlp": 4,
+        "handover": true,
+        "feasible": true,
+        "fallback": false
+      }
+    ]
+  },
+  "calibration_sha256": "017b97b0c5f7f64e812c5f43fcd54548fbdfc64fccac880df1043c84814e6eec",
+  "decode": {
+    "commands": 644,
+    "weight_and_kv_bytes": 13197492224,
+    "kv_before": [
+      1024,
+      1536
+    ],
+    "semantics": {
+      "shared_single_copy_weights": true,
+      "v_proj_bf16_epilogue_fused": true,
+      "k_proj_requires_fp32_rope_then_avx_pack": true,
+      "staged_prefix_to_pim_cache_memcpy_on_publish": true,
+      "true_zero_copy_kv": false
+    }
+  },
+  "variants": {
+    "CORUN4": {
+      "profile_sha256": "f9196f5df859cf61861c1216cbb14d875beb6aa5a9b94d05932e90f2a309ee2b",
+      "functions": {
+        "tensor_m32_corun_qkv_proj": {
+          "stage": "qkv",
+          "workers": 4,
+          "instructions_per_call": {
+            "matrix_op": 258048,
+            "pack_matrix_mov": 7392,
+            "output_matrix_mov": 4896,
+            "preload_matrix_mov": 4608,
+            "release_matrix_mov": 1,
+            "matrix_mov": 16897
+          },
+          "shape_m": 32,
+          "shape_k": 3584,
+          "shape_n": 1152,
+          "k_block": 1792,
+          "k_splits": 2,
+          "n_block": 1152,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 192,
+          "pipeline": {
+            "enabled": false,
+            "unroll": 1,
+            "distance": 0,
+            "prefetch_sites": 0
+          }
+        },
+        "tensor_m32_corun_o_proj": {
+          "stage": "o_proj",
+          "workers": 4,
+          "instructions_per_call": {
+            "matrix_op": 200704,
+            "pack_matrix_mov": 1848,
+            "output_matrix_mov": 7616,
+            "preload_matrix_mov": 0,
+            "release_matrix_mov": 1,
+            "matrix_mov": 9465
+          },
+          "shape_m": 32,
+          "shape_k": 896,
+          "shape_n": 3584,
+          "k_block": 896,
+          "k_splits": 1,
+          "n_block": 3584,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 192,
+          "pipeline": {
+            "enabled": false,
+            "unroll": 1,
+            "distance": 0,
+            "prefetch_sites": 0
+          }
+        },
+        "tensor_m32_corun_gate_up_proj": {
+          "stage": "ffn",
+          "workers": 4,
+          "instructions_per_call": {
+            "matrix_op": 2121728,
+            "pack_matrix_mov": 7392,
+            "output_matrix_mov": 40256,
+            "preload_matrix_mov": 18944,
+            "release_matrix_mov": 1,
+            "matrix_mov": 66593
+          },
+          "shape_m": 32,
+          "shape_k": 3584,
+          "shape_n": 9472,
+          "k_block": 1792,
+          "k_splits": 2,
+          "n_block": 9472,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 192,
+          "pipeline": {
+            "enabled": false,
+            "unroll": 1,
+            "distance": 0,
+            "prefetch_sites": 0
+          }
+        },
+        "tensor_m32_corun_down_proj": {
+          "stage": "ffn",
+          "workers": 4,
+          "instructions_per_call": {
+            "matrix_op": 1060864,
+            "pack_matrix_mov": 9768,
+            "output_matrix_mov": 22848,
+            "preload_matrix_mov": 14336,
+            "release_matrix_mov": 1,
+            "matrix_mov": 46953
+          },
+          "shape_m": 32,
+          "shape_k": 4736,
+          "shape_n": 3584,
+          "k_block": 1600,
+          "k_splits": 3,
+          "n_block": 3584,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 192,
+          "pipeline": {
+            "enabled": false,
+            "unroll": 1,
+            "distance": 0,
+            "prefetch_sites": 0
+          }
+        }
+      },
+      "window_instructions": {
+        "matrix_op": 58261504,
+        "pack_matrix_mov": 422400,
+        "output_matrix_mov": 1209856,
+        "preload_matrix_mov": 606208,
+        "release_matrix_mov": 64,
+        "matrix_mov": 2238528
+      },
+      "stage_work_per_layer": {
+        "qkv": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 30158039.889232527,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 1179648,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 33966080,
+          "logical_write_bytes": 557056,
+          "dram_read_bytes": 33966080,
+          "dram_write_bytes": 557056,
+          "l2_working_set_bytes": 434176
+        },
+        "attn_kv": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 1015808.0,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 0,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 294912,
+          "logical_write_bytes": 720896,
+          "dram_read_bytes": 294912,
+          "dram_write_bytes": 720896,
+          "l2_working_set_bytes": 16384
+        },
+        "o_proj": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 30736384.0,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 0,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 28213248,
+          "logical_write_bytes": 2523136,
+          "dram_read_bytes": 28213248,
+          "dram_write_bytes": 2523136,
+          "l2_working_set_bytes": 602112
+        },
+        "ffn": {
+          "workers": 4,
+          "row_groups": 1,
+          "time_work": 286513613.29525566,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 17039360,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 411795456,
+          "logical_write_bytes": 7143424,
+          "dram_read_bytes": 420315136,
+          "dram_write_bytes": 15663104,
+          "l2_working_set_bytes": 1499136
+        }
+      },
+      "worker_barriers_per_layer": [
+        "norm",
+        "qkv",
+        "reduce_o",
+        "ffn",
+        "reduce_down"
+      ],
+      "bucket_service": {
+        "rows": 32,
+        "text_sha256": "f1dfab80807f0845df7db40333390b038916052ecfb6a710b348863fc2c7cd59",
+        "gemm_work_per_us": 24980.660651170347,
+        "ffn_work_per_us": 25567.624563319085,
+        "prefill_loss": 0.6281953963614433,
+        "decode_loss": 0.12123781706695483
+      },
+      "predicted_solo_prefill_us": 57726.40149504946
+    },
+    "SOLO8": {
+      "profile_sha256": "9c4c378a2e83c26dae863df5792bb36b8035a8618451db470ac56b2571432992",
+      "functions": {
+        "tensor_m16_qkv_proj": {
+          "stage": "qkv",
+          "workers": 8,
+          "instructions_per_call": {
+            "matrix_op": 129024,
+            "pack_matrix_mov": 3696,
+            "output_matrix_mov": 2448,
+            "preload_matrix_mov": 2304,
+            "release_matrix_mov": 1,
+            "matrix_mov": 8449
+          },
+          "shape_m": 16,
+          "shape_k": 3584,
+          "shape_n": 1152,
+          "k_block": 1792,
+          "k_splits": 2,
+          "n_block": 1152,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": true,
+            "unroll": 2,
+            "distance": 16,
+            "prefetch_sites": 24
+          }
+        },
+        "tensor_m16_o_proj": {
+          "stage": "o_proj",
+          "workers": 8,
+          "instructions_per_call": {
+            "matrix_op": 100352,
+            "pack_matrix_mov": 924,
+            "output_matrix_mov": 3808,
+            "preload_matrix_mov": 0,
+            "release_matrix_mov": 1,
+            "matrix_mov": 4733
+          },
+          "shape_m": 16,
+          "shape_k": 896,
+          "shape_n": 3584,
+          "k_block": 896,
+          "k_splits": 1,
+          "n_block": 3584,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 64,
+          "pipeline": {
+            "enabled": true,
+            "unroll": 2,
+            "distance": 16,
+            "prefetch_sites": 8
+          }
+        },
+        "tensor_m32_gate_up_proj": {
+          "stage": "ffn",
+          "workers": 8,
+          "instructions_per_call": {
+            "matrix_op": 1060864,
+            "pack_matrix_mov": 7392,
+            "output_matrix_mov": 20128,
+            "preload_matrix_mov": 9472,
+            "release_matrix_mov": 1,
+            "matrix_mov": 36993
+          },
+          "shape_m": 32,
+          "shape_k": 3584,
+          "shape_n": 4736,
+          "k_block": 1792,
+          "k_splits": 2,
+          "n_block": 4736,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 192,
+          "pipeline": {
+            "enabled": true,
+            "unroll": 2,
+            "distance": 16,
+            "prefetch_sites": 18
+          }
+        },
+        "tensor_m32_down_proj": {
+          "stage": "ffn",
+          "workers": 8,
+          "instructions_per_call": {
+            "matrix_op": 530432,
+            "pack_matrix_mov": 4884,
+            "output_matrix_mov": 15232,
+            "preload_matrix_mov": 7168,
+            "release_matrix_mov": 1,
+            "matrix_mov": 27285
+          },
+          "shape_m": 32,
+          "shape_k": 2368,
+          "shape_n": 3584,
+          "k_block": 1184,
+          "k_splits": 2,
+          "n_block": 3584,
+          "n_blocks": 1,
+          "apack_repacks": 1,
+          "apack_stride_bytes": 192,
+          "pipeline": {
+            "enabled": true,
+            "unroll": 2,
+            "distance": 16,
+            "prefetch_sites": 9
+          }
+        }
+      },
+      "window_instructions": {
+        "matrix_op": 58261504,
+        "pack_matrix_mov": 540672,
+        "output_matrix_mov": 1331712,
+        "preload_matrix_mov": 606208,
+        "release_matrix_mov": 128,
+        "matrix_mov": 2478720
+      },
+      "stage_work_per_layer": {
+        "qkv": {
+          "workers": 8,
+          "row_groups": 2,
+          "time_work": 58074077.8455536,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 1179648,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 67014656,
+          "logical_write_bytes": 557056,
+          "dram_read_bytes": 67014656,
+          "dram_write_bytes": 557056,
+          "l2_working_set_bytes": 245760
+        },
+        "attn_kv": {
+          "workers": 8,
+          "row_groups": 2,
+          "time_work": 1015808.0,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 0,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 294912,
+          "logical_write_bytes": 720896,
+          "dram_read_bytes": 294912,
+          "dram_write_bytes": 720896,
+          "l2_working_set_bytes": 8192
+        },
+        "o_proj": {
+          "workers": 8,
+          "row_groups": 2,
+          "time_work": 56426496.0,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 0,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 53903360,
+          "logical_write_bytes": 2523136,
+          "dram_read_bytes": 53903360,
+          "dram_write_bytes": 2523136,
+          "l2_working_set_bytes": 315392
+        },
+        "ffn": {
+          "workers": 8,
+          "row_groups": 1,
+          "time_work": 289528412.68355596,
+          "movement": {
+            "a_extra_bytes": 0,
+            "partial_c_bytes": 17039360,
+            "extra_stream_weight_bytes": 0
+          },
+          "logical_read_bytes": 414547968,
+          "logical_write_bytes": 8978432,
+          "dram_read_bytes": 423067648,
+          "dram_write_bytes": 17498112,
+          "l2_working_set_bytes": 892928
+        }
+      },
+      "worker_barriers_per_layer": [
+        "norm",
+        "qkv",
+        "attn_o",
+        "reduce_o",
+        "ffn",
+        "reduce_down"
+      ],
+      "bucket_service": {
+        "rows": 32,
+        "text_sha256": "e7e76c6557549e5c6148acbac5ebc83a2eb0d0928899269dd199fe360528dc1a",
+        "gemm_work_per_us": 38540.39615813205,
+        "ffn_work_per_us": 37592.73427564624,
+        "prefill_loss": 0.5844578924989136,
+        "decode_loss": 0.20025447405313748
+      },
+      "predicted_solo_prefill_us": 42982.08074752473
+    }
+  }
+}

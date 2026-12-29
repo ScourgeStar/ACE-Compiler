@@ -142,7 +142,9 @@ def _audit(requests, results, events, execution, plan, layout, serial, host, *, 
     begin = executed = 0
     dispatch = DispatchAudit(plan, layout)
     from .joint import JointAudit
+    from .corun_joint import CorunAudit
     joint = JointAudit(bundle, plan, layout, serial, execution, len(events))
+    corun = CorunAudit(bundle, plan, layout, serial, execution, len(events))
     ranges = []
 
     # A final cancellation may drain every slot without dispatching another step.
@@ -212,12 +214,16 @@ def _audit(requests, results, events, execution, plan, layout, serial, host, *, 
         steps += len(batch)
         peak = max(peak, len(batch))
         kv_sum = sum(prefilled[i] + generated[i] for i in batch)
-        do_serial = (joint.epoch(dispatch, event["chunk"], pos, begin, stop, batch, kv_sum)
-                     if joint.policy else
-                     serial_epoch(plan, int(serial), begin, event["chunk"], batch, kv_sum,
-                                  decode_thread=bool(layout.get("decode_thread")), end=stop))
+        corun_ko = None
+        if corun.policy:
+            do_serial, corun_ko = corun.epoch(dispatch, event["chunk"], pos, begin, stop, batch, kv_sum)
+        elif joint.policy:
+            do_serial = joint.epoch(dispatch, event["chunk"], pos, begin, stop, batch, kv_sum)
+        else:
+            do_serial = serial_epoch(plan, int(serial), begin, event["chunk"], batch, kv_sum,
+                                     decode_thread=bool(layout.get("decode_thread")), end=stop)
         if not do_serial:
-            dispatch.paired_epoch(index, begin, stop, pos=pos, count=len(batch))
+            dispatch.paired_epoch(index, begin, stop, pos=pos, count=len(batch), k_ovlp=corun_ko)
             paired += 1
             paired_decodes += len(batch)
         begin = 0 if stop == layers else stop
@@ -237,6 +243,7 @@ def _audit(requests, results, events, execution, plan, layout, serial, host, *, 
             "incomplete replay or unaccounted tokens")
     published = sum(bool(n) for n in generated.values())
     joint.finish()
+    corun.finish()
     dispatch.check(execution)
     if layout.get("fast_runtime"):
         exp_cmds = ring_command_count(plan, layout, (e["decodes"] for e in events), published)
@@ -270,10 +277,11 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
            fast_zero_weights=False, prefill_slice_layers=0, attention_order="fused",
            tpot_slo_ns=0, ttft_slo_ns=0, slice_coarse=0, pim_phase_aware=None,
            scheduler_policy="cadence", scheduler_perm_shift=2,
-           joint_policy=None, decode_budget_us=0):
+           joint_policy=None, corun_policy=None, decode_budget_us=0):
     """Replay timed requests against a compiled bundle, with one clock origin per run."""
     require(engine in ("host", "sde", "gem5") and policy in ("cross", "serial", "adaptive"),
             "invalid execution mode")
+    require(not (joint_policy and corun_policy), "cannot combine --joint-policy and --corun-policy")
     require(scheduler_policy in ("cadence", "r-grid", "compiler-profile", "compiler-permuted"),
             "invalid scheduler_policy")
     require(type(scheduler_perm_shift) is int and scheduler_perm_shift in (1, 2, 3),
@@ -312,7 +320,8 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"],
                            plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers,
                            tensor_parallel=tp, prefill_threads=prefill_threads,
-                           min_slice_override=min_slice_ov, joint_trace=joint_policy is not None)
+                           min_slice_override=min_slice_ov, joint_trace=joint_policy is not None,
+                           corun_trace=corun_policy is not None)
     apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
     apply_head_layout(layout, cfg, manifest, memory_gib)
     if "decode_micro_batch" in plan:
@@ -358,8 +367,12 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
             layout["private_l2"] = True
         if stable_argv:
             layout["stable_argv"] = True
-    from .joint import configure
-    configure(layout, plan, engine, policy, joint_policy, decode_budget_us)
+    if corun_policy is not None:
+        from .corun_joint import configure as configure_corun
+        configure_corun(layout, plan, engine, policy, corun_policy, decode_budget_us)
+    else:
+        from .joint import configure
+        configure(layout, plan, engine, policy, joint_policy, decode_budget_us)
     out.mkdir(parents=True)
     write(out / "requests.json", requests)
     case = out / f"{engine}-{policy}"

@@ -1,0 +1,105 @@
+{
+  "model": "Qwen2.5-7B-1L-NonZero-E0",
+  "source": "synthetic",
+  "l2_bytes": 524288,
+  "mode": "balanced",
+  "lowering": {
+    "version": 1,
+    "verified_projections": 27,
+    "profile_threads": 8,
+    "apack_alignment_bytes": null,
+    "sha256": {
+      "tensor_kernels.h": "8c8d91942cc903b86908061494e3c021fbb5dfb9fa0c2fda04012d032028d4aa",
+      "stage_profile.h": "2d57131b13d1a38093d5f07b4ab5e9a96dde41cfbda7ea6934d037d3668673cf",
+      "tensor_m16.opt.mlir": "123df99ae1c422277ed2a6a2653adc53501f45419b1bd96bce03977e7620fca8",
+      "tensor_m16.o": "465c8d6c2a3a0dbe83347876c5c41a0177e5f92b6a4021f1d506547ebfd33e45",
+      "tensor_m32.opt.mlir": "74212a5a43c123d374bc4e5c9be8a3617f8d354e87a284065ff46a32cc50636c",
+      "tensor_m32.o": "a6366855f817bf5828b09b8ca25305ef62ed82c1464f26e1d042bbe3f2d4bf95",
+      "tensor_m64.opt.mlir": "65f5a3b63320be8636b38b1d36e20300f87d2f92c001bd7963d0369558a52787",
+      "tensor_m64.o": "84b53887776c7a8de266b4689d3124fe4b0aef5a81311bffafb8862207855cd8"
+    }
+  },
+  "linked": {
+    "binaries": [
+      "ace-sde",
+      "ace-gem5"
+    ],
+    "functions_per_binary": 27,
+    "callback_sites_per_binary": 78,
+    "text_sha256": {
+      "tensor_m16.o": "4997d8839f035a71ae367d6765a12762d3842f4310eb088b055b435e72b2256b",
+      "tensor_m32.o": "e7e76c6557549e5c6148acbac5ebc83a2eb0d0928899269dd199fe360528dc1a",
+      "tensor_m64.o": "98160c0ac55613a11080ad580d8aaf42f473ddb5b2c0777e1f7e1e210631ae53"
+    }
+  },
+  "corun": {
+    "catalog": "606955b45e7dcf6d9dab596b2d5a7009131034a5872f12b16cfff3a76765e0a3",
+    "linked": {
+      "CORUN4": {
+        "binaries": [
+          "ace-sde",
+          "ace-gem5"
+        ],
+        "functions_per_binary": 27,
+        "callback_sites_per_binary": 78,
+        "text_sha256": {
+          "tensor_m16.o": "c83121ac288e69e92cabef202d6ad09c638cdde12a67ce8b744edfa1f310dad7",
+          "tensor_m32.o": "f1dfab80807f0845df7db40333390b038916052ecfb6a710b348863fc2c7cd59",
+          "tensor_m64.o": "ec522a15f9649ed79fffe450c09e9eddb1de75bb7d9dd9e114dd3189a7f95785"
+        }
+      },
+      "SOLO8": {
+        "binaries": [
+          "ace-sde",
+          "ace-gem5"
+        ],
+        "functions_per_binary": 27,
+        "callback_sites_per_binary": 78,
+        "text_sha256": {
+          "tensor_m16.o": "4997d8839f035a71ae367d6765a12762d3842f4310eb088b055b435e72b2256b",
+          "tensor_m32.o": "e7e76c6557549e5c6148acbac5ebc83a2eb0d0928899269dd199fe360528dc1a",
+          "tensor_m64.o": "98160c0ac55613a11080ad580d8aaf42f473ddb5b2c0777e1f7e1e210631ae53"
+        }
+      }
+    }
+  },
+  "execution": {
+    "engine": "sde",
+    "result_sha256": "0bf7e3880fa8bc464394a9425d82ea51fc7c2ea87ef978d581d1058ad532821c",
+    "epochs": 6,
+    "graph_events": 1024,
+    "expected_prefill": {
+      "totals": {
+        "matrix_op": 87392256,
+        "pack_matrix_mov": 811008,
+        "output_matrix_mov": 2580736,
+        "preload_matrix_mov": 1458176,
+        "release_matrix_mov": 144,
+        "matrix_mov": 4850064
+      },
+      "per_core": {
+        "matrix_op": [
+          11153408,
+          11153408,
+          11153408,
+          11153408,
+          10694656,
+          10694656,
+          10694656,
+          10694656
+        ],
+        "matrix_mov": [
+          619440,
+          619440,
+          619440,
+          619440,
+          593076,
+          593076,
+          593076,
+          593076
+        ]
+      }
+    },
+    "counters_checked": false
+  }
+}

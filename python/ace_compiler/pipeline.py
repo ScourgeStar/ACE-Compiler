@@ -502,7 +502,7 @@ def _compile_prefill_variant(build, stem, funcs, ace_opt, plan, prefix, *, n_blo
     # Keep the canonical MLIR comparable across builds and namespace only
     # exported LLVM symbols. No callback or external runtime names are changed.
     if symbol_suffix:
-        if symbol_suffix != "_tf" or not re.fullmatch(r"tensor_m(16|32|64)", prefix):
+        if symbol_suffix not in ("_tf", "_corun") or not re.fullmatch(r"tensor_m(16|32|64)", prefix):
             raise ValueError("unexpected secondary kernel symbol namespace")
         namespaced, changed = re.subn("@" + prefix + "_", "@" + prefix + symbol_suffix + "_", llvm_ir)
         if changed != 9:

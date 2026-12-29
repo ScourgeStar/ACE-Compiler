@@ -25,10 +25,10 @@ def read_roi_counters(path, cores):
     return result
 
 
-def predict_instructions(cfg, plan, kernels, epochs, workers):
+def predict_instructions(cfg, plan, kernels, epochs, workers, *, tp_override=None, ftp_override=None):
     """Sum local instructions across actual slices, including a cancelled partial chunk."""
-    tp = plan["tensor"]["degree"]
-    ftp = plan["tensor"].get("ffn_degree", tp)
+    tp = plan["tensor"]["degree"] if tp_override is None else tp_override
+    ftp = (plan["tensor"].get("ffn_degree", tp) if ftp_override is None else ftp_override)
     fusion = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
     fused = fusion.get("sibling_shared_apack", False)
     preseed = cfg["qkv_bias"] and fusion.get("bias_residual_tile", True)
@@ -69,18 +69,50 @@ def verify_execution(bundle, cfg, plan, path):
     graph = expand_execution(plan, requests, report, bundle=bundle)
     workers = layout["num_cores"] if engine == "gem5" else layout["prefill_threads"]
     expected = dict(totals={}, per_core=dict(matrix_op=[0]*workers, matrix_mov=[0]*workers))
-    for tag, folder in (("TFP", bundle), ("TF", bundle/"tf")):
-        subset = [e for e in graph["epochs"] if e["prefill"] and
-                  e.get("joint", {}).get("kernel", "TFP") == tag]
-        if not subset:
-            continue
-        kernels = {m: parse_mlir_access_profiles((folder / f"tensor_m{m}.opt.mlir").read_text(),
-                                                 require_movement=True, include_fused=True) for m in BUCKET_ROWS}
-        work = predict_instructions(cfg, plan, kernels, subset, workers)
-        for k, v in work["totals"].items():
-            expected["totals"][k] = expected["totals"].get(k, 0) + v
-        for k, v in work["per_core"].items():
-            expected["per_core"][k] = [a+b for a, b in zip(expected["per_core"][k], v, strict=True)]
+    if "corun_prefill" in plan and any("corun" in e for e in graph["epochs"]):
+        c4_epochs, s8_epochs = [], []
+        for e in graph["epochs"]:
+            if not e["prefill"]:
+                continue
+            cr = e.get("corun")
+            if cr:
+                c4_l, s8_l = cr["corun4_layers"], cr["solo8_layers"]
+                if c4_l:
+                    ec4 = dict(e, layer_begin=0, layer_end=c4_l,
+                               prefill_dispatch=dict(e["prefill_dispatch"],
+                                                     active_threads=4, ffn_active_threads=4))
+                    c4_epochs.append(ec4)
+                if s8_l:
+                    es8 = dict(e, layer_begin=0, layer_end=s8_l)
+                    s8_epochs.append(es8)
+            else:
+                s8_epochs.append(e)
+        for subset, folder, tp_ov, ftp_ov in ((c4_epochs, bundle/"corun", 4, 4),
+                                              (s8_epochs, bundle, 4, 8)):
+            if not subset:
+                continue
+            kernels = {m: parse_mlir_access_profiles((folder / f"tensor_m{m}.opt.mlir").read_text(),
+                                                     require_movement=True, include_fused=True)
+                       for m in BUCKET_ROWS}
+            work = predict_instructions(cfg, plan, kernels, subset, workers,
+                                        tp_override=tp_ov, ftp_override=ftp_ov)
+            for k, v in work["totals"].items():
+                expected["totals"][k] = expected["totals"].get(k, 0) + v
+            for k, v in work["per_core"].items():
+                expected["per_core"][k] = [a+b for a, b in zip(expected["per_core"][k], v, strict=True)]
+    else:
+        for tag, folder in (("TFP", bundle), ("TF", bundle/"tf")):
+            subset = [e for e in graph["epochs"] if e["prefill"] and
+                      e.get("joint", {}).get("kernel", "TFP") == tag]
+            if not subset:
+                continue
+            kernels = {m: parse_mlir_access_profiles((folder / f"tensor_m{m}.opt.mlir").read_text(),
+                                                     require_movement=True, include_fused=True) for m in BUCKET_ROWS}
+            work = predict_instructions(cfg, plan, kernels, subset, workers)
+            for k, v in work["totals"].items():
+                expected["totals"][k] = expected["totals"].get(k, 0) + v
+            for k, v in work["per_core"].items():
+                expected["per_core"][k] = [a+b for a, b in zip(expected["per_core"][k], v, strict=True)]
     result = dict(engine=engine, result_sha256=digest(path), epochs=len(graph["epochs"]),
                   graph_events=graph["count"], expected_prefill=expected, counters_checked=False)
     if engine == "gem5":
@@ -112,6 +144,9 @@ def verify_tensor(bundle, result=None):
     if "joint_prefill" in plan:
         from .joint import linked_pair
         response["joint"] = dict(catalog=plan["joint_prefill"]["sha256"], linked=linked_pair(bundle))
+    if "corun_prefill" in plan:
+        from .corun_joint import linked_pair as corun_linked_pair
+        response["corun"] = dict(catalog=plan["corun_prefill"]["sha256"], linked=corun_linked_pair(bundle))
     if result is not None:
         response["execution"] = verify_execution(bundle, cfg, plan, result)
     return response

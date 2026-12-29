@@ -6,6 +6,9 @@
 #ifdef ACE_JOINT_PREFILL
 #include "ace/Runtime/ace_joint_policy.h"
 #endif
+#ifdef ACE_CORUN_PREFILL
+#include "ace/Runtime/ace_corun_policy.h"
+#endif
 #include "ace/Runtime/ace_graph.h"
 #ifdef ACE_TENSOR_PARALLEL
 #include "ace/Runtime/ace_tensor.h"
@@ -42,7 +45,13 @@ typedef struct {
 #endif
     const struct ace_compiled_model_profile *stage_profile;
 #ifdef ACE_JOINT_PREFILL
-    uint32_t joint_policy, decode_budget_us;
+    uint32_t joint_policy;
+#endif
+#ifdef ACE_CORUN_PREFILL
+    uint32_t corun_policy;
+#endif
+#if defined(ACE_JOINT_PREFILL) || defined(ACE_CORUN_PREFILL)
+    uint32_t decode_budget_us;
 #endif
 } ace_program_t;
 
@@ -84,6 +93,9 @@ typedef struct ace_result {
     uint32_t schedule_fallback_reason;
 #ifdef ACE_JOINT_PREFILL
     ace_joint_record_t *joint; /* One entry per batch epoch, null on a stream. */
+#endif
+#ifdef ACE_CORUN_PREFILL
+    ace_corun_record_t *corun; /* One entry per batch epoch, null on a stream. */
 #endif
 } ace_result_t;
 
@@ -128,6 +140,9 @@ typedef struct {
     uint32_t layer_begin, layer_end; /* Actual Prefill range [begin,end). */
 #ifdef ACE_JOINT_PREFILL
     const ace_joint_record_t *joint; /* Valid until the next step. */
+#endif
+#ifdef ACE_CORUN_PREFILL
+    const ace_corun_record_t *corun; /* Valid until the next step. */
 #endif
 } ace_step_t;
 ace_stream_t *ace_stream_open(const ace_program_t *program, const char *weights,

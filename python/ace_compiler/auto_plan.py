@@ -8,7 +8,7 @@ estimate with a partial-C upper bound. Report useful traffic separately.
 """
 from __future__ import annotations
 
-AUTO_PLAN_MODES = ("auto", "n0_odd", "qkv_single_odd", "all_single_odd")
+AUTO_PLAN_MODES = ("auto", "n0_odd", "qkv_single_odd", "all_single_odd", "balanced")
 DEFAULT_L2_BYTES = 512 * 1024
 L2_BUDGET_DIVISOR = 8  # Empirical budget fractions, independent of hardware associativity.
 DEFAULT_L2_WAYS = L2_BUDGET_DIVISOR  # v2 Python API alias only
@@ -86,6 +86,7 @@ def base_segmented_k_block(
     line_bytes: int = DEFAULT_LINE_BYTES,
     panel_cols: int = DEFAULT_PANEL_COLS,
     l2_ways: int | None = None,
+    balanced: bool = False,
 ) -> int:
     """Select a reduction block from an L2 budget and the panel32 ABI."""
     validate_l2_bytes(l2_bytes)
@@ -116,7 +117,17 @@ def base_segmented_k_block(
         min_k = min(k, DEFAULT_MIN_K_BLOCK)
         max_k = (segmented_dom_budget // dom_rate) & ~31
         max_k = max(min_k, min(k, max_k))
-        if is_kv_proj:
+        if balanced:
+            splits = max(1, (k + max_k - 1) // max_k)
+            target_k = ((k + splits - 1) // splits + 31) & ~31
+            target_k = max(min_k, min(max_k, target_k))
+            if is_kv_proj:
+                up = [d for d in range(target_k, max_k + 1, 32) if k % d == 0]
+                down = [d for d in range(max_k, 31, -32) if k % d == 0]
+                k_blk = up[0] if up else (down[0] if down else k)
+            else:
+                k_blk = target_k
+        elif is_kv_proj:
             cands = [d for d in range(max_k, 31, -32) if k % d == 0]
             k_blk = cands[0] if cands else k
         else:
@@ -199,10 +210,11 @@ def select_projection_plan(
     weight_bytes_per_worker = 2 * k * n
     chip_weight_sweep = active_workers * weight_bytes_per_worker
 
-    k_blk = base_segmented_k_block(m, k, is_kv_proj=is_kv_proj, l2_bytes=l2_bytes)
-    k_rule = "l2_headroom_segmented" if k_blk < k else "l2_headroom_full_k"
+    is_bal = norm_mode == "balanced"
+    k_blk = base_segmented_k_block(m, k, is_kv_proj=is_kv_proj, l2_bytes=l2_bytes, balanced=is_bal)
+    k_rule = ("l2_balanced_equal_split" if is_bal else "l2_headroom_segmented") if k_blk < k else "l2_headroom_full_k"
 
-    if m == 16 and compact_apack_full <= l2_bytes // 2:
+    if m == 16 and compact_apack_full <= l2_bytes // 2 and not is_bal:
         eff_policy = "n0_odd" if norm_mode == "auto" else norm_mode
         if eff_policy == "all_single_odd":
             k_blk = k
@@ -217,7 +229,7 @@ def select_projection_plan(
             k_rule = "m16_l2_headroom_keep_k_split"
 
     n_blk, n_meta = choose_n_block(m, n, k, k_blk, a_cols, is_kv_proj=is_kv_proj)
-    if norm_mode != "auto" and n_blk:
+    if norm_mode not in ("auto", "balanced") and n_blk:
         # Keep K-only ablations free of N striping, even on atypical shapes.
         n_blk = 0
         n_meta["rule"] = "ablation_force_n0"

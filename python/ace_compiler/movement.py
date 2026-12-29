@@ -20,8 +20,8 @@ def time_work(stage):
     return stage.get("time_work", stage["dram_read_bytes"] + stage["dram_write_bytes"])
 
 
-def movement_profile(profile):
-    """Enable timing for the calibrated 7B TP4/FFN8 family only.
+def movement_profile(profile, *, allow_corun=False):
+    """Enable timing for the calibrated 7B TP4/FFN8 (and optional TP4/FFN4 co-run) family.
 
     Multi-panel stream interleaving is outside this calibration. Reject it
     instead of pretending it causes repeated off-chip reads of a weight.
@@ -36,10 +36,13 @@ def movement_profile(profile):
     out["version"] = 3
     out["time_model"] = "panel32-loop-work-v1"
     out["anchor_v2_to_work"] = {k: list(v) for k,v in ANCHOR.items()}
+    allowed_grids = ((4, 8, 8), (4, 4, 4)) if allow_corun else ((4, 8, 8),)
     for bucket in out["buckets"]:
-        if ((bucket["tp_attn"], bucket["tp_ffn"]) != (4, 8)
-                or bucket["stages"]["ffn"]["workers"] != 8):
+        grid_key = (bucket["tp_attn"], bucket["tp_ffn"], bucket["stages"]["ffn"]["workers"])
+        if grid_key not in allowed_grids:
             raise ValueError("movement timing requires eight workers, TP4/FFN8")
+        if grid_key == (4, 4, 4) and bucket["stages"]["qkv"]["workers"] != 4:
+            raise ValueError("co-run TP4/FFN4 movement timing requires four active workers")
         for name, stage in bucket["stages"].items():
             movement = stage.get("movement")
             if not movement or movement["extra_stream_weight_bytes"]:

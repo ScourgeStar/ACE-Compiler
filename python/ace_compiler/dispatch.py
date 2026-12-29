@@ -157,13 +157,21 @@ class DispatchAudit:
     def _mix(self, word):
         self.checksum = ((self.checksum ^ word) * 1099511628211) & ((1 << 64) - 1)
 
-    def paired_epoch(self, ordinal, begin, end, *, pos=0, count=0):
+    def paired_epoch(self, ordinal, begin, end, *, pos=0, count=0, k_ovlp=None):
         if not self.enabled:
             return
         plan = self.plan
         placement = plan.get("placement")
         paired = False
-        for p, pe, d, de in worker_windows(plan, begin, end):
+        if k_ovlp is not None:
+            if (uses_pool_windows(plan, True) or plan.get("layer_skew", 0)
+                    or not 1 <= k_ovlp < end - begin):
+                raise ValueError("host-gated partial overlap requires an unskewed shared window")
+            windows = ((begin, begin + k_ovlp, 0, plan["layers"]),
+                       (begin + k_ovlp, end, 0, 0))
+        else:
+            windows = worker_windows(plan, begin, end)
+        for p, pe, d, de in windows:
             self.count += 1
             for word in (ordinal, p, pe, d, de):
                 self._mix(word)

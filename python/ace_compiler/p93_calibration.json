@@ -1,0 +1,300 @@
+{
+  "version": 1,
+  "source": "p93:phase5a_pos448_1l_1p7d_controls",
+  "manifest_sha256": "c293807583b4baa919cdd3edaba8c7b26e03a814f15ea56f3b80ee00fcae828c",
+  "deconly_guest_sha256": "b7698b6871bb99128f41825b2385fa8f582d746e5f841da3cf38872ec3142375",
+  "clean_decode_7l_us": 11468.26,
+  "decode_time_scale": 0.9801688676092637,
+  "attn_us_per_worker_elem": 0.01626118340175272,
+  "family": "BF16-3584-18944-28Q-4KV-128-CORUN4_SOLO8-balanced-DDR5-4ch-rank-qdiv8-private512",
+  "kernels": {
+    "CORUN4": {
+      "16": {
+        "cases": [
+          "01_pre4cor_m16",
+          "02_crs4cor_1p7d_m16"
+        ],
+        "guest_sha256": [
+          "ed1cbe5456cfbbe9b904c710b38f517ffa005756515b62de0dd4fd43850b4f15",
+          "0ae3f649fd654c7fb85bb9c4622d72e64a4654f02b197fd0501fc0b16fefe5e0"
+        ],
+        "text_sha256": "c83121ac288e69e92cabef202d6ad09c638cdde12a67ce8b744edfa1f310dad7",
+        "solo_prefill_us": 12191.662,
+        "solo_attn_est_us": 830.491159,
+        "solo_gemm_us": 11361.170841305686,
+        "solo_ffn_us": 9418.04,
+        "shared_prefill_us": 19903.387,
+        "shared_decode_us": 13202.778,
+        "clean_decode_7l_us": 11468.26,
+        "overlap_us": 13202.778,
+        "overlap_gemm_us": 12372.286841,
+        "gemm_work_per_us": 29324.28983854014,
+        "ffn_work_per_us": 29295.689945343405,
+        "prefill_loss": 0.6233063538628851,
+        "decode_loss": 0.14019380751901084
+      },
+      "32": {
+        "cases": [
+          "03_pre4cor_m32",
+          "04_crs4cor_1p7d_m32"
+        ],
+        "guest_sha256": [
+          "901b453f9fba21802aad582c09d4f14db6762340a9eda2699502a80f664a29e6",
+          "8418edbebf9ed2fe1fc175ae8f887071c9f69786beddd2c3415e01bc1704e2ae"
+        ],
+        "text_sha256": "f1dfab80807f0845df7db40333390b038916052ecfb6a710b348863fc2c7cd59",
+        "solo_prefill_us": 15597.202,
+        "solo_attn_est_us": 1690.122358,
+        "solo_gemm_us": 13907.079641955428,
+        "solo_ffn_us": 11206.11,
+        "shared_prefill_us": 22587.24,
+        "shared_decode_us": 12817.294,
+        "clean_decode_7l_us": 11468.26,
+        "overlap_us": 12817.294,
+        "overlap_gemm_us": 11127.171642,
+        "gemm_work_per_us": 24980.660651170347,
+        "ffn_work_per_us": 25567.624563319085,
+        "prefill_loss": 0.6281953963614433,
+        "decode_loss": 0.12123781706695483
+      },
+      "64": {
+        "cases": [
+          "05_pre4cor_m64",
+          "06_crs4cor_1p7d_m64"
+        ],
+        "guest_sha256": [
+          "2b6dc9cebd02a8c94fc8d7d69c219885b49290809c377c7fbc8ad58ba1d5505b",
+          "0dd1b109c37691d717944320170442e1340238ca813c84d44d0d7ebd54990059"
+        ],
+        "text_sha256": "ec522a15f9649ed79fffe450c09e9eddb1de75bb7d9dd9e114dd3189a7f95785",
+        "solo_prefill_us": 25784.343,
+        "solo_attn_est_us": 3496.804879,
+        "solo_gemm_us": 22287.538121287096,
+        "solo_ffn_us": 17956.816,
+        "shared_prefill_us": 32106.59,
+        "shared_decode_us": 12642.624,
+        "clean_decode_7l_us": 11468.26,
+        "overlap_us": 12642.624,
+        "overlap_gemm_us": 9145.819121,
+        "gemm_work_per_us": 18297.300754358253,
+        "ffn_work_per_us": 18691.137061448197,
+        "prefill_loss": 0.6912718167894695,
+        "decode_loss": 0.12840446376931308
+      }
+    },
+    "SOLO8": {
+      "16": {
+        "cases": [
+          "07_pre8sol_m16",
+          "08_crs8sol_1p7d_m16"
+        ],
+        "guest_sha256": [
+          "4df7d15dbe4a2bfa523cefaf4008b7c841ac58425a36c80954ef204048dc9027",
+          "d17467a291db8e59fcf6792aef47edb0a0ba633ea900bfa5eb49891f3c2382b2"
+        ],
+        "text_sha256": "4997d8839f035a71ae367d6765a12762d3842f4310eb088b055b435e72b2256b",
+        "solo_prefill_us": 9648.091,
+        "solo_attn_est_us": 830.491159,
+        "solo_gemm_us": 8817.599841305686,
+        "solo_ffn_us": 6921.615,
+        "shared_prefill_us": 17259.468,
+        "shared_decode_us": 13951.067,
+        "clean_decode_7l_us": 11468.26,
+        "overlap_us": 13951.067,
+        "overlap_gemm_us": 13120.575841,
+        "gemm_work_per_us": 37817.51866674311,
+        "ffn_work_per_us": 39905.34863202765,
+        "prefill_loss": 0.5801099808468894,
+        "decode_loss": 0.1892300330434982
+      },
+      "32": {
+        "cases": [
+          "09_pre8sol_m32",
+          "10_crs8sol_1p7d_m32"
+        ],
+        "guest_sha256": [
+          "4fa608e7b167e1f4f29cad3e79f682dde34fd00a553d788a181de623747c6a8c",
+          "79664dbd3c15f64492e21c8d92bf818ffbf9e284ac807e439b35201c3b6deb68"
+        ],
+        "text_sha256": "e7e76c6557549e5c6148acbac5ebc83a2eb0d0928899269dd199fe360528dc1a",
+        "solo_prefill_us": 11328.321,
+        "solo_attn_est_us": 845.061179,
+        "solo_gemm_us": 10483.259820977715,
+        "solo_ffn_us": 7701.712,
+        "shared_prefill_us": 19091.806,
+        "shared_decode_us": 14128.285,
+        "clean_decode_7l_us": 11468.26,
+        "overlap_us": 14128.285,
+        "overlap_gemm_us": 13283.223821,
+        "gemm_work_per_us": 38540.39615813205,
+        "ffn_work_per_us": 37592.73427564624,
+        "prefill_loss": 0.5844578924989136,
+        "decode_loss": 0.20025447405313748
+      },
+      "64": {
+        "cases": [
+          "11_pre8sol_m64",
+          "12_crs8sol_1p7d_m64"
+        ],
+        "guest_sha256": [
+          "9d10e7be8840b13326fc269c4502a89d40a72bbefcc176b281e15faa0160c46e",
+          "3fe8132e9860f3732fb84a9853746ebf061f84e8bfefb35625ceca60d96a5f57"
+        ],
+        "text_sha256": "98160c0ac55613a11080ad580d8aaf42f473ddb5b2c0777e1f7e1e210631ae53",
+        "solo_prefill_us": 15428.976,
+        "solo_attn_est_us": 1748.402439,
+        "solo_gemm_us": 13680.573560643548,
+        "solo_ffn_us": 9949.928,
+        "shared_prefill_us": 22743.015,
+        "shared_decode_us": 13649.246,
+        "clean_decode_7l_us": 11468.26,
+        "overlap_us": 13649.246,
+        "overlap_gemm_us": 11900.843561,
+        "gemm_work_per_us": 33524.03863361243,
+        "ffn_work_per_us": 33853.433793543634,
+        "prefill_loss": 0.6145815599314111,
+        "decode_loss": 0.18326314339704342
+      }
+    }
+  },
+  "l2_page_color_audit": {
+    "CORUN4_M16": {
+      "preonly_l2_misses": [
+        1887958,
+        1884313,
+        1872839,
+        1873662,
+        120,
+        127,
+        100,
+        107
+      ],
+      "cross1p7d_l2_misses": [
+        1873241,
+        1873056,
+        1878365,
+        1872419,
+        125,
+        117,
+        118,
+        77
+      ],
+      "active_spread_ratio": 0.008024
+    },
+    "CORUN4_M32": {
+      "preonly_l2_misses": [
+        1931855,
+        1946059,
+        1935235,
+        1933187,
+        114,
+        124,
+        128,
+        77
+      ],
+      "cross1p7d_l2_misses": [
+        1931717,
+        1933034,
+        1940524,
+        1935697,
+        121,
+        118,
+        119,
+        76
+      ],
+      "active_spread_ratio": 0.00734
+    },
+    "CORUN4_M64": {
+      "preonly_l2_misses": [
+        2139499,
+        2138938,
+        2139390,
+        2138834,
+        136,
+        127,
+        118,
+        75
+      ],
+      "cross1p7d_l2_misses": [
+        2167919,
+        2153939,
+        2139465,
+        2151520,
+        133,
+        112,
+        134,
+        75
+      ],
+      "active_spread_ratio": 0.000311
+    },
+    "SOLO8_M16": {
+      "preonly_l2_misses": [
+        1061152,
+        1059483,
+        1072227,
+        1063960,
+        817122,
+        817342,
+        817475,
+        817076
+      ],
+      "cross1p7d_l2_misses": [
+        1057017,
+        1056996,
+        1057402,
+        1056832,
+        817322,
+        817197,
+        817164,
+        816939
+      ],
+      "active_spread_ratio": 0.240826
+    },
+    "SOLO8_M32": {
+      "preonly_l2_misses": [
+        1098655,
+        1096431,
+        1092971,
+        1106601,
+        1100969,
+        1097318,
+        1092659,
+        1106984
+      ],
+      "cross1p7d_l2_misses": [
+        1089191,
+        1089799,
+        1089151,
+        1089028,
+        1089081,
+        1091985,
+        1091641,
+        1088582
+      ],
+      "active_spread_ratio": 0.013039
+    },
+    "SOLO8_M64": {
+      "preonly_l2_misses": [
+        1221492,
+        1197898,
+        1188903,
+        1214083,
+        1224043,
+        1197902,
+        1188320,
+        1217755
+      ],
+      "cross1p7d_l2_misses": [
+        1220527,
+        1190525,
+        1193478,
+        1217794,
+        1222052,
+        1192032,
+        1200010,
+        1219299
+      ],
+      "active_spread_ratio": 0.029424
+    }
+  }
+}

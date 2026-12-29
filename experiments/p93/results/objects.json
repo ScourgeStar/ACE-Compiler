@@ -1,0 +1,79 @@
+{
+  "scope": "nonzero BF16 projections with synthetic operands",
+  "model": "Qwen2.5-7B",
+  "activations": "base: one K per row, siblings: first, two middle and last K",
+  "tensor_parallel": 4,
+  "ffn_tensor_parallel": 8,
+  "shards_per_m": 88,
+  "elements_per_m": {
+    "16": 3866624,
+    "32": 7733248,
+    "64": 15466496
+  },
+  "exact_elements": 27066368,
+  "sde": [
+    "D=3584 F=18944 TP=4 FFN=8 M=16 CORUN4+SOLO8 seven projections and QKV/GateUp exact on every shard",
+    "D=3584 F=18944 TP=4 FFN=8 M=32 CORUN4+SOLO8 seven projections and QKV/GateUp exact on every shard",
+    "D=3584 F=18944 TP=4 FFN=8 M=64 CORUN4+SOLO8 seven projections and QKV/GateUp exact on every shard"
+  ],
+  "bundle_sha256": "2587e0013457d34fcc6f47cf98f235cc398453a089aff0f5b9be37182ccbc06b",
+  "artifacts": {
+    "tensor_kernels.h": "8c8d91942cc903b86908061494e3c021fbb5dfb9fa0c2fda04012d032028d4aa",
+    "stage_profile.h": "b5100bdb50654a66c3fd1e085de37ba78aee28fa877a9b035bbb0d0b612c51ac",
+    "tensor_m16.opt.mlir": "123df99ae1c422277ed2a6a2653adc53501f45419b1bd96bce03977e7620fca8",
+    "tensor_m16.o": "465c8d6c2a3a0dbe83347876c5c41a0177e5f92b6a4021f1d506547ebfd33e45",
+    "tensor_m32.opt.mlir": "74212a5a43c123d374bc4e5c9be8a3617f8d354e87a284065ff46a32cc50636c",
+    "tensor_m32.o": "a6366855f817bf5828b09b8ca25305ef62ed82c1464f26e1d042bbe3f2d4bf95",
+    "tensor_m64.opt.mlir": "65f5a3b63320be8636b38b1d36e20300f87d2f92c001bd7963d0369558a52787",
+    "tensor_m64.o": "84b53887776c7a8de266b4689d3124fe4b0aef5a81311bffafb8862207855cd8"
+  },
+  "probe_source": "d188a74549a29d2a3cfa25b3b45cf6411bf8563335475e1973438bb0c9a6684d",
+  "scheduler_source": "d2dfbc5f9f208739cf0bffba497ff4bed7ce7f69b097339d9c16795ffd0eb4a3",
+  "executable_sha256": "1cadb820929b5602821baf9a74f9133c578aac38956c78325909d72e0b8fb803",
+  "stdout_sha256": "ea2d7e185df2d9c3378b764879499369eef8024b78f5f1fe11c0477878878dc4",
+  "kernels": [
+    "CORUN4",
+    "SOLO8"
+  ],
+  "independent_elements_solo8": 9576448,
+  "independent_elements_corun4": 7970816,
+  "fused_elements_per_kernel": 4759552,
+  "corun_artifacts": {
+    "tensor_kernels.h": "fc990571e0db17a380097f602732b29904a31ab95d2382cab93f88c49c6e18b9",
+    "stage_profile.h": "f1c9acaa4614ed94d33ff463f82457eb50177e006ac6b0fca4178625c74776fd",
+    "tensor_m16.opt.mlir": "a4d01cf7c5d2ce072d054d3fa32278bba0caf106d7a153dd6d5cc35301b30781",
+    "tensor_m16.o": "4ed1fd4e40454f2e3f1a81e0e6d9828c50cd90b7dff14a378fe1d527a0471260",
+    "tensor_m32.opt.mlir": "96228ef8627f2a9c6b59dcd134a257de4610286a6488ceac94b939cba34cd094",
+    "tensor_m32.o": "fbb94d893be01f4baa660fe1f9397e5f23162bcceb2cad1e053f953fc1d15f96",
+    "tensor_m64.opt.mlir": "0eea7a99d3452264d96515a51ef1d5c3780e3d5dbca3046de9a3c4946174f768",
+    "tensor_m64.o": "59948a8f1f0b4fd7800fcfd9dbed364fb23b342ada0232a1f308a174a5126c35"
+  },
+  "corun_linked": {
+    "binaries": [
+      "ace-sde",
+      "ace-gem5",
+      "projection-sde"
+    ],
+    "functions_per_binary": 27,
+    "callback_sites_per_binary": 78,
+    "text_sha256": {
+      "tensor_m16.o": "c83121ac288e69e92cabef202d6ad09c638cdde12a67ce8b744edfa1f310dad7",
+      "tensor_m32.o": "f1dfab80807f0845df7db40333390b038916052ecfb6a710b348863fc2c7cd59",
+      "tensor_m64.o": "ec522a15f9649ed79fffe450c09e9eddb1de75bb7d9dd9e114dd3189a7f95785"
+    }
+  },
+  "linked": {
+    "binaries": [
+      "ace-sde",
+      "ace-gem5",
+      "projection-sde"
+    ],
+    "functions_per_binary": 27,
+    "callback_sites_per_binary": 78,
+    "text_sha256": {
+      "tensor_m16.o": "4997d8839f035a71ae367d6765a12762d3842f4310eb088b055b435e72b2256b",
+      "tensor_m32.o": "e7e76c6557549e5c6148acbac5ebc83a2eb0d0928899269dd199fe360528dc1a",
+      "tensor_m64.o": "98160c0ac55613a11080ad580d8aaf42f473ddb5b2c0777e1f7e1e210631ae53"
+    }
+  }
+}

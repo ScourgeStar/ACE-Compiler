@@ -128,26 +128,29 @@ def _tensor_header(qkv_bias, *, fuse_siblings=False, unfused_qkv_bias=False,
     return "\n".join(lines) + "\n"
 
 
-def _profile(cfg, plan, tp, ftp, variants, *, movement_timing, auto_spec, align_apack):
+def _profile(cfg, plan, tp, ftp, variants, *, movement_timing, auto_spec, align_apack,
+             profile_threads=None, allow_corun_movement=False):
     target = tensor_target(auto_spec and auto_spec["mode"], auto_spec and auto_spec["l2_bytes"],
                            movement_timing)
     if auto_spec is not None or align_apack:
         verify_tensor_lowering(cfg, plan, tp, ftp, variants, auto_spec=auto_spec,
                                align_apack=align_apack)
+    eff_threads = max(2 * tp, ftp) if profile_threads is None else profile_threads
     profile = build_compiled_stage_profile(
-        cfg, tp=tp, ffn_tp=ftp, prefill_threads=max(2 * tp, ftp),
+        cfg, tp=tp, ffn_tp=ftp, prefill_threads=eff_threads,
         prefill_ch_mask=plan["prefill_channel_mask"], pim_ch_mask=plan["pim_channel_mask"],
         decode_micro_batch=int(plan.get("decode_micro_batch", 0) or 0),
         mlir_variants=variants, include_movement=movement_timing, l2_bytes=target,
         compiler_plan=plan.get("compiler_plan"))
-    return movement_profile(profile) if movement_timing else profile
+    return movement_profile(profile, allow_corun=allow_corun_movement) if movement_timing else profile
 
 
-def _receipt(folder, tp, ftp, align_apack, plan):
+def _receipt(folder, tp, ftp, align_apack, plan, *, profile_threads=None):
     contract = plan.get("compiler_plan", {})
     siblings = (contract.get("version") == 2 and
                 contract["prefill"]["fusion"].get("sibling_shared_apack", False))
-    return dict(version=1, verified_projections=(9 if siblings else 7) * len(_ROWS), profile_threads=max(2 * tp, ftp),
+    eff_threads = max(2 * tp, ftp) if profile_threads is None else profile_threads
+    return dict(version=1, verified_projections=(9 if siblings else 7) * len(_ROWS), profile_threads=eff_threads,
                 apack_alignment_bytes=64 if align_apack else None,
                 sha256={name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
                         for name in _ARTIFACTS})
@@ -156,12 +159,14 @@ def _receipt(folder, tp, ftp, align_apack, plan):
 def _profile_header(profile, symbol_suffix):
     text = emit_stage_profile_header(profile, "ace_compiled_stage_profile" + symbol_suffix)
     if symbol_suffix:
-        text = text.replace("ACE_GENERATED_STAGE_PROFILE_H", "ACE_GENERATED_TF_PROFILE_H")
-        text = text.replace("#define ACE_STAGE_PROFILE_", "#define ACE_TF_PROFILE_")
+        tag = symbol_suffix.lstrip("_").upper() or "ALT"
+        text = text.replace("ACE_GENERATED_STAGE_PROFILE_H", f"ACE_GENERATED_{tag}_PROFILE_H")
+        text = text.replace("#define ACE_STAGE_PROFILE_", f"#define ACE_{tag}_PROFILE_")
     return text
 
 
-def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp, *, symbol_suffix=""):
+def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp, *, symbol_suffix="",
+                            profile_threads=None, allow_corun_movement=False):
     """Recheck the retained compiler files in a new tensor bundle without an SDK."""
     receipt = plan.get("tensor_lowering")
     auto = plan.get("tensor_auto_plan")
@@ -180,7 +185,7 @@ def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp, *, symbol_suffix=""):
     for name in _ARTIFACTS:
         if not (bundle / name).is_file():
             raise ValueError(f"missing tensor artifact {name}")
-    actual = _receipt(bundle, tp, ftp, align, plan)
+    actual = _receipt(bundle, tp, ftp, align, plan, profile_threads=profile_threads)
     if receipt != actual:
         raise ValueError("tensor lowering receipt or artifact digest mismatch")
     variants = {m: (bundle / f"tensor_m{m}.opt.mlir").read_text(encoding="utf-8") for m in _ROWS}
@@ -188,7 +193,8 @@ def verify_tensor_artifacts(bundle, cfg, plan, tp, ftp, *, symbol_suffix=""):
     if not isinstance(recorded, dict):
         raise ValueError("missing tensor stage profile")
     profile = _profile(cfg, plan, tp, ftp, variants, movement_timing=recorded.get("version") == 3,
-                       auto_spec=auto, align_apack=align)
+                       auto_spec=auto, align_apack=align, profile_threads=profile_threads,
+                       allow_corun_movement=allow_corun_movement)
     f_cfg = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
     exp_hdr = _tensor_header(
         cfg["qkv_bias"],
@@ -208,7 +214,9 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
                            tp: int, ffn_tp: int | None = None, *, n_block=None,
                            group_panels=False, prefer_single_k=False, movement_timing=False,
                            auto_plan: bool | str = False, l2_bytes=None, align_apack=False,
-                           fuse_siblings: bool = False, symbol_suffix="") -> list[Path]:
+                           fuse_siblings: bool = False, symbol_suffix="",
+                           profile_threads: int | None = None,
+                           allow_corun_movement: bool = False) -> list[Path]:
     """Publish the kernels and associated plan only after all variants pass verification."""
     validate_tensor_grid(cfg, tp, ffn_tp)
     if not all(type(x) is bool for x in (group_panels, prefer_single_k, movement_timing, align_apack)):
@@ -298,7 +306,9 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
             updates["tensor_panel32_groups"] = groups
             pending["tensor_panel32_groups"] = groups
         stage_prof = _profile(cfg, pending, tp, ftp, variants, movement_timing=movement_timing,
-                              auto_spec=auto_spec, align_apack=align_apack)
+                              auto_spec=auto_spec, align_apack=align_apack,
+                              profile_threads=profile_threads,
+                              allow_corun_movement=allow_corun_movement)
         updates["stage_profile"] = stage_prof
         header = build / "tensor_kernels.h"
         f_cfg = pending.get("compiler_plan", {}).get("prefill", {}).get("fusion", {})
@@ -314,7 +324,8 @@ def compile_tensor_kernels(cfg: dict, out: Path, ace_opt: Path, plan: dict,
         prof_header = build / "stage_profile.h"
         prof_header.write_text(_profile_header(stage_prof, symbol_suffix), encoding="utf-8")
         if auto_spec is not None or align_apack:
-            updates["tensor_lowering"] = _receipt(build, tp, ftp, align_apack, pending)
+            updates["tensor_lowering"] = _receipt(build, tp, ftp, align_apack, pending,
+                                                  profile_threads=profile_threads)
         files = [*objs, header, prof_header]
         if n_block is not None or group_panels or prefer_single_k or movement_timing or norm_auto or align_apack:
             files.extend(build / f"tensor_m{m}.opt.mlir" for m in _ROWS)
