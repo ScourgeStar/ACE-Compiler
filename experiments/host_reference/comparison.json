@@ -1,0 +1,246 @@
+{
+  "window": {
+    "rows": 32,
+    "pos": 128,
+    "p_layers": 4,
+    "d_layers": 28,
+    "batch": 2,
+    "kv_sum": 2562,
+    "budget_us": 52500
+  },
+  "components": {
+    "prefill_start_layer": 24,
+    "initial_kv": [
+      1024,
+      1536
+    ],
+    "projection_weight_bytes": 13050576896,
+    "logical_prefill_projection_macs": 29829890048,
+    "logical_decode_projection_and_attention_macs": 13564780544,
+    "zero_timing": true
+  },
+  "freeze_sha256": "a3b2122f8363535d66dfe171e701ab88876d22c938da1ff97f92dbd109fe3f93",
+  "simulator_sha256": "a24a905c01b23fcdd722832c043ba92a8675e41b49b40b098903b3041d42ac05",
+  "se_sha256": "e8401d9e1aec22c1e674887de3e12e974353c12d8f5fe93271f5f9f7c7443192",
+  "runs": {
+    "host_libxsmm": {
+      "policy": "host_libxsmm",
+      "job": "5973",
+      "roi_us": 407438.1135,
+      "decode_end_us": 357184.892,
+      "decode_end_ticks": 357184892000,
+      "budget_met": false,
+      "config_sha256": "3cff8b26604340f741a8e0fcc010f2da7474516ccd11c7af51a5ea6e0d917f6f",
+      "sha256": {
+        "launch.json": "3b3299558342e59a6fbba5912276425d9290a044dace4d102ee29e88a6a99d8a",
+        "config.ini": "d4be9f2db8276938238166b1a7161ea76bf0a6e31caaa5ba74dc35d20b5005ae",
+        "guest.bin": "2139dbdfdc2745c00069aa9f01c65db724e5f399d3c1e6b5055aa9f9de7cbc4c",
+        "summary.json": "873a5f087d968dde436e3c683f31b5e3822a4c11c98b8c82a5db4138882f8a8b",
+        "stats.txt": "6eb5549f89049108718f9f95a5c2f0e0b34a96ac990884d61b08967a497fb2d9"
+      },
+      "roi_ticks": 407438113500,
+      "matrix_op_per_core": [
+        0,
+        32772096,
+        32772096,
+        32772096,
+        32772096,
+        32772096,
+        32772096,
+        32772096,
+        32772096
+      ],
+      "matrix_mov_per_core": [
+        0,
+        237456,
+        237456,
+        237456,
+        237456,
+        237456,
+        237456,
+        237456,
+        237456
+      ],
+      "pim_macs": 0,
+      "host_read_bytes": 19243841920,
+      "host_write_bytes": 197366976,
+      "refresh_misses": 0,
+      "commands": 0,
+      "detailed_commands": 0,
+      "pim_internal_bytes": 0,
+      "publications": 0,
+      "kv_visible_bytes": 0
+    },
+    "sequential": {
+      "policy": "sequential",
+      "job": "5961",
+      "roi_us": 88156.6565,
+      "decode_end_us": 45613.658,
+      "decode_end_ticks": 45613658000,
+      "budget_met": true,
+      "config_sha256": "3cff8b26604340f741a8e0fcc010f2da7474516ccd11c7af51a5ea6e0d917f6f",
+      "sha256": {
+        "launch.json": "d3f7b03be67c24766367e7331a36d34bb3a7b4976e462d0547e2690e03a864c1",
+        "config.ini": "a279114bc8fe7960fb090e8bfe922c3cd64436494f8b58d1bbbd90797d580e1c",
+        "guest.bin": "eb25dccf5873cc8475da58740f4e731ead5bc7594905acbae4538a8e86131a07",
+        "summary.json": "205640e5d3d96641b952a1fd034b4a327b8689d4a3c5869b9e1f41434de8550e",
+        "stats.txt": "8a1a1963598d1e5af8d7b8776ac297aea257e67a086e89335cf3bc942317c0b2"
+      },
+      "roi_ticks": 88156656500,
+      "matrix_op_per_core": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "matrix_mov_per_core": [
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2231587776,
+      "host_write_bytes": 112795264,
+      "refresh_misses": 0,
+      "commands": 644,
+      "detailed_commands": 644,
+      "pim_internal_bytes": 13197606912,
+      "publications": 56,
+      "kv_visible_bytes": 114688
+    },
+    "joint_2a": {
+      "policy": "joint_2a",
+      "job": "5962",
+      "roi_us": 82525.0555,
+      "decode_end_us": 50697.348,
+      "decode_end_ticks": 50697348000,
+      "budget_met": true,
+      "config_sha256": "3cff8b26604340f741a8e0fcc010f2da7474516ccd11c7af51a5ea6e0d917f6f",
+      "sha256": {
+        "launch.json": "bf9840d6875d7d18f9a632d430f7ffc528b82ea208aa7aee475719e2a9b63076",
+        "config.ini": "06a82802d3dababd5c24b75f47cc11a143f10a81a21cbed9949c60daed0ec421",
+        "guest.bin": "6fb3c8ccd8403373b97739fc544ff5408415e8e0eede7361617644bf01d85f53",
+        "summary.json": "3c844f4f6970540d8f61a46bcc2009561695b711af50d7521c772fb7a2690265",
+        "stats.txt": "710fdbb70671129ae42de7335d4f470efd702f9f6b9c0e4ddf9e739e5fbf97cd"
+      },
+      "roi_ticks": 82525055500,
+      "matrix_op_per_core": [
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        7282688,
+        0
+      ],
+      "matrix_mov_per_core": [
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        309840,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2232065600,
+      "host_write_bytes": 113482624,
+      "refresh_misses": 0,
+      "commands": 644,
+      "detailed_commands": 644,
+      "pim_internal_bytes": 13197606912,
+      "publications": 56,
+      "kv_visible_bytes": 114688
+    },
+    "joint": {
+      "policy": "joint",
+      "job": "5963",
+      "roi_us": 81870.8735,
+      "decode_end_us": 52303.007,
+      "decode_end_ticks": 52303007000,
+      "budget_met": true,
+      "config_sha256": "3cff8b26604340f741a8e0fcc010f2da7474516ccd11c7af51a5ea6e0d917f6f",
+      "sha256": {
+        "launch.json": "1c635f275f2447b85fc2e10021655c2e00303b4d25a3664d9afc9e0742c2b83b",
+        "config.ini": "7c54f7cf90894a86877b41e137992436585b258b75fefe98ca1de1c2b15b6506",
+        "guest.bin": "fb084648f354492352809cd202d461ff359c9e04bddc95e0067a76edb7a1cfbb",
+        "summary.json": "809c073a0236595d85656c54128cfe89099c4237c63e9ca7261d8684dfd351cd",
+        "stats.txt": "1cd549fe799901e94bc9c18a41a3373186ea1df784f361d917802c14e3048ecc"
+      },
+      "roi_ticks": 81870873500,
+      "matrix_op_per_core": [
+        10924032,
+        10924032,
+        10924032,
+        10924032,
+        3641344,
+        3641344,
+        3641344,
+        3641344,
+        0
+      ],
+      "matrix_mov_per_core": [
+        434736,
+        434736,
+        434736,
+        434736,
+        154920,
+        154920,
+        154920,
+        154920,
+        0
+      ],
+      "pim_macs": 13564780544,
+      "host_read_bytes": 2107973888,
+      "host_write_bytes": 108009856,
+      "refresh_misses": 0,
+      "commands": 644,
+      "detailed_commands": 644,
+      "pim_internal_bytes": 13197606912,
+      "publications": 56,
+      "kv_visible_bytes": 114688
+    }
+  },
+  "relative_to": {
+    "host_libxsmm": {
+      "speedup": 4.97659419133961,
+      "reduction_pct": 79.9059364386145,
+      "saved_ms": 325.56724,
+      "decode_speedup": 6.829146400703118,
+      "decode_change_ms": -304.881885,
+      "host_reads_saved_mib": 16342.037231445312
+    },
+    "sequential": {
+      "speedup": 1.0767767916877056,
+      "reduction_pct": 7.130242059486455,
+      "saved_ms": 6.285783,
+      "decode_speedup": 0.8721039308504768,
+      "decode_change_ms": 6.689349,
+      "host_reads_saved_mib": 117.88739013671875
+    },
+    "joint_2a": {
+      "speedup": 1.007990411877064,
+      "reduction_pct": 0.7927071312299814,
+      "saved_ms": 0.654182,
+      "decode_speedup": 0.96930082815315,
+      "decode_change_ms": 1.605659,
+      "host_reads_saved_mib": 118.34307861328125
+    }
+  },
+  "joint_budget_margin_ms": 0.196993
+}
