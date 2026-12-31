@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
 from ace_compiler.p94_coopt import DEFAULT_OPT, build_p94_variant
+from ace_compiler.tensor_counters import core_counts
 from ace_compiler.target_binding import (
     verify_p95_bundle_contract,
     verify_p95_gem5_run,
@@ -74,6 +75,8 @@ def _sha256(p: Path) -> str:
 
 def _read_cases(work_dir: Path, stage: str) -> list[dict]:
     """Bind the expected workload and policy to the immutable case index."""
+    if stage not in ("calib", "eval"):
+        raise ValueError("Unknown measurement stage")
     cases = json.loads((work_dir / f"{stage}_cases.json").read_text(encoding="utf-8"))
     if stage == "calib":
         expected = [(f"calib_1P7D_M32_{label}", mode, 32, 128, 24, 1, 7, None, None)
@@ -82,10 +85,13 @@ def _read_cases(work_dir: Path, stage: str) -> list[dict]:
     else:
         expected = [(f"{w}_{p}", mode, m, pos, first, pc, dc, w, p)
                     for w, m, pos, first, pc, dc in WINDOWS for p, mode in POLICIES]
-    if len(cases) != len(expected):
+    if not isinstance(cases, list) or len(cases) != len(expected):
         raise ValueError(f"Expected {len(expected)} distinct indexed {stage} cases")
     if stage == "eval":
         frozen = json.loads((work_dir / "p95_calibration_frozen.json").read_text(encoding="utf-8"))
+    versions = {c.get("launch_version", 0) for c in cases}
+    if len(versions) != 1 or not versions <= {0, 1, 2}:
+        raise ValueError(f"Mixed or unsupported {stage} launch versions")
     for i, (case, values) in enumerate(zip(cases, expected)):
         name, mode, m, pos, first, pc, dc, window, policy = values
         args = [mode, str(m), "2", "1536", str(pos), "8", "1", "fused", "1", str(WIN),
@@ -157,6 +163,7 @@ def _verify_run(bundle: Path, d: Path, case: dict) -> dict:
     sm = json.loads((d / "summary.json").read_text(encoding="utf-8"))
     g = json.loads(next(line[12:] for line in (d / "guest.bin").read_text().splitlines()
                         if line.startswith("ACE_TP_JSON ")))
+    _verify_guest_work(g, case)
     expected = {"serial0": -1, "cross_qos0": 0, "cross_qos1": 1, "cross_dyn": 2}[case["mode"]]
     if g["qos_policy"] != expected:
         raise ValueError(f"Observed policy differs from requested policy for {d.name}")
@@ -166,6 +173,11 @@ def _verify_run(bundle: Path, d: Path, case: dict) -> dict:
     if not (sm["ring_counters"]["pimRingCommands"] == sm["detail_counters"]["pimDetailedCommands"]
             == g["commands"] == tickets):
         raise ValueError(f"Physical Decode ticket count mismatch for {d.name}")
+    if expected >= 0 and g["qos0_layers"] + g["qos1_layers"] != case["p_count"]:
+        raise ValueError(f"Incomplete QoS dispatch for {d.name}")
+    actual = _parse_o3_dir(d, case["p_count"])
+    if actual["pim_macs"] != case["d_count"] * 2 * 3584 * (2 * 3584 + 2 * 512 + 3 * 18944 + 2562):
+        raise ValueError(f"Addressed Decode work differs from the window for {d.name}")
     if case.get("launch_version", 0) >= 2:
         # Measure split dispatches directly. A split can complete with zero steals.
         rows = 16 if case["rows"] <= 16 else 32 if case["rows"] <= 32 else 64
@@ -178,10 +190,23 @@ def _verify_run(bundle: Path, d: Path, case: dict) -> dict:
         moves = (layers * bucket["committed_matrix_mov_whole_1l"]
                  + split * bucket["extra_matrix_mov_per_split_layer"])
         ops = rows * layers * 3584 * (2 * 3584 + 2 * 512 + 3 * 18944) // 512
-        actual = _parse_o3_dir(d, layers)
         if (actual["matrix_op"], actual["matrix_mov"]) != (ops, moves):
             raise ValueError(f"Committed ACE instructions disagree with dispatched work for {d.name}")
     return result
+
+
+def _verify_guest_work(guest, case, *, baseline=False):
+    """Check the executed shape and CPU partition independently of the requested argv."""
+    m = case["rows"]
+    expected = dict(mode="serial" if case["mode"] == "serial0" else "cross",
+                    m=m, padded_m=16 if m <= 16 else 32 if m <= 32 else 64,
+                    b=2, s_kv=1536, pos_offset=case["pos"], p_threads=8, d_thread=1,
+                    attn_order="fused", tp=4 if baseline else 8, ffn_tp=8,
+                    tp8_single_read=int(not baseline), dynamic_ffn_steal=int(not baseline),
+                    p_begin=24, p_count=case["p_count"], d_count=case["d_count"], gate_enabled=0)
+    changed = [k for k, v in expected.items() if guest.get(k) != v]
+    if changed:
+        raise ValueError(f"Guest executed a different workload for {case['name']}: {changed}")
 
 
 def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
@@ -192,48 +217,49 @@ def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
         guest_txt = (run_dir / "run.log").read_text(encoding="utf-8", errors="replace")
     stats_txt = (run_dir / "stats.txt").read_text(encoding="utf-8", errors="replace")
 
-    jline = next((ln.split("ACE_TP_JSON ", 1)[1]
-                  for ln in guest_txt.splitlines() if "ACE_TP_JSON " in ln), None)
-    if not jline:
-        raise RuntimeError(f"Missing ACE_TP_JSON in {run_dir / 'guest.bin'}")
-    guest = json.loads(jline)
+    reports = [ln.split("ACE_TP_JSON ", 1)[1] for ln in guest_txt.splitlines() if "ACE_TP_JSON " in ln]
+    if len(reports) != 1:
+        raise ValueError(f"Expected one ACE_TP_JSON in {run_dir / 'guest.bin'}")
+    guest = json.loads(reports[0])
 
     roi = stats_txt.partition("---------- Begin Simulation Statistics ----------")[2].partition(
         "---------- End Simulation Statistics"
     )[0]
-    if not roi:
-        roi = stats_txt
+    if not roi or "---------- End Simulation Statistics" not in stats_txt:
+        raise ValueError(f"Missing complete ROI in {run_dir}")
+    def counter(label):
+        values = re.findall(rf"^{label}\s+(\d+)\s", roi, re.M)
+        if len(values) != 1:
+            raise ValueError(f"Missing or duplicate {label} in {run_dir}")
+        return int(values[0])
+    ticks = summary["roi_end_tick"] - summary["roi_begin_tick"]
+    if (ticks <= 0 or counter("simFreq") != 10**12 or counter("simTicks") != ticks
+            or counter("finalTick") != summary["roi_end_tick"] or summary.get("roi_ticks", ticks) != ticks):
+        raise ValueError(f"Inconsistent ROI boundaries in {run_dir}")
 
-    def sum_cores(pat: str, n: int = 8) -> int:
-        tot = 0
-        for cid in range(n):
-            m = re.search(pat.format(cid=cid), roi, re.M)
-            if m:
-                tot += int(m.group(1))
-        return tot
+    def sum_l2(key: str) -> int:
+        return sum(counter(rf"board\.cache_hierarchy\.l2caches{cid}\.{key}::total") for cid in range(8))
 
     def sum_ch(key: str) -> int:
-        tot = 0
-        for ch in range(4):
-            m = re.search(rf"^board\.memory\.mem_ctrl{ch}\.dram\.{key}\s+(\d+)\s", roi, re.M)
-            if m:
-                tot += int(m.group(1))
-        return tot
+        return sum(counter(rf"board\.memory\.mem_ctrl{ch}\.dram\.{key}") for ch in range(4))
 
-    mat_op = sum_cores(r"^board\.processor\.cores{cid}\.core\.commit\.committedInstType_0::MatrixOP\s+(\d+)\s")
-    mat_mov = sum_cores(r"^board\.processor\.cores{cid}\.core\.commit\.committedInstType_0::MatrixMov\s+(\d+)\s")
+    ops = core_counts(roi, "MatrixOP", 9)
+    mov = core_counts(roi, "MatrixMov", 9)
+    if ops[-1] or mov[-1]:
+        raise ValueError(f"Decode worker executed ACE instructions in {run_dir}")
+    mat_op, mat_mov = sum(ops), sum(mov)
     if p_count > 0 and (not mat_op or not mat_mov):
         raise ValueError(f"Missing committed MatrixOP/MatrixMov in {run_dir}")
 
-    l2_miss = sum_cores(r"^board\.cache_hierarchy\.l2caches{cid}\.demandMisses::total\s+(\d+)\s")
-    l2_hits = sum_cores(r"^board\.cache_hierarchy\.l2caches{cid}\.demandHits::total\s+(\d+)\s")
+    l2_miss = sum_l2("demandMisses")
+    l2_hits = sum_l2("demandHits")
     rd_bytes = sum_ch("bytesRead::total")
     wr_bytes = sum_ch("bytesWritten::total")
     pim_macs = sum_ch("pimMacOps")
     host_turns = sum_ch("pimHostTurns")
     stagger_defers = sum_ch("pimRankStaggerDefers")
 
-    roi_ticks = int(summary.get("roi_ticks", int(summary["roi_end_tick"]) - int(summary["roi_begin_tick"])))
+    roi_ticks = ticks
     return {
         "roi_ticks": roi_ticks,
         "roi_ms": round(roi_ticks / 1e9, 4),
@@ -257,6 +283,8 @@ def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
         "matrix_mov": mat_mov,
         "l2_demand_hits": l2_hits,
         "l2_demand_misses": l2_miss,
+        "ddr_read_bytes": rd_bytes,
+        "ddr_write_bytes": wr_bytes,
         "ddr_read_mib": round(rd_bytes / (1024.0 * 1024.0), 2),
         "ddr_write_mib": round(wr_bytes / (1024.0 * 1024.0), 2),
         "pim_macs": pim_macs,
@@ -267,7 +295,8 @@ def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
 
 def verify_p0_and_p1a(work_dir: Path, ace_opt: Path, sde64: str, workers: int) -> dict:
     """Run unit tests + P1-A 2x2 replay + P0 SDE forced-transfer byte-exact verification."""
-    if any((work_dir / x).exists() for x in ("calib_cases.json", "calib_runs", "eval_cases.json", "eval_runs")):
+    if any((work_dir / x).exists() for x in ("calib_cases.json", "calib_runs", "eval_cases.json",
+                                              "eval_runs", "bundle_init", "bundle_frozen")):
         raise FileExistsError("Refusing to rebuild a measured bundle, use a fresh work directory")
     work_dir.mkdir(parents=True, exist_ok=True)
 
@@ -405,7 +434,7 @@ def prepare_1p7d_calibration(work_dir: Path) -> list[dict]:
     )):
         probes.append({
             "index": idx,
-            "launch_version": 1,
+            "launch_version": 2,
             "name": name,
             "mode": mode,
             "rows": 32,
@@ -436,21 +465,8 @@ def run_calib_case(work_dir: Path, gem5_bin: Path, index: int) -> dict:
     return parsed
 
 
-def finalize_calibration_and_prepare_eval(
-    work_dir: Path, ace_opt: Path, gem5_bin: Path, workers: int
-) -> dict:
-    """Derive frozen out-of-sample (rp, rd) from 1P7D probes, build frozen P95 binary, and emit 12 eval cases."""
-    probes = _read_cases(work_dir, "calib")
-    by_name = {}
-    for case in probes:
-        rdir = work_dir / "calib_runs" / f"{case['index']:02d}_{case['name']}"
-        _verify_run(work_dir / "bundle_init", rdir, case)
-        by_name[case["name"]] = _parse_o3_dir(rdir, case["p_count"])
-
-    ser = by_name["calib_1P7D_M32_serial"]
-    q0 = by_name["calib_1P7D_M32_qos0"]
-    q1 = by_name["calib_1P7D_M32_qos1"]
-
+def _rates(ser, q0, q1):
+    """The probe phase alone determines rates. Keep historical rounding unchanged."""
     p0_ms = ser["prefill_ms"]
     d0_ms = ser["decode_ms"]
 
@@ -476,7 +492,7 @@ def finalize_calibration_and_prepare_eval(
     d1l_clean_us = (d0_ms * 1000.0) / 7.0
     d1l_base_us = round(d1l_clean_us - kv_us_per_tok * 2560.0, 3)
 
-    frozen_rates = {
+    return {
         "rp_qos0": rp0,
         "rd_qos0": rd0,
         "rp_qos1": rp1,
@@ -485,6 +501,31 @@ def finalize_calibration_and_prepare_eval(
         "decode_1l_base_us": d1l_base_us,
         "decode_1l_kv_us_per_tok": kv_us_per_tok,
     }
+
+
+def finalize_calibration_and_prepare_eval(
+    work_dir: Path, ace_opt: Path, gem5_bin: Path, workers: int
+) -> dict:
+    """Derive frozen out-of-sample (rp, rd) from 1P7D probes, build frozen P95 binary, and emit 12 eval cases."""
+    probes = _read_cases(work_dir, "calib")
+    by_name = {}
+    for case in probes:
+        rdir = work_dir / "calib_runs" / f"{case['index']:02d}_{case['name']}"
+        _verify_run(work_dir / "bundle_init", rdir, case)
+        by_name[case["name"]] = _parse_o3_dir(rdir, case["p_count"])
+
+    ser = by_name["calib_1P7D_M32_serial"]
+    q0 = by_name["calib_1P7D_M32_qos0"]
+    q1 = by_name["calib_1P7D_M32_qos1"]
+
+    frozen_rates = _rates(ser, q0, q1)
+    for case in probes:
+        launch = work_dir / "calib_runs" / f"{case['index']:02d}_{case['name']}" / "launch.json"
+        if case.get("launch_version"):
+            lock = json.loads(launch.read_text())
+            if (lock["gem5_sha256"] != _sha256(gem5_bin) or
+                    lock["se_script_sha256"] != _sha256(ROOT / "sim/se_ace_pim.py")):
+                raise ValueError("Calibration and evaluation simulator inputs differ")
 
     if (work_dir / "eval_cases.json").exists() or (work_dir / "eval_runs").exists():
         raise FileExistsError("Frozen evaluation exists, use a fresh work directory")
@@ -574,7 +615,7 @@ def run_eval_case(work_dir: Path, gem5_bin: Path, index: int) -> dict:
     return parsed
 
 
-def collect_eval(work_dir: Path) -> dict:
+def collect_eval(work_dir: Path, *, write_report: bool = True) -> dict:
     check_frozen_runs(work_dir)
     cases = _read_cases(work_dir, "eval")
     results = []
@@ -590,86 +631,61 @@ def collect_eval(work_dir: Path) -> dict:
             parsed[k] = case[k]
         results.append(parsed)
 
-    by_win: dict[str, dict[str, dict]] = {}
-    for r in results:
-        by_win.setdefault(r["window"], {})[r["policy"]] = r
-
-    # Reference P94 B0_cross baselines on the 3 4P28D windows (from verified work_o3)
-    b0_cross_ref = {
-        "W1_4P28D_M13": 68.4300,
-        "W2_4P28D_M32": 75.6677,
-        "W3_4P28D_M64": 88.8559,
-    }
-
-    win_summaries = {}
-    complete_windows = []
-    for wname, pmap in by_win.items():
-        if {"Fixed_QoS0", "Fixed_QoS1", "Dynamic_Makespan"}.issubset(pmap):
-            complete_windows.append(wname)
-            r0 = pmap["Fixed_QoS0"]
-            r1 = pmap["Fixed_QoS1"]
-            rd = pmap["Dynamic_Makespan"]
-            oracle_fixed = min(r0["roi_ms"], r1["roi_ms"])
-            rec = {
-                "Fixed_QoS0_ms": r0["roi_ms"],
-                "Fixed_QoS1_ms": r1["roi_ms"],
-                "Dynamic_Makespan_ms": rd["roi_ms"],
-                "posthoc_best_fixed_ms": oracle_fixed,
-                "dynamic_apriori_k1": rd["apriori_k1"],
-                "dynamic_qos1_layers": rd["qos1_layers"],
-                "dynamic_qos0_layers": rd["qos0_layers"],
-                "dynamic_prefill_ms": rd["prefill_ms"],
-                "dynamic_decode_ms": rd["decode_ms"],
-                "gain_vs_Fixed_QoS0_pct": round((r0["roi_ms"] - rd["roi_ms"]) / r0["roi_ms"] * 100.0, 2),
-                "gain_vs_Fixed_QoS1_pct": round((r1["roi_ms"] - rd["roi_ms"]) / r1["roi_ms"] * 100.0, 2),
-                "gain_vs_posthoc_best_fixed_pct": round(
-                    (oracle_fixed - rd["roi_ms"]) / oracle_fixed * 100.0, 2
-                ),
-            }
-            if wname in b0_cross_ref:
-                b0 = b0_cross_ref[wname]
-                rec["B0_cross_ms"] = b0
-                rec["gain_vs_B0_cross_pct"] = round((b0 - rd["roi_ms"]) / b0 * 100.0, 2)
-            win_summaries[wname] = rec
-
-    suite_totals = {}
-    if len(complete_windows) == 4:
-        tot_q0 = round(sum(by_win[w]["Fixed_QoS0"]["roi_ms"] for w in complete_windows), 4)
-        tot_q1 = round(sum(by_win[w]["Fixed_QoS1"]["roi_ms"] for w in complete_windows), 4)
-        tot_dyn = round(sum(by_win[w]["Dynamic_Makespan"]["roi_ms"] for w in complete_windows), 4)
-        best_single_fixed_name = "Fixed_QoS0" if tot_q0 <= tot_q1 else "Fixed_QoS1"
-        best_single_fixed_ms = min(tot_q0, tot_q1)
-        posthoc_oracle_fixed_ms = round(
-            sum(min(by_win[w]["Fixed_QoS0"]["roi_ms"], by_win[w]["Fixed_QoS1"]["roi_ms"])
-                for w in complete_windows),
-            4,
-        )
-        suite_totals = {
-            "total_Fixed_QoS0_ms": tot_q0,
-            "total_Fixed_QoS1_ms": tot_q1,
-            "best_single_fixed_policy": best_single_fixed_name,
-            "best_single_fixed_total_ms": best_single_fixed_ms,
-            "posthoc_per_window_fixed_upper_bound_ms": posthoc_oracle_fixed_ms,
-            "total_Dynamic_Makespan_ms": tot_dyn,
-            "dynamic_gain_vs_best_single_fixed_ms": round(best_single_fixed_ms - tot_dyn, 4),
-            "dynamic_gain_vs_best_single_fixed_pct": round(
-                (best_single_fixed_ms - tot_dyn) / best_single_fixed_ms * 100.0, 2
-            ),
-            "dynamic_gain_vs_Fixed_QoS1_p94_pct": round((tot_q1 - tot_dyn) / tot_q1 * 100.0, 2),
-        }
-
-    out = {
-        "total_cases": len(cases),
-        "completed_cases": len(results),
-        "window_summaries": win_summaries,
-        "suite_totals": suite_totals,
-        "results": results,
-    }
-    (work_dir / "p95_locked_hw_makespan_results.json").write_text(
-        json.dumps(out, indent=2) + "\n", encoding="utf-8"
-    )
-    print(json.dumps({k: v for k, v in out.items() if k != "results"}, indent=2), flush=True)
+    out = summarize_locked(results)
+    if write_report:
+        (work_dir / "p95_locked_hw_makespan_results.json").write_text(
+            json.dumps(out, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({k: v for k, v in out.items() if k != "results"}, indent=2), flush=True)
     return out
+
+
+def summarize_locked(results):
+    """Only compare policies on one machine. Software baselines need their own matched runs."""
+    by_key = {(r["window"], r["policy"]): r for r in results}
+    expected = {(w[0], policy) for w in WINDOWS for policy, _ in POLICIES}
+    if len(results) != len(expected) or set(by_key) != expected:
+        raise ValueError("Expected exactly four windows by three distinct policies")
+    if any(type(r["roi_ticks"]) is not int or r["roi_ticks"] <= 0 for r in results):
+        raise ValueError("Expected positive integer ROI ticks")
+
+    def gain(base, new):
+        return round(100 * (base - new) / base, 6)
+
+    summaries = {}
+    best_per_window = 0
+    for w, *_ in WINDOWS:
+        q0, q1, dyn = (by_key[w, p]["roi_ticks"] for p, _ in POLICIES)
+        rd = by_key[w, "Dynamic_Makespan"]
+        best_per_window += min(q0, q1)
+        summaries[w] = {
+            "Fixed_QoS0_ms": q0 / 1e9,
+            "Fixed_QoS1_ms": q1 / 1e9,
+            "Dynamic_Makespan_ms": dyn / 1e9,
+            "posthoc_best_fixed_ms": min(q0, q1) / 1e9,
+            "dynamic_apriori_k1": rd["apriori_k1"],
+            "dynamic_qos1_layers": rd["qos1_layers"],
+            "dynamic_qos0_layers": rd["qos0_layers"],
+            "dynamic_prefill_ms": rd["prefill_ms"],
+            "dynamic_decode_ms": rd["decode_ms"],
+            "gain_vs_Fixed_QoS0_pct": gain(q0, dyn),
+            "gain_vs_Fixed_QoS1_pct": gain(q1, dyn),
+            "gain_vs_posthoc_best_fixed_pct": gain(min(q0, q1), dyn),
+        }
+    ticks = {p: sum(by_key[w[0], p]["roi_ticks"] for w in WINDOWS) for p, _ in POLICIES}
+    best = min(("Fixed_QoS0", "Fixed_QoS1"), key=ticks.get)
+    dyn = ticks["Dynamic_Makespan"]
+    totals = {
+        "roi_ticks": ticks,
+        **{f"total_{k}_ms": v / 1e9 for k, v in ticks.items()},
+        "best_single_fixed_policy": best,
+        "best_single_fixed_total_ms": ticks[best] / 1e9,
+        "posthoc_per_window_fixed_ms": best_per_window / 1e9,
+        "dynamic_gain_vs_best_single_fixed_ms": (ticks[best] - dyn) / 1e9,
+        "dynamic_gain_vs_best_single_fixed_pct": gain(ticks[best], dyn),
+        "dynamic_gain_vs_Fixed_QoS1_pct": gain(ticks["Fixed_QoS1"], dyn),
+    }
+    return dict(total_cases=len(expected), completed_cases=len(results),
+                window_summaries=summaries, suite_totals=totals, results=results)
 
 
 def check_frozen_runs(work_dir: Path) -> dict:
@@ -689,8 +705,23 @@ def check_frozen_runs(work_dir: Path) -> dict:
     if ("calibration_guest_sha256" in freeze and
             freeze["calibration_guest_sha256"] != records[0]["guest_sha256"]):
         raise ValueError("Calibration guest changed")
-    if freeze["compiler_plan_sha256"] != records[-1]["plan_sha256"]:
-        raise ValueError("Frozen plan digest changed")
+    if freeze["eval_case_count"] != 12 or any(
+            r["plan_sha256"] != freeze["compiler_plan_sha256"] for r in records):
+        raise ValueError("Frozen plan or case count changed")
+    probes = []
+    for case, key in zip(_read_cases(work_dir, "calib"), ("serial_probe", "qos0_probe", "qos1_probe")):
+        run = work_dir / "calib_runs" / f"{case['index']:02d}_{case['name']}"
+        if case.get("launch_version"):
+            launch = json.loads((run / "launch.json").read_text())
+            if any(launch[k] != freeze["frozen_" + k] for k in ("gem5_sha256", "se_script_sha256")):
+                raise ValueError("Calibration simulator inputs changed")
+        probe = _parse_o3_dir(run, case["p_count"])
+        if any(probe[k] != freeze[key][k] for k in ("roi_ticks", "prefill_ms", "decode_ms")):
+            raise ValueError("Probe no longer matches the calibration record")
+        probes.append(probe)
+    receipt = json.loads((work_dir / "bundle_frozen/unified_compiler_receipt.json").read_text())
+    if _rates(*probes) != freeze["frozen_rates"] or receipt["makespan_catalog_rates"] != freeze["frozen_rates"]:
+        raise ValueError("Cannot reproduce the compiled rates from independent probes")
     report = {
         "checked_runs": len(records),
         "all_matched": all(r["match"] for r in records),
@@ -722,6 +753,11 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--index", type=int, default=0)
     args = ap.parse_args()
+    args.work_dir = args.work_dir.resolve()
+    if args.action in ("run-calib-case", "run-eval-case"):
+        limit = 3 if args.action == "run-calib-case" else 12
+        if not 0 <= args.index < limit:
+            ap.error(f"expected a case index in [0, {limit})")
 
     if args.action == "verify-p0-p1a":
         verify_p0_and_p1a(args.work_dir, args.ace_opt, args.sde64, args.workers)

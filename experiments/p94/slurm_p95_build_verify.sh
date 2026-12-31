@@ -3,39 +3,41 @@
 #SBATCH --partition=hepnodes
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=48
-#SBATCH --mem=64G
-#SBATCH --nodelist=hepnode0
-#SBATCH --output=/home/hlx/workspace/ACE/ACE-Compiler-p94-carbon/experiments/p94/work_p95/build_verify.log
-
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=24G
+#SBATCH --time=01:00:00
+#SBATCH --output=ace-p95-build-%j.log
 set -euo pipefail
 
-cd /home/hlx/workspace/ACE/ACE-Compiler-p94-carbon
-source scripts/env_hep.sh
-
-echo "=== [1/4] Building ace-opt ==="
-"$ACE_NINJA" -C build/ace-framework -j32
-
-echo "=== [2/4] Building gem5-p94-carbon/build/X86/gem5.fast ==="
-cd /home/hlx/workspace/ACE/gem5-p94-carbon
-PATH="/home/hlx/workspace/ACE/gem5-p94-carbon/.bin:${PATH}" \
-PYTHONPATH="/home/hlx/workspace/ACE/gem5-p94-carbon/.bin/pylib${PYTHONPATH:+:${PYTHONPATH}}" \
-scons build/X86/gem5.fast -j48 \
-  PYTHON_CONFIG=/home/hlx/workspace/ACE/gem5-p94-carbon/.bin/python3-config \
-  CXX=/home/hlx/workspace/ACE/gem5-p94-carbon/.bin/g++ \
-  --ignore-style
-
-echo "=== [3/4] Running P0 (256-mask + SDE forced transfer) & P1-A (2x2 replay + ace-opt profile) verification ==="
-cd /home/hlx/workspace/ACE/ACE-Compiler-p94-carbon
-export OMP_NUM_THREADS=8
-python3 experiments/p94/run_p95_unified_eval.py verify-p0-p1a \
-  --work-dir /home/hlx/workspace/ACE/ACE-Compiler-p94-carbon/experiments/p94/work_p95 \
-  --ace-opt /home/hlx/workspace/ACE/ACE-Compiler-p94-carbon/build/ace-framework/tools/ace-opt/ace-opt \
-  --sde64 "$ACE_SDE" \
-  --workers 8
-
-echo "=== [4/4] Preparing 3 out-of-sample 1P7D locked-hardware calibration probes ==="
-python3 experiments/p94/run_p95_unified_eval.py prepare-calib \
-  --work-dir /home/hlx/workspace/ACE/ACE-Compiler-p94-carbon/experiments/p94/work_p95
-
-echo "=== P95 BUILD & VERIFY ALL PASSED ==="
+# Slurm copies the script to a spool directory. Resolve the submitting checkout.
+ROOT=$(git -C "${SLURM_SUBMIT_DIR:-$PWD}" rev-parse --show-toplevel)
+WORK_DIR=$(realpath -m "${1:?Pass a fresh measurement directory}")
+if [[ -e "$WORK_DIR" ]]; then
+    echo "Use a new work directory, existing path: $WORK_DIR" >&2
+    exit 2
+fi
+cd "$ROOT"
+source scripts/framework_env.sh
+export ACE_COMPILER_BUILD_DIR="${ACE_COMPILER_BUILD_DIR:-$ROOT/build/ace-framework}"
+export TMPDIR="${SLURM_TMPDIR:-/tmp}" OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1
+GEM5_ROOT="${P95_GEM5_ROOT:-$ROOT/../gem5-p94-carbon}"
+GEM5="${P95_GEM5:-$GEM5_ROOT/build/X86/gem5.fast}"
+WORKERS="${SLURM_CPUS_PER_TASK:-8}"
+if [[ "${P95_BUILD_GEM5:-0}" == 1 ]]; then
+    (
+        cd "$GEM5_ROOT"
+        PATH="$PWD/.bin:$PATH" PYTHONPATH="$PWD/.bin/pylib${PYTHONPATH:+:$PYTHONPATH}" \
+        scons build/X86/gem5.fast -j"$WORKERS" PYTHON_CONFIG="$PWD/.bin/python3-config" \
+              CXX="$PWD/.bin/g++" --ignore-style
+    )
+fi
+[[ -x "$GEM5" ]] || { echo "Missing gem5 at $GEM5" >&2; exit 2; }
+bash scripts/build_ace_compiler.sh
+mkdir -p "$(dirname "$WORK_DIR")"
+mkdir "$WORK_DIR"
+git rev-parse HEAD > "$WORK_DIR/build_revision.txt"
+sha256sum "$GEM5" sim/se_ace_pim.py > "$WORK_DIR/simulator.sha256"
+python3 -B experiments/p94/run_p95_unified_eval.py verify-p0-p1a \
+    --work-dir "$WORK_DIR" --ace-opt "$ACE_COMPILER_BUILD_DIR/tools/ace-opt/ace-opt" \
+    --sde64 "$ACE_SDE" --workers "$WORKERS"
+python3 -B experiments/p94/run_p95_unified_eval.py prepare-calib --work-dir "$WORK_DIR"
