@@ -21,6 +21,7 @@ sys.path[:0] = [str(ROOT / "python"), str(ROOT / "experiments/p94")]
 from ace_compiler.framework import digest, read, require, write
 from ace_compiler.p94_coopt import DEFAULT_OPT, build_p94_variant
 from ace_compiler.paired_gqa import DEFAULT_POLICY
+from ace_compiler.stage_profile import parse_mlir_access_profiles
 from ace_compiler.target_binding import verify_p95_launch_args
 from ace_compiler.tensor_link import verify_linked_projections
 from compare_same_hardware import machine_digest
@@ -158,6 +159,20 @@ def cell(folder, index):
                                         "ddr_write_bytes", "l2_demand_hits", "l2_demand_misses")})
 
 
+def blocking(bundle):
+    """Report the complete fused loop change. K and N blocking move together."""
+    plan = read(bundle / "compiler_plan.json")
+    profile = parse_mlir_access_profiles((bundle / "tensor_m64.opt.mlir").read_text(encoding="utf-8"),
+                                         include_fused=True)["gate_up_swiglu"]
+    selected = plan["prefill"]["tensor_variants"]["fused_ffn_by_local_m"]["64"]["winner_metrics"]
+    fields = ("k_block", "k_splits", "n_block", "n_stripes", "apack_calls", "resident_reuse_bytes",
+              "stream_panel_bytes", "partial_sum_bytes")
+    require(all(profile[n] == selected[n] for n in fields) and
+            profile["est_matrix_mov"] == selected["matrix_mov_per_worker"],
+            "Compiled fused FFN loop differs from the selected candidate")
+    return {key: selected[key] for key in (*fields, "matrix_mov_per_worker", "protected_l2_bytes")}
+
+
 def collect(folder, work):
     design = read(folder / "design.json")
     freeze = read(work / "p95_calibration_frozen.json")
@@ -175,6 +190,9 @@ def collect(folder, work):
                 r["max_abs_err"] == r["kv_max_ulp"] == r["stolen_gu"] == 0, "M64 SDE check mismatch")
         require(read(folder / k / "unified_compiler_receipt.json")["makespan_catalog_rates"] ==
                 freeze["frozen_rates"], "Policy constants changed")
+    plans = {k + "_k": blocking(folder / k) for k in TARGET}
+    expected_moves = 8 * (plans["full_k"]["matrix_mov_per_worker"] -
+                          plans["half_k"]["matrix_mov_per_worker"])
     rows = [cell(folder, i) for i in range(4)]
     require(len({r["hardware_excluding_l2_policy"] for r in rows}) == 1,
             "Other hardware variables changed in the cache experiment")
@@ -182,13 +200,17 @@ def collect(folder, work):
     for target in TARGET.values():
         half, full = [r for r in rows if r["hardware"] == target]
         require(half["machine_sha256"] == full["machine_sha256"], "Machine changed between binaries")
+        require(full["matrix_mov"] - half["matrix_mov"] == expected_moves,
+                "Observed change in ACE transfers differs from the generated fused FFN")
         delta = full["roi_ticks"] - half["roi_ticks"]
         by_hw[target] = dict(observed_faster="tie" if delta == 0 else ("half_k" if delta > 0 else "full_k"),
                              full_minus_half_ticks=delta, full_minus_half_ddr_read_bytes=(
                                  full["ddr_read_bytes"] - half["ddr_read_bytes"]),
                              full_minus_half_matrix_mov=full["matrix_mov"]-half["matrix_mov"])
+    interaction = by_hw["lru"]["full_minus_half_ticks"] - by_hw[DEFAULT_POLICY]["full_minus_half_ticks"]
     return dict(scope="Single M64 Prefill layer 24, no Decode", payload_sha256=payload,
-                gem5_sha256=design["gem5_sha256"], cells=rows, comparison=by_hw)
+                gem5_sha256=design["gem5_sha256"], fused_ffn_per_worker=plans, cells=rows,
+                comparison=by_hw, lru_minus_streaming_full_k_penalty_ticks=interaction)
 
 
 def main():
