@@ -1,0 +1,112 @@
+{
+  "scope": "Single M64 Prefill layer 24, no Decode",
+  "payload_sha256": "5e4ec2487d9d3373bc752576fcaa1b353a43126808de87fd6da442bc8ef9b132",
+  "gem5_sha256": "64687b2717408b790ddf170a1d456854d82ed2f477fd745856d8e709c48c36f2",
+  "fused_ffn_per_worker": {
+    "half_k": {
+      "k_block": 1792,
+      "k_splits": 2,
+      "n_block": 192,
+      "n_stripes": 13,
+      "apack_calls": 26,
+      "resident_reuse_bytes": 327680,
+      "stream_panel_bytes": 114688,
+      "partial_sum_bytes": 1212416,
+      "matrix_mov_per_worker": 251392,
+      "protected_l2_bytes": 524288
+    },
+    "full_k": {
+      "k_block": 3584,
+      "k_splits": 1,
+      "n_block": 32,
+      "n_stripes": 1,
+      "apack_calls": 1,
+      "resident_reuse_bytes": 475136,
+      "stream_panel_bytes": 229376,
+      "partial_sum_bytes": 0,
+      "matrix_mov_per_worker": 34912,
+      "protected_l2_bytes": 491520
+    }
+  },
+  "cells": [
+    {
+      "hardware": "lru",
+      "kernel": "half_k",
+      "compiler_choice": true,
+      "guest_sha256": "5982768659f27ad52ed98a4cf6954b801467989e08d30b1c87787abb21e5419d",
+      "machine_sha256": "2dee81e78f197d4e8f499eef466b3b0880b84efc4ccc625848044caab77fb46f",
+      "hardware_excluding_l2_policy": "e9f6fd35c34b6dfdf83e4b9a2b33efdd8a059fa8642f5ed67b32992e9b89f00e",
+      "ffn_us": 10554.134,
+      "roi_ticks": 14721641500,
+      "matrix_op": 29130752,
+      "matrix_mov": 4466144,
+      "ddr_read_bytes": 681742592,
+      "ddr_write_bytes": 82141312,
+      "l2_demand_hits": 14863249,
+      "l2_demand_misses": 10715869
+    },
+    {
+      "hardware": "lru",
+      "kernel": "full_k",
+      "compiler_choice": false,
+      "guest_sha256": "c4a99e27e986b7120397308516f0c21d5b68c31e6b009d694efa28c45f221afe",
+      "machine_sha256": "2dee81e78f197d4e8f499eef466b3b0880b84efc4ccc625848044caab77fb46f",
+      "hardware_excluding_l2_policy": "e9f6fd35c34b6dfdf83e4b9a2b33efdd8a059fa8642f5ed67b32992e9b89f00e",
+      "ffn_us": 17113.046,
+      "roi_ticks": 21309139500,
+      "matrix_op": 29130752,
+      "matrix_mov": 2734304,
+      "ddr_read_bytes": 1164358592,
+      "ddr_write_bytes": 56455616,
+      "l2_demand_hits": 6009108,
+      "l2_demand_misses": 18257672
+    },
+    {
+      "hardware": "streaming_bypass_brrip",
+      "kernel": "half_k",
+      "compiler_choice": false,
+      "guest_sha256": "5982768659f27ad52ed98a4cf6954b801467989e08d30b1c87787abb21e5419d",
+      "machine_sha256": "bcfdcda905eb2b89c16ee8239fe5e173aad1865dc91483322368cc9bd0396395",
+      "hardware_excluding_l2_policy": "e9f6fd35c34b6dfdf83e4b9a2b33efdd8a059fa8642f5ed67b32992e9b89f00e",
+      "ffn_us": 9219.431,
+      "roi_ticks": 12518698500,
+      "matrix_op": 29130752,
+      "matrix_mov": 4466144,
+      "ddr_read_bytes": 580846336,
+      "ddr_write_bytes": 52483264,
+      "l2_demand_hits": 16444033,
+      "l2_demand_misses": 9145431
+    },
+    {
+      "hardware": "streaming_bypass_brrip",
+      "kernel": "full_k",
+      "compiler_choice": true,
+      "guest_sha256": "c4a99e27e986b7120397308516f0c21d5b68c31e6b009d694efa28c45f221afe",
+      "machine_sha256": "bcfdcda905eb2b89c16ee8239fe5e173aad1865dc91483322368cc9bd0396395",
+      "hardware_excluding_l2_policy": "e9f6fd35c34b6dfdf83e4b9a2b33efdd8a059fa8642f5ed67b32992e9b89f00e",
+      "ffn_us": 7843.883,
+      "roi_ticks": 11127413500,
+      "matrix_op": 29130752,
+      "matrix_mov": 2734304,
+      "ddr_read_bytes": 535793664,
+      "ddr_write_bytes": 34294720,
+      "l2_demand_hits": 15825136,
+      "l2_demand_misses": 8452877
+    }
+  ],
+  "comparison": {
+    "lru": {
+      "observed_faster": "half_k",
+      "full_minus_half_ticks": 6587498000,
+      "full_minus_half_ddr_read_bytes": 482616000,
+      "full_minus_half_matrix_mov": -1731840
+    },
+    "streaming_bypass_brrip": {
+      "observed_faster": "full_k",
+      "full_minus_half_ticks": -1391285000,
+      "full_minus_half_ddr_read_bytes": -45052672,
+      "full_minus_half_matrix_mov": -1731840
+    }
+  },
+  "lru_minus_streaming_full_k_penalty_ticks": 7978783000
+}
