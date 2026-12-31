@@ -258,13 +258,15 @@ def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
 
     # Addressed PIM completion, KV visibility and bus use belong to the same ROI.
     detail, ring = summary["detail_counters"], summary["ring_counters"]
+    # The preonly driver reserves the Decode buffers but submits no work.
+    decode_layers = 0 if guest["mode"] == "prefill" else guest["d_count"]
     if (any(counter("board.cache_hierarchy.pim_doorbell." + k) != v
             for k, v in {**detail, **ring}.items()) or
             detail["pimRankJobs"] != sum_ch("pimOpsSubmitted") or
             channels("pimOpsSubmitted") != channels("pimChunksCompleted") or
             sum_ch("pimRefreshDeadlineMisses") != 0 or
-            detail["pimKvPublications"] != 2 * guest["d_count"] or
-            detail["pimKvVisibleBytes"] != 4096 * guest["d_count"] or
+            detail["pimKvPublications"] != 2 * decode_layers or
+            detail["pimKvVisibleBytes"] != 4096 * decode_layers or
             detail["pimKvVisibilityTicks"] < 20000 * detail["pimKvPublications"] or
             guest["prefill_ovlp_ticks"] != ring["pimPrefillOverlapTicks"] or
             not 0 <= ring["pimPrefillOverlapTicks"] <= ring["pimTrueOverlapTicks"] <=
