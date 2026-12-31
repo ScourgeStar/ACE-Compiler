@@ -24,6 +24,7 @@ GEM5_ROOT="${P95_GEM5_ROOT:-$ROOT/../gem5-p94-carbon}"
 GEM5="${P95_GEM5:-$GEM5_ROOT/build/X86/gem5.fast}"
 WORKERS="${SLURM_CPUS_PER_TASK:-8}"
 if [[ "${P95_BUILD_GEM5:-0}" == 1 ]]; then
+    python3 -B scripts/check_gem5_sources.py --coopt --gem5 "$GEM5_ROOT"
     (
         cd "$GEM5_ROOT"
         PATH="$PWD/.bin:$PATH" PYTHONPATH="$PWD/.bin/pylib${PYTHONPATH:+:$PYTHONPATH}" \
