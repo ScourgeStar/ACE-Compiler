@@ -275,11 +275,16 @@ def projection_instructions(s, bias):
                 preload_matrix_mov=preload, release_matrix_mov=1, matrix_mov=pack + output + preload + 1)
 
 
-def explain_tensor_plan(cfg, tp, ffn_tp=None, *, mode="auto", l2_bytes=DEFAULT_L2_BYTES,
-                        prefill_threads=None, valid_rows=None):
+def explain_tensor_plan(cfg, tp, ffn_tp=None, *, mode=None, l2_bytes=DEFAULT_L2_BYTES,
+                        prefill_threads=None, valid_rows=None, l2_streaming_policy=None):
     """Predict packing work for one layer, without invoking a compiler or simulator."""
     ftp = tp if ffn_tp is None else ffn_tp
-    spec = plan_tensor_projections(cfg, tp, ftp, mode=mode, l2_bytes=l2_bytes)
+    if tp == 8:
+        from .paired_gqa import explain_paired
+        return explain_paired(cfg, ftp, prefill_threads, valid_rows, mode, l2_bytes, l2_streaming_policy)
+    if l2_streaming_policy is not None:
+        raise ValueError("L2 insertion policy requires paired TP8")
+    spec = plan_tensor_projections(cfg, tp, ftp, mode="auto" if mode is None else mode, l2_bytes=l2_bytes)
     threads = max(2 * tp, ftp) if prefill_threads is None else prefill_threads
     layout = grid_layout(cfg, 2, tp, threads)
     apply_ffn_grid_layout(layout, cfg, tp, threads, ftp)

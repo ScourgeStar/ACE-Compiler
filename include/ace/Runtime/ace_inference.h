@@ -89,6 +89,11 @@ typedef struct ace_result {
     /* Gate installation count, and worker wait time (gem5 ticks only).
      * Neither measures DRAM overlap or end-to-end savings. */
     uint64_t pim_gate_windows, pim_gate_wait_ticks;
+#ifdef ACE_PAIRED_GQA_TP8
+    /* M16/32/64, indexed by the worker that executed a tail, not its owner. */
+    uint64_t tp8_split[3], tp8_tail_calls[3][8];
+    unsigned tp8_stolen;
+#endif
     uint32_t selected_pipeline_mode;
     uint32_t schedule_fallback_reason;
 #ifdef ACE_JOINT_PREFILL

@@ -116,7 +116,7 @@ def execution_grid(layout, valid, layers):
     one_shard = layout.get("partial_bytes", 0) // max(tp, ftp)
     return dict(active_grid=f"{groups}x{tp}", active_threads=groups*tp, local_rows=m//groups,
                 **extra, attention_order=order, attention_join=order != "fused",
-                padded_rows=m, prefix_barrier=groups > 1,
+                padded_rows=m, prefix_barrier=groups > 1 or layout.get("paired_gqa_tp8", False),
                 reductions=2*layers if tp > 1 else 0,
                 partial_write_bytes=one_shard*m//64*(tp+ftp)*layers)
 

@@ -51,11 +51,13 @@ def main():
                                help="request 64-byte alignment of tensor activation scratch buffers")
     explain = actions.add_parser("tensor-plan", help="explain static work for one Prefill layer")
     explain.add_argument("--config", type=Path, required=True)
-    explain.add_argument("--tensor-parallel", type=int, choices=(2, 4), default=4)
+    for command in (compile_model, explain):
+        command.add_argument("--l2-streaming-policy", choices=("lru", "streaming_bypass_brrip"),
+                             help="TP8 replacement policy, default streaming_bypass_brrip")
     explain.add_argument("--ffn-tensor-parallel", type=int, choices=(2, 4, 8))
     explain.add_argument("--prefill-threads", type=int, choices=(2, 4, 8))
     explain.add_argument("--valid-rows", type=int, help="one chunk of 1 to 64 rows, omit for all buckets")
-    explain.add_argument("--tensor-auto-plan", choices=AUTO_PLAN_MODES, default="auto")
+    explain.add_argument("--tensor-auto-plan", choices=AUTO_PLAN_MODES)
     explain.add_argument("--tensor-l2-bytes", type=int, default=DEFAULT_L2_BYTES)
     window = actions.add_parser("joint-plan", help="explain kernel and schedule choices for one paired window")
     window.add_argument("--bundle", type=Path, required=True)
@@ -156,8 +158,6 @@ def main():
     plan.add_argument("--fast-runtime", action="store_true",
                       help="include Depth-64 async ring vector buffers in capacity planning")
     for command in (compile_model, plan):
-        command.add_argument("--tensor-parallel", type=int, choices=(1, 2, 4), default=1,
-                             help="Prefill tensor shards per row group, requires whole GQA groups")
         command.add_argument("--ffn-tensor-parallel", type=int, choices=(2, 4, 8), default=None,
                              help="optional decoupled FFN tensor degree (e.g. 8 with --tensor-parallel 4 on 8P)")
         command.add_argument("--placement", choices=("cpu", "cpu_ace", "full", "shared", "grouped", "staggered", "selective"),
@@ -168,6 +168,13 @@ def main():
                              help="explicit cross-layer stagger distance in [0, L)")
         command.add_argument("--replica-budget-bytes", type=int, help="persistent CPU projection budget")
         command.add_argument("--benefits", type=Path, help="JSON nonnegative scores, seven per layer")
+    for command in (compile_model, plan, explain):
+        degree = command.add_mutually_exclusive_group()
+        degree.add_argument("--tensor-parallel", type=int, choices=(2, 4, 8) if command == explain else (1, 2, 4, 8),
+                            default=4 if command == explain else 1,
+                            help="Prefill shards, 8 selects paired GQA with four KV heads")
+        degree.add_argument("--paired-gqa-tp8", dest="tensor_parallel", action="store_const", const=8,
+                            help="alias for --tensor-parallel 8")
     for command in (execute, timed, plan):
         command.add_argument("--requests", required=True, type=Path)
     for command in (execute, timed, live):
@@ -177,7 +184,7 @@ def main():
         command.add_argument("--engine", choices=("host", "sde") if command == live else ("host", "sde", "gem5"),
                              default="sde" if command == execute else "host")
     for command in (execute, timed, plan, live):
-        command.add_argument("--prefill-threads", type=int, choices=(1, 2, 4, 8), default=1,
+        command.add_argument("--prefill-threads", type=int, choices=(1, 2, 4, 8), default=None,
                              help="total Prefill workers, including the calling thread")
         command.add_argument("--prefill-slice-layers", type=int, default=0,
                              help="Prefill layers per Decode opportunity (0 = full chunk)")
@@ -274,6 +281,9 @@ def main():
                 a.engine = a.engine or "sde"
                 apply_compiled_options(a)
             for key, value in defaults[actions.choices[a.action].prog].items():
+                if key in ("prefill_threads", "decode_thread", "num_cores", "private_l2", "pim_detail",
+                           "pim_quantum_divisor", "pim_cacheable_io"):
+                    continue  # Resolved after opening the compiled target.
                 if getattr(a, key) is None:
                     setattr(a, key, value)
         if a.action in ("build", "memory-plan"):
@@ -297,7 +307,7 @@ def main():
             response = explain_tensor_plan(normalize_config(read(a.config)), a.tensor_parallel,
                                            a.ffn_tensor_parallel, mode=a.tensor_auto_plan,
                                            l2_bytes=a.tensor_l2_bytes, prefill_threads=a.prefill_threads,
-                                           valid_rows=a.valid_rows)
+                                           valid_rows=a.valid_rows, l2_streaming_policy=a.l2_streaming_policy)
         elif a.action == "build":
             if not a.config and not a.model:
                 parser.error("build requires --model or --config (synthetic weights)")
@@ -321,9 +331,16 @@ def main():
                              tensor_fuse_siblings=a.tensor_fuse_siblings,
                              tensor_sw_pipeline=not a.no_tensor_sw_pipeline,
                              joint_prefill=a.joint_prefill,
-                             joint_corun=a.joint_corun)
+                             joint_corun=a.joint_corun, l2_streaming_policy=a.l2_streaming_policy)
         elif a.action == "memory-plan":
             cfg = normalize_config(read(a.config))
+            if a.prefill_threads is None:
+                a.prefill_threads = 8 if a.tensor_parallel == 8 else 1
+            if a.tensor_parallel == 8:
+                from .paired_gqa import paired_target
+                if not a.fast_runtime or a.ffn_tensor_parallel not in (None, 8) or a.pim_lm_head:
+                    parser.error("TP8 requires fast runtime, FFN8 and host lm_head")
+                paired_target(cfg, {"policy": a.placement}, DEFAULT_L2_BYTES, None)
             if a.pim_lm_head and (a.placement != "shared" or not a.fast_runtime or cfg["vocab_size"] % 32):
                 parser.error("PIM lm_head requires shared fast runtime and a vocabulary divisible by 32")
             requests = read_requests(a.requests, cfg, a.tokenizer)
@@ -338,7 +355,7 @@ def main():
                 p = (plan_placement(cfg, a.placement, a.replica_budget_bytes, benefits,
                                     group_size=gs, layer_skew=a.layer_skew)
                      if a.placement else None)
-                response = prepare_batch(*args, placement=p, **dispatch)
+                response = prepare_batch(*args, placement=p, paired_gqa_tp8=a.tensor_parallel == 8, **dispatch)
                 apply_ffn_grid_layout(response, cfg, a.tensor_parallel, a.prefill_threads, a.ffn_tensor_parallel)
             if a.pim_lm_head:
                 apply_head_layout(response, cfg, {"pim_lm_head": True}, a.memory_gib)

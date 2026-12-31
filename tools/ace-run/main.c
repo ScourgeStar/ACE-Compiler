@@ -120,6 +120,20 @@ static int write_outputs(FILE *out, const ace_program_t *program,
     return 0;
 }
 
+#ifdef ACE_PAIRED_GQA_TP8
+void ace_report_paired_gqa(const ace_result_t *r) {
+    printf(",\"tp8_stolen\":%u,\"tp8_buckets\":[", r->tp8_stolen);
+    for (unsigned b = 0; b < 3; ++b) {
+        printf("%s{\"padded_m\":%u,\"split\":%" PRIu64 ",\"tail_calls\":[",
+               b ? "," : "", 16u << b, r->tp8_split[b]);
+        for (unsigned i = 0; i < 8; ++i)
+            printf("%s%" PRIu64, i ? "," : "", r->tp8_tail_calls[b][i]);
+        printf("]}");
+    }
+    putchar(']');
+}
+#endif
+
 static int report(const ace_batch_t *batch, const ace_result_t *r) {
     uint32_t peak_decode_batch = 0;
     for (size_t i = 0; i < r->epochs; ++i) {
@@ -178,7 +192,11 @@ static int report(const ace_batch_t *batch, const ace_result_t *r) {
         }
     }
 #endif
-    printf("],\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64
+    putchar(']');
+#ifdef ACE_PAIRED_GQA_TP8
+    ace_report_paired_gqa(r);
+#endif
+    printf(",\"dispatch_windows\":%" PRIu64 ",\"dispatch_checksum\":%" PRIu64
            ",\"pim_gate_windows\":%" PRIu64 ",\"pim_gate_wait_ticks\":%" PRIu64
            ",\"selected_pipeline_mode\":%" PRIu32 ",\"schedule_fallback_reason\":%" PRIu32 "}\n",
            r->dispatch_windows, r->dispatch_checksum, r->pim_gate_windows, r->pim_gate_wait_ticks,

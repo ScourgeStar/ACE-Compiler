@@ -188,6 +188,12 @@ def expand_execution(plan, requests, report, *, bundle=None):
 
     outputs, stats, layout = report["requests"], report["execution"], report["memory"]
     auto = plan.get("tensor_auto_plan") if "tensor_lowering" in plan else None
+    paired = plan.get("paired_gqa_lowering")
+    if paired:
+        require(layout.get("paired_gqa_tp8") is True and layout.get("decode_thread") is True
+                and (report["engine"] != "gem5" or
+                     layout.get("l2_streaming_policy") == plan["compile_target"]["l2_streaming_policy"]),
+                "paired GQA configuration differs from compiled plan")
     kernel_table = {}
     if "tensor" in plan:
         tp = plan["tensor"]["degree"]
@@ -282,6 +288,19 @@ def expand_execution(plan, requests, report, *, bundle=None):
             record["decode_micro_batches"] = [batch[i:i+width] for i in range(0, len(batch), width)]
         if rid and layout.get("prefill_threads", 1) > 1:
             record["prefill_dispatch"] = execution_grid(layout, size, end-begin)
+            if paired:
+                grid = record["prefill_dispatch"]
+                profiles = paired["profiles"][str(grid["padded_rows"])]
+                grid["projection_kernels"] = {k: profiles[k]["func"] for k in ("qkv", "o", "down")}
+                # Counters identify splits by M, not by epoch. Do not assign one to an
+                # individual request merely because another chunk shares that shape.
+                names = ["gate_up_swiglu_c64"]
+                if paired["bulk_cols"]:
+                    names.insert(0, "gate_up_swiglu_c512")
+                grid["ffn_alternatives"] = {"whole": [profiles["gate_up_swiglu"]["func"]],
+                                            "split": [profiles[k]["func"] for k in names]}
+                for k in paired["dispatch"] + names:
+                    kernel_table[profiles[k]["func"]] = profiles[k]
             if auto:
                 grid = record["prefill_dispatch"]
                 grid["projection_kernels"] = {}
@@ -302,7 +321,7 @@ def expand_execution(plan, requests, report, *, bundle=None):
                     for name, symbol, _, desc in physical_projections(plan, grid, tf=tf):
                         grid["projection_kernels"][name] = symbol
                         kernel_table.setdefault(symbol, desc)
-        if (auto and batch and layout.get("fast_runtime")
+        if ((auto or paired) and batch and layout.get("fast_runtime")
                 and plan.get("placement", {}).get("policy") == "shared"):
             # The optional output head is separate from the seven projections and attention.
             commands = ring_command_count(plan, layout, [batch], 0) - int(bool(plan.get("lm_head")))
@@ -399,7 +418,10 @@ def expand_execution(plan, requests, report, *, bundle=None):
     require(len(nodes) == stats["graph_events"], "compiled and executed graph sizes differ")
     graph = dict(policy=report["policy"], engine=report["engine"], count=len(nodes),
                  epochs=epochs, slot_reuse=reuse, nodes=nodes)
-    if auto:
+    if paired:
+        graph["tensor_dispatch"] = dict(source="paired_gqa_tp8", prefill_threads=8, kernels=kernel_table,
+                                        by_padded_m=stats["tp8_buckets"], stolen=stats["tp8_stolen"])
+    elif auto:
         graph["tensor_dispatch"] = dict(source="verified_plan_and_observed_grid",
                                         prefill_threads=layout["prefill_threads"],
                                         profile_threads=plan["tensor_lowering"]["profile_threads"],

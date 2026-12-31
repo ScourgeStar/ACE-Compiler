@@ -400,6 +400,10 @@ int ace_replay(const ace_program_t *program, const char *weights,
         putchar(']');
     }
 #endif
+#ifdef ACE_PAIRED_GQA_TP8
+    extern void ace_report_paired_gqa(const ace_result_t *);
+    ace_report_paired_gqa(&s);
+#endif
     puts("}");
     if (!fflush(stdout) && !ferror(stdout)) rc = EXIT_SUCCESS;
 done:

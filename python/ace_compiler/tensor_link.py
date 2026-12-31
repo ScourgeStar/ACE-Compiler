@@ -5,9 +5,10 @@ callbacks. Resolve those calls at the linked addresses before comparing every
 function byte. Reject unsupported object layouts instead of masking differences.
 """
 from hashlib import sha256
+import re
 import struct
 
-from .stage_profile import BUCKET_ROWS
+from .stage_profile import BUCKET_ROWS, mlir_projection_functions
 
 
 def _elf(path, *, relocatable):
@@ -69,8 +70,8 @@ def _elf(path, *, relocatable):
     return functions, fixups, sha256(text).hexdigest()
 
 
-def verify_linked_projections(bundle, binaries=None, *, fused=None, symbol_suffix=""):
-    """Reconcile the seven base projections and any two sibling kernels at each M."""
+def verify_linked_projections(bundle, binaries=None, *, fused=None, symbol_suffix="", paired_width=None):
+    """Reconcile base projections, sibling kernels and any TP8 FFN variants."""
     if binaries is None:
         binaries = (bundle / "ace-sde", bundle / "ace-gem5")
     images = {path.name: _elf(path, relocatable=False)[0] for path in binaries}
@@ -89,7 +90,35 @@ def verify_linked_projections(bundle, binaries=None, *, fused=None, symbol_suffi
             fused = any(present)
         if any(has != fused for has in present):
             raise ValueError(f"unexpected or missing sibling kernels in {obj.name}")
-        for projection in projections + (siblings if fused else ()):
+        names = projections + (siblings if fused else ())
+        if paired_width is not None:
+            # Half-K uses separate full-stripe and remainder epilogues. Count
+            # distinct call sites in optimized IR, not dynamic invocations.
+            body = (bundle / f"tensor_m{m}.opt.mlir").read_text(encoding="utf-8")
+            epilogues = {}
+            for fn, ir in mlir_projection_functions(body):
+                if "_gate_up_swiglu" not in fn:
+                    continue
+                sites = [line for line in ir.splitlines() if '"ace.swiglu_microtile"' in line]
+                cols = 64 if "_c64_" in fn else 2048 if "_c512_" in fn else paired_width
+                stripe = re.search(r"\bace\.n_block = (\d+)\b", ir)
+                block = min(int(stripe[1]), cols) if stripe else 0
+                if block <= 0:
+                    raise ValueError(f"invalid SwiGLU stripe in @{fn}")
+                widths = [block] + ([cols % block] if cols % block else [])
+                observed = [dict((k, int(v)) for k, v in re.findall(
+                    r"\b(m_rows|n_cols|n_stride) = (\d+) : i32", line)) for line in sites]
+                if observed != [dict(m_rows=m, n_cols=n, n_stride=paired_width) for n in widths]:
+                    raise ValueError(f"invalid SwiGLU epilogue shape or stride in @{fn}")
+                epilogues[fn] = len(sites)
+            if not fused or paired_width < 64 or paired_width % 64:
+                raise ValueError("invalid paired FFN layout")
+            names += ("gate_up_swiglu", "gate_up_swiglu_c64", "down_c64")
+            if paired_width >= 2048:
+                names += ("gate_up_swiglu_c512",)
+            if set(source) != {f"tensor_m{m}{symbol_suffix}_{n}_proj" for n in names}:
+                raise ValueError(f"unexpected paired FFN functions in {obj.name}")
+        for projection in names:
             name = f"tensor_m{m}{symbol_suffix}_{projection}_proj"
             if name not in source:
                 raise ValueError(f"missing @{name} in {obj.name}")
@@ -99,6 +128,10 @@ def verify_linked_projections(bundle, binaries=None, *, fused=None, symbol_suffi
             callbacks = ["ace_runtime_record_access_profile", "ace_runtime_apply_schedule_plan"] * ways
             if projection in ("v", "qkv"):
                 callbacks.append("ace_runtime_kv_publish")
+            if projection.startswith("gate_up_swiglu"):
+                if epilogues.get(name) not in (1, 2):
+                    raise ValueError(f"missing or extra SwiGLU epilogue in @{name}")
+                callbacks += ["ace_runtime_swiglu_microtile_bf16"] * epilogues[name]
             if sorted(target for _, target in sites) != sorted(callbacks):
                 raise ValueError(f"unexpected callback relocations in @{name}")
             for label, linked in images.items():

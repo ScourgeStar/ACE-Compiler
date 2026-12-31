@@ -456,6 +456,9 @@ static void ffn(const ace_tensor_job_t *job, unsigned tid, int rank, int r0, flo
             const unsigned slow_tag = (unsigned)((telem0 >> 56) & 0xFFu);
             const unsigned slow_mode = (unsigned)((telem0 >> 48) & 0xFFu);
             const int force_yield_tail = (slow_tag != 0u && (unsigned)rank == (slow_tag - 1u) && slow_mode == 0xFFu);
+#ifdef ACE_PAIRED_GQA_TP8
+            unsigned executed = 0;
+#endif
             unsigned idx;
             while (!force_yield_tail &&
                    (idx = __atomic_fetch_add(&job->dyn_gu_cursor[rank], 1u, __ATOMIC_RELAXED)) < tail_chunks) {
@@ -464,6 +467,9 @@ static void ffn(const ace_tensor_job_t *job, unsigned tid, int rank, int r0, flo
                 uint16_t *out_p = job->ws->swiglu_bf16 + (size_t)rank * (size_t)rows * (size_t)width + col_in_shard;
                 fk->gate_up_swiglu_c64(x, out_p, job->weights->w_gate_vnni + w_off, job->weights->w_up_vnni + w_off);
                 __atomic_fetch_add(&job->dyn_gu_done[rank], 1u, __ATOMIC_RELEASE);
+#ifdef ACE_PAIRED_GQA_TP8
+                ++executed;
+#endif
             }
             /* Steal from the least-progressed straggler shard (smallest cursor < tail_chunks). */
             for (; !force_yield_tail;) {
@@ -487,9 +493,15 @@ static void ffn(const ace_tensor_job_t *job, unsigned tid, int rank, int r0, flo
                 uint16_t *out_p = job->ws->swiglu_bf16 + (size_t)best_v * (size_t)rows * (size_t)width + col_in_shard;
                 fk->gate_up_swiglu_c64(x, out_p, job->weights->w_gate_vnni + w_off, job->weights->w_up_vnni + w_off);
                 __atomic_fetch_add(&job->dyn_gu_done[best_v], 1u, __ATOMIC_RELEASE);
+#ifdef ACE_PAIRED_GQA_TP8
+                ++executed;
+#endif
                 if (job->dyn_stolen_gu)
                     __atomic_fetch_add(job->dyn_stolen_gu, 1u, __ATOMIC_RELAXED);
             }
+#ifdef ACE_PAIRED_GQA_TP8
+            job->tail_calls[tid] += executed;
+#endif
             while (__atomic_load_n(&job->dyn_gu_done[rank], __ATOMIC_ACQUIRE) < tail_chunks) {
 #if defined(__x86_64__)
                 __asm__ __volatile__("pause");

@@ -74,6 +74,9 @@ typedef struct {
     volatile unsigned *dyn_gu_cursor;  /* [8] atomic Gate+Up+SwiGLU 64-col chunk cursors */
     volatile unsigned *dyn_gu_done;    /* [8] atomic Gate+Up+SwiGLU completed chunks */
     volatile unsigned *dyn_dn_cursor;  /* [8] atomic Down_proj 64-col chunk cursors */
+#ifdef ACE_PAIRED_GQA_TP8
+    uint64_t *tail_calls;              /* [8] worker-private counts for this M bucket */
+#endif
     volatile unsigned *dyn_stolen_gu;  /* total stolen Gate+Up+SwiGLU chunks */
     volatile unsigned *dyn_stolen_dn;  /* total stolen Down_proj chunks */
     /* Single FFN policy decision, published by the phase dispatcher before any work. */

@@ -12,9 +12,8 @@ import threading
 import time
 
 from .dispatch import phase_args, set_phase_policy
-from .framework import digest, open_bundle, prepare_batch, require, write
+from .framework import apply_head_layout, digest, open_bundle, prepare_batch, require, resolve_launch, write
 from .prefill import apply_ffn_grid_layout, check_backend, set_attention_order
-from .framework import apply_head_layout
 from .replay import _audit, metrics
 from .requests import normalize_requests, decode_tokens
 
@@ -85,7 +84,7 @@ class Session:
 
     def __init__(self, bundle, out, *, engine="host", policy="cross", slots=2, capacity=None,
                  decode_batch=1, max_pending=256, memory_gib=None, tokenizer=None,
-                 prefill_slice_layers=0, prefill_threads=1, decode_thread=False, attention_order="fused",
+                 prefill_slice_layers=0, prefill_threads=None, decode_thread=None, attention_order="fused",
                  pim_phase_aware=None):
         require(engine in ("sde", "host") and policy in ("serial", "cross", "adaptive"), "bad live policy or engine")
         require(type(slots) is int and 0 < slots <= 65536 and
@@ -93,6 +92,7 @@ class Session:
         bundle, self.out = Path(bundle).resolve(), Path(out).resolve()
         self.cfg, self.plan, self.manifest = open_bundle(bundle)
         tp = check_backend(self.manifest, engine)
+        prefill_threads, decode_thread, *_ = resolve_launch(self.plan, engine, prefill_threads, decode_thread)
         ffn_tp = self.manifest.get("ffn_tensor_parallel", tp)
         require(self.manifest.get("stream_version") == 1, "rebuild the bundle for serving")
         require(not prefill_slice_layers or self.manifest.get("prefill_slice_version") == 1,
@@ -107,7 +107,7 @@ class Session:
         fast_rt = bool(self.manifest.get("fast_runtime"))
         self.layout = prepare_batch(self.cfg, budget, slots, False, decode_batch, memory_gib,
                                     placement=self.plan.get("placement"), fast_runtime=fast_rt,
-                                    tensor_parallel=tp, prefill_threads=prefill_threads,
+                                    tensor_parallel=tp, prefill_threads=prefill_threads, paired_gqa_tp8=tp == 8,
                                     prefill_slice_layers=prefill_slice_layers)
         apply_ffn_grid_layout(self.layout, self.cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)
         apply_head_layout(self.layout, self.cfg, self.manifest, memory_gib)

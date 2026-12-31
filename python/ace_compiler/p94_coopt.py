@@ -360,12 +360,13 @@ def _build_bucket_mlir(
             k_block=ffn_k_blk,
         ))
     if d3_loadbal and d1_datapath:
-        funcs.append(emit_fused_gate_up_swiglu_func(
-            f"{prefix}_gate_up_swiglu_c512_proj", m, 2048, d, BASE_PLAN,
-            out_n_stride=f // ftp,
-            l2_streaming_bypass=bypass_attr,
-            k_block=ffn_k_blk,
-        ))
+        if f // ftp >= 2048:
+            funcs.append(emit_fused_gate_up_swiglu_func(
+                f"{prefix}_gate_up_swiglu_c512_proj", m, 2048, d, BASE_PLAN,
+                out_n_stride=f // ftp,
+                l2_streaming_bypass=bypass_attr,
+                k_block=ffn_k_blk,
+            ))
         funcs.append(emit_fused_gate_up_swiglu_func(
             f"{prefix}_gate_up_swiglu_c64_proj", m, 64, d, BASE_PLAN,
             out_n_stride=f // ftp,
@@ -373,7 +374,7 @@ def _build_bucket_mlir(
             k_block=ffn_k_blk,
         ))
         dn_k_local = f // ftp
-        dn_k_blk = dn_k_local if m <= 16 else (1184 if m == 32 else 512)
+        dn_k_blk = dn_k_local if m <= 16 else (dn_k_local // 2 if m == 32 else min(512, dn_k_local))
         funcs.append(emit_strided_partial_func(
             f"{prefix}_down_c64_proj", m, 64, d, dn_k_local, f, BASE_PLAN,
             k_block=dn_k_blk,
@@ -400,6 +401,15 @@ def _stage_matrix_mov_per_worker(p: dict[str, Any], *, has_bias: bool = False) -
     return pack_mov + tile_mov
 
 
+def committed_matrix_mov(p: dict, *, has_bias=False) -> int:
+    """Count a single function call including parity lowering and TILERELEASE."""
+    count = _stage_matrix_mov_per_worker(p, has_bias=has_bias)
+    if p.get("k_accum_split"):
+        if p["k_splits"] != 1:
+            raise ValueError("P95 parity accounting requires an unsplit K stage")
+        count += (p["shape_m"] // 16) * (p["shape_n"] // 16) * (1 + 3 * 16)
+    return count + 1  # TILERELEASE
+
 def _p95_tp8_mov_paths(profiles: dict[str, dict], *, qkv_bias: bool) -> dict[str, int]:
     """Committed MatrixMov for a P95 TP8 layer under the two FFN paths.
 
@@ -408,22 +418,18 @@ def _p95_tp8_mov_paths(profiles: dict[str, dict], *, qkv_bias: bool) -> dict[str
     insert for each of 16 rows. gem5 also counts TILERELEASE per call.
     """
     def moves(name: str) -> int:
-        p = profiles[name]
-        count = _stage_matrix_mov_per_worker(p, has_bias=(name == "qkv" and qkv_bias))
-        if p.get("k_accum_split"):
-            if p["k_splits"] != 1:
-                raise ValueError("P95 parity accounting requires an unsplit K stage")
-            count += (p["shape_m"] // 16) * (p["shape_n"] // 16) * (1 + 3 * 16)
-        return count + 1  # TILERELEASE
+        return committed_matrix_mov(profiles[name], has_bias=(name == "qkv" and qkv_bias))
 
     whole = profiles["gate_up_swiglu"]["out_cols"]
-    bulk = profiles["gate_up_swiglu_c512"]["out_cols"]
+    bulk = profiles.get("gate_up_swiglu_c512", {}).get("out_cols", 0)
     tail = profiles["gate_up_swiglu_c64"]["out_cols"]
-    if bulk != 2048 or tail != 64 or whole < bulk or (whole - bulk) % tail:
+    if bulk != (2048 if whole >= 2048 else 0) or tail != 64 or (whole - bulk) % tail:
         raise ValueError("inconsistent P95 TP8 bulk/tail FFN geometry")
     common = moves("qkv") + moves("o") + moves("down")
     static = common + moves("gate_up_swiglu")
-    split = common + moves("gate_up_swiglu_c512") + ((whole - bulk) // tail) * moves("gate_up_swiglu_c64")
+    split = common + ((whole - bulk) // tail) * moves("gate_up_swiglu_c64")
+    if bulk:
+        split += moves("gate_up_swiglu_c512")
     return {
         "committed_matrix_mov_whole_1l": 8 * static,
         "committed_matrix_mov_split_1l": 8 * split,
@@ -516,6 +522,80 @@ def _derive_makespan_buckets(
     return buckets
 
 
+def coopt_kernel_header(cfg, rows_list, *, ftp, d1_datapath, d3_loadbal, d4_cache):
+    """C ABI shared by the model runtime and the isolated window driver."""
+    qkv_bias = bool(cfg["qkv_bias"])
+    suffix = "bias" if qkv_bias else "nobias"
+    bulk = cfg["intermediate_size"] // ftp >= 2048
+    lines = ["#pragma once", '#include "ace/Runtime/ace_tensor.h"']
+    for m in rows_list:
+        pfx = f"tensor_m{m}"
+        for name in ("q", "k", "v", "gate", "up", "o", "down"):
+            args = "const uint16_t *, const uint16_t *, float *, const uint16_t *"
+            if name in ("q", "k", "v") and qkv_bias:
+                args += ", const float *"
+            if name == "v":
+                args += ", uint16_t *"
+            lines.append(f"extern void {pfx}_{name}_proj({args});")
+        has_qkv_sib = not (m == 128 and d4_cache)
+        has_gu_sib = (m != 128)
+        if has_qkv_sib:
+            output = "float *, const uint16_t *, " + ("const float *, " if qkv_bias else "")
+            lines.append(f"extern void {pfx}_qkv_proj(const uint16_t *, {output * 3}uint16_t *);")
+        if has_gu_sib:
+            lines.append(
+                f"extern void {pfx}_gate_up_proj(const uint16_t *, "
+                "float *, const uint16_t *, float *, const uint16_t *);"
+            )
+        if d1_datapath:
+            lines.append(
+                f"extern void {pfx}_gate_up_swiglu_proj(const uint16_t *, uint16_t *, "
+                "const uint16_t *, const uint16_t *);"
+            )
+        if d3_loadbal and d1_datapath:
+            if bulk:
+                lines.append(
+                    f"extern void {pfx}_gate_up_swiglu_c512_proj(const uint16_t *, uint16_t *, "
+                    "const uint16_t *, const uint16_t *);"
+                )
+            lines.append(
+                f"extern void {pfx}_gate_up_swiglu_c64_proj(const uint16_t *, uint16_t *, "
+                "const uint16_t *, const uint16_t *);"
+            )
+            lines.append(
+                f"extern void {pfx}_down_c64_proj(const uint16_t *, const uint16_t *, "
+                "float *, const uint16_t *);"
+            )
+
+        lines.extend([
+            f"static const ace_tensor_kernels_t ace_{pfx} = {{",
+            "    .projections = {",
+            f"        .q_proj_{suffix} = {pfx}_q_proj,",
+            f"        .k_proj_{suffix} = {pfx}_k_proj,",
+            f"        .v_proj_{suffix} = {pfx}_v_proj,",
+            f"        .gate_proj = {pfx}_gate_proj,",
+            f"        .up_proj = {pfx}_up_proj,",
+            "    },",
+            f"    .o_partial = {pfx}_o_proj,",
+            f"    .down_partial = {pfx}_down_proj,",
+        ])
+        if has_qkv_sib:
+            lines.append(f"    .qkv_fused_{suffix} = {pfx}_qkv_proj,")
+        if has_gu_sib:
+            lines.append(f"    .gate_up_fused = {pfx}_gate_up_proj,")
+        if d1_datapath:
+            lines.append(f"    .gate_up_swiglu_fused = {pfx}_gate_up_swiglu_proj,")
+        if d3_loadbal and d1_datapath:
+            if bulk:
+                lines.append(f"    .gate_up_swiglu_c512 = {pfx}_gate_up_swiglu_c512_proj,")
+            lines.append(f"    .gate_up_swiglu_c64 = {pfx}_gate_up_swiglu_c64_proj,")
+            lines.append(f"    .down_c64 = {pfx}_down_c64_proj,")
+        lines.append("};")
+    if 128 not in rows_list:
+        lines.append("#define ace_tensor_m128 ace_tensor_m64")
+    return "\n".join(lines) + "\n"
+
+
 def _emit_p94_headers(
     out: Path,
     cfg: dict[str, Any],
@@ -533,78 +613,10 @@ def _emit_p94_headers(
 ) -> dict[str, Any]:
     d, f, h = cfg["hidden_size"], cfg["intermediate_size"], cfg["head_dim"]
     kv = cfg["num_key_value_heads"] * h
-    qkv_bias = bool(cfg["qkv_bias"])
 
-    # 1. p94_kernels.h
-    lines = ["#pragma once", '#include "ace/Runtime/ace_tensor.h"']
-    for m in rows_list:
-        pfx = f"tensor_m{m}"
-        for name in ("q", "k", "v", "gate", "up", "o", "down"):
-            args = "const uint16_t *, const uint16_t *, float *, const uint16_t *"
-            if name in ("q", "k", "v") and qkv_bias:
-                args += ", const float *"
-            if name == "v":
-                args += ", uint16_t *"
-            lines.append(f"extern void {pfx}_{name}_proj({args});")
-        has_qkv_sib = not (m == 128 and d4_cache)
-        has_gu_sib = (m != 128)
-        if has_qkv_sib:
-            lines.append(
-                f"extern void {pfx}_qkv_proj(const uint16_t *, "
-                "float *, const uint16_t *, const float *, "
-                "float *, const uint16_t *, const float *, "
-                "float *, const uint16_t *, const float *, uint16_t *);"
-            )
-        if has_gu_sib:
-            lines.append(
-                f"extern void {pfx}_gate_up_proj(const uint16_t *, "
-                "float *, const uint16_t *, float *, const uint16_t *);"
-            )
-        if d1_datapath:
-            lines.append(
-                f"extern void {pfx}_gate_up_swiglu_proj(const uint16_t *, uint16_t *, "
-                "const uint16_t *, const uint16_t *);"
-            )
-        if d3_loadbal and d1_datapath:
-            lines.append(
-                f"extern void {pfx}_gate_up_swiglu_c512_proj(const uint16_t *, uint16_t *, "
-                "const uint16_t *, const uint16_t *);"
-            )
-            lines.append(
-                f"extern void {pfx}_gate_up_swiglu_c64_proj(const uint16_t *, uint16_t *, "
-                "const uint16_t *, const uint16_t *);"
-            )
-            lines.append(
-                f"extern void {pfx}_down_c64_proj(const uint16_t *, const uint16_t *, "
-                "float *, const uint16_t *);"
-            )
-
-        lines.extend([
-            f"static const ace_tensor_kernels_t ace_{pfx} = {{",
-            "    .projections = {",
-            f"        .q_proj_bias = {pfx}_q_proj,",
-            f"        .k_proj_bias = {pfx}_k_proj,",
-            f"        .v_proj_bias = {pfx}_v_proj,",
-            f"        .gate_proj = {pfx}_gate_proj,",
-            f"        .up_proj = {pfx}_up_proj,",
-            "    },",
-            f"    .o_partial = {pfx}_o_proj,",
-            f"    .down_partial = {pfx}_down_proj,",
-        ])
-        if has_qkv_sib:
-            lines.append(f"    .qkv_fused_bias = {pfx}_qkv_proj,")
-        if has_gu_sib:
-            lines.append(f"    .gate_up_fused = {pfx}_gate_up_proj,")
-        if d1_datapath:
-            lines.append(f"    .gate_up_swiglu_fused = {pfx}_gate_up_swiglu_proj,")
-        if d3_loadbal and d1_datapath:
-            lines.append(f"    .gate_up_swiglu_c512 = {pfx}_gate_up_swiglu_c512_proj,")
-            lines.append(f"    .gate_up_swiglu_c64 = {pfx}_gate_up_swiglu_c64_proj,")
-            lines.append(f"    .down_c64 = {pfx}_down_c64_proj,")
-        lines.append("};")
-    if 128 not in rows_list:
-        lines.append("#define ace_tensor_m128 ace_tensor_m64")
-    (out / "p94_kernels.h").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / "p94_kernels.h").write_text(coopt_kernel_header(
+        cfg, rows_list, ftp=ftp, d1_datapath=d1_datapath, d3_loadbal=d3_loadbal,
+        d4_cache=d4_cache), encoding="utf-8")
 
     # 2. plan.h + placement.h + metadata.h
     commands: list[list[int]] = [[4, d, d, 0], [4, d, kv, 0], [4, d, kv, 0]]
@@ -742,6 +754,47 @@ def _emit_p94_headers(
     return receipt
 
 
+def compile_coopt_buckets(cfg, out_dir, ace_opt, rows_list, unified_plan, *,
+                          tp, ftp, d1_datapath, d2_frontend, d3_loadbal, d4_cache,
+                          align_apack, compile_workers=3, m64_ffn_k_block_override=None):
+    """Lower each physical M bucket once, including the dynamically dispatched tails."""
+    mlir_translate = os.environ.get("ACE_MLIR_TRANSLATE")
+    llc = os.environ.get("ACE_LLC")
+    if not mlir_translate or not llc:
+        raise RuntimeError("ACE_MLIR_TRANSLATE and ACE_LLC must be set in environment")
+
+    tasks = []
+    for m in rows_list:
+        mlir_text = _build_bucket_mlir(
+            cfg, m, tp=tp, ftp=ftp,
+            d1_datapath=d1_datapath, d3_loadbal=d3_loadbal, d4_cache=d4_cache,
+            unified_plan=unified_plan,
+            ffn_k_block_override=(m64_ffn_k_block_override if m == 64 else None),
+        )
+        tasks.append(dict(
+            build_dir=str(out_dir),
+            stem=f"tensor_m{m}",
+            mlir_text=mlir_text,
+            ace_opt=str(ace_opt.resolve()),
+            mlir_translate=mlir_translate,
+            llc=llc,
+            d2_frontend=d2_frontend,
+            align_apack=align_apack,
+        ))
+
+    with ProcessPoolExecutor(max_workers=min(compile_workers, len(tasks))) as pool:
+        results = list(pool.map(_compile_one_bucket, tasks))
+
+    mlir_by_m = {
+        m: parse_mlir_access_profiles(
+            Path(res["opt_mlir"]).read_text(encoding="utf-8"), include_fused=True
+        )
+        for m, res in zip(rows_list, results)
+    }
+
+    return results, mlir_by_m
+
+
 def build_p94_variant(
     out_dir: Path,
     *,
@@ -758,11 +811,6 @@ def build_p94_variant(
     compile_workers: int = 4,
 ) -> dict[str, Any]:
     """Compile a complete unified P94/P95 variant bundle (`ace-p94-sde` + `ace-p94-gem5`)."""
-    mlir_translate = os.environ.get("ACE_MLIR_TRANSLATE")
-    llc = os.environ.get("ACE_LLC")
-    if not mlir_translate or not llc:
-        raise RuntimeError("ACE_MLIR_TRANSLATE and ACE_LLC must be set in environment")
-
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     tp = 8 if d3_loadbal else 4
@@ -798,34 +846,11 @@ def build_p94_variant(
         json.dumps(unified_plan, indent=2) + "\n", encoding="utf-8"
     )
 
-    tasks = []
-    for m in rows_list:
-        mlir_text = _build_bucket_mlir(
-            QWEN7B_CFG, m, tp=tp, ftp=ftp,
-            d1_datapath=d1_datapath, d3_loadbal=d3_loadbal, d4_cache=use_m128,
-            unified_plan=unified_plan,
-            ffn_k_block_override=(m64_ffn_k_block_override if m == 64 else None),
-        )
-        tasks.append(dict(
-            build_dir=str(out_dir),
-            stem=f"tensor_m{m}",
-            mlir_text=mlir_text,
-            ace_opt=str(ace_opt.resolve()),
-            mlir_translate=mlir_translate,
-            llc=llc,
-            d2_frontend=d2_frontend,
-            align_apack=align_apack,
-        ))
-
-    with ProcessPoolExecutor(max_workers=min(compile_workers, len(tasks))) as pool:
-        results = list(pool.map(_compile_one_bucket, tasks))
-
-    mlir_by_m = {
-        m: parse_mlir_access_profiles(
-            Path(res["opt_mlir"]).read_text(encoding="utf-8"), include_fused=True
-        )
-        for m, res in zip(rows_list, results)
-    }
+    results, mlir_by_m = compile_coopt_buckets(
+        QWEN7B_CFG, out_dir, ace_opt, rows_list, unified_plan, tp=tp, ftp=ftp,
+        d1_datapath=d1_datapath, d2_frontend=d2_frontend,
+        d3_loadbal=d3_loadbal, d4_cache=use_m128, align_apack=align_apack,
+        compile_workers=compile_workers, m64_ffn_k_block_override=m64_ffn_k_block_override)
 
     receipt = _emit_p94_headers(
         out_dir, QWEN7B_CFG, rows_list,

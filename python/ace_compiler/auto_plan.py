@@ -481,7 +481,7 @@ def plan_tensor_projections(
                 elif pname in ("gate", "up"):
                     kb, nb = (d if local_m <= 32 else d // 2), 0
                 else:  # down
-                    kb = (f // ftp) if local_m <= 16 else ((f // ftp) // 2 if local_m == 32 else 512)
+                    kb = (f // ftp) if local_m <= 16 else ((f // ftp) // 2 if local_m == 32 else min(512, k))
                     nb = 256 if local_m == 64 else 0
                 a_cols = (local_m // 16 + 1) if pad_flag else (local_m // 16)
                 n_blk_chk, n_meta = choose_n_block(local_m, n, k, kb, a_cols, is_kv_proj=is_kv)

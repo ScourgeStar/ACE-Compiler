@@ -7,7 +7,7 @@ from .framework import (GEM5, MAX_TICKS, WIDE_DOORBELL, apply_head_layout, apply
                         graph_events, launch, open_bundle, prepare_batch, read, require,
                         serial_epoch, write)
 from .requests import decode_tokens, normalize_requests
-from .framework import ring_command_count
+from .framework import resolve_launch, ring_command_count
 from .prefill import apply_ffn_grid_layout, check_backend, set_attention_order
 
 
@@ -257,6 +257,10 @@ def _audit(requests, results, events, execution, plan, layout, serial, host, *, 
     if layout.get("prefill_slice_layers") or "prefill_layers" in execution:
         counters["prefill_layers"] = executed
         execution["layer_ranges"] = ranges
+    if "paired_gqa_lowering" in plan:
+        from .paired_gqa import paired_work
+        observed = dict(execution, events=[[e["epoch"], e["prefill"], 0, e["chunk"]] for e in events])
+        counters["plan_callbacks"] = paired_work(observed, plan["paired_gqa_lowering"]["ffn_width"])["callbacks"]
     for field, value in counters.items():
         require(execution.get(field) == value, f"replay counter mismatch: {field}")
     require(paired or not execution["paired_in_flight_ticks"], "spurious paired ticks")
@@ -270,10 +274,10 @@ def _audit(requests, results, events, execution, plan, layout, serial, host, *, 
 
 def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1,
            policy="cross", tokenizer=None, simulator=GEM5, max_ticks=MAX_TICKS,
-           memory_gib=None, pim_detail=False, stable_argv=False,
-           pim_quantum_divisor=2, pim_host_turn_ns=0.0, pim_rank_stagger=False,
-           pim_dual_row_buffer=False, pim_cacheable_io=False, num_cores=1,
-           private_l2=False, prefill_threads=1, decode_thread=False,
+           memory_gib=None, pim_detail=None, stable_argv=False,
+           pim_quantum_divisor=None, pim_host_turn_ns=0.0, pim_rank_stagger=False,
+           pim_dual_row_buffer=False, pim_cacheable_io=None, num_cores=None,
+           private_l2=None, prefill_threads=None, decode_thread=None,
            fast_zero_weights=False, prefill_slice_layers=0, attention_order="fused",
            tpot_slo_ns=0, ttft_slo_ns=0, slice_coarse=0, pim_phase_aware=None,
            scheduler_policy="cadence", scheduler_perm_shift=2,
@@ -290,6 +294,10 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
     require(type(max_ticks) is int and 0 < max_ticks < 2**64, "invalid simulation tick limit")
     bundle, out = Path(bundle).resolve(), Path(out).resolve()
     cfg, plan, manifest = open_bundle(bundle)
+    (prefill_threads, decode_thread, num_cores, private_l2, pim_detail,
+     pim_quantum_divisor, pim_cacheable_io) = resolve_launch(
+        plan, engine, prefill_threads, decode_thread, num_cores, private_l2, pim_detail,
+        pim_quantum_divisor, pim_cacheable_io, pim_host_turn_ns, pim_rank_stagger, pim_dual_row_buffer)
     from .deployment import _launch_options
     _launch_options(dict(pim_rank_stagger=pim_rank_stagger, pim_dual_row_buffer=pim_dual_row_buffer,
                          pim_quantum_divisor=pim_quantum_divisor, pim_host_turn_ns=pim_host_turn_ns,
@@ -319,7 +327,7 @@ def replay(bundle, requests_path, out, *, engine="host", slots=2, decode_batch=1
         min_slice_ov = min(prefill_slice_layers, 2)
     layout = prepare_batch(cfg, requests, slots, False, decode_batch, memory_gib, manifest["abi"],
                            plan.get("placement"), fast_runtime=fast_rt, prefill_slice_layers=prefill_slice_layers,
-                           tensor_parallel=tp, prefill_threads=prefill_threads,
+                           tensor_parallel=tp, prefill_threads=prefill_threads, paired_gqa_tp8=tp == 8,
                            min_slice_override=min_slice_ov, joint_trace=joint_policy is not None,
                            corun_trace=corun_policy is not None)
     apply_ffn_grid_layout(layout, cfg, tp, prefill_threads, ffn_tp if tp > 1 else None)

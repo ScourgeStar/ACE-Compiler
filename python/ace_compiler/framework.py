@@ -117,11 +117,26 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
           tensor_l2_bytes=None, tensor_align_apack=False,
           tensor_kv_fusion=True, tensor_fuse_siblings=False,
           tensor_sw_pipeline=True, tensor_prefetch_dist=16, joint_prefill=False,
-          joint_corun=False):
+          joint_corun=False, paired_gqa_tp8=None, l2_streaming_policy=None):
     """Write the manifest last. A failed build never becomes a runnable bundle."""
     cfg = normalize_config(read(config if config else model / "config.json"))
     require(type(joint_prefill) is bool and type(joint_corun) is bool
             and not (joint_prefill and joint_corun), "invalid or conflicting joint Prefill flags")
+    if paired_gqa_tp8 is None:
+        paired_gqa_tp8 = tensor_parallel == 8
+    require(type(paired_gqa_tp8) is bool and paired_gqa_tp8 == (tensor_parallel == 8),
+            "paired_gqa_tp8 requires tensor_parallel=8")
+    require(paired_gqa_tp8 or l2_streaming_policy is None, "L2 insertion policy requires paired TP8")
+    if paired_gqa_tp8:
+        require(deployment is None and placement == "shared" and fast_runtime is True
+                and not (joint_prefill or joint_corun or pim_lm_head or decode_micro_batch)
+                and group_size == 1 and layer_skew in (None, 0) and tensor_kv_fusion
+                and tensor_sw_pipeline and tensor_prefetch_dist == 16 and not tensor_movement_timing
+                and normalize_auto_mode(tensor_auto_plan) in (None, "balanced"),
+                "paired_gqa_tp8 requires shared fast runtime, balanced blocking, "
+                "one Decode group, KV fusion and default pipelining")
+        tensor_fuse_siblings = True
+        tensor_auto_plan = "balanced"
     if joint_prefill:
         require(deployment is None and placement == "shared" and fast_runtime and
                 (tensor_parallel, ffn_tensor_parallel) == (4, 8) and cfg["qkv_bias"] and
@@ -162,7 +177,8 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         replica_budget_bytes, benefits = pl["replica_budget_bytes"], pl["benefits"]
         fast_runtime = tail_tiles = True
     eff_ffn_tp = tensor_parallel if ffn_tensor_parallel is None else ffn_tensor_parallel
-    tensor = hybrid_tensor_plan(cfg, tensor_parallel, eff_ffn_tp if tensor_parallel > 1 else ffn_tensor_parallel)
+    tensor = hybrid_tensor_plan(cfg, tensor_parallel, eff_ffn_tp if tensor_parallel > 1 else ffn_tensor_parallel,
+                                paired_gqa_tp8=paired_gqa_tp8)
     # The fallback bias addition and FP32 -> BF16 V packing live in the
     # tensor worker. A dense model has neither fallback on this ABI.
     require(type(tensor_kv_fusion) is bool and (tensor or tensor_kv_fusion),
@@ -204,6 +220,9 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
     weights = (plan_placement(cfg, placement, replica_budget_bytes, benefits,
                               group_size=group_size, layer_skew=layer_skew)
                if placement else None)
+    if paired_gqa_tp8:
+        from .paired_gqa import paired_target
+        compile_target = paired_target(cfg, weights, target_l2, l2_streaming_policy)
     memory_layout(cfg, 1, 2, weights, fast_runtime=fast_runtime)
     require(ace_opt.is_file(), f"build ace-opt first, missing {ace_opt}")
     out = out.resolve()
@@ -218,7 +237,11 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
             sw_pipeline=bool(tensor_sw_pipeline),
             prefetch_distance=int(tensor_prefetch_dist),
         )
-    compile_target = target_for_build(cfg, weights, deployment, l2_bytes=target_l2)
+    if paired_gqa_tp8:
+        from .paired_gqa import ARTIFACTS, OPTIONS, compile_paired, verify_paired
+        plan_overrides.update(OPTIONS)
+    else:
+        compile_target = target_for_build(cfg, weights, deployment, l2_bytes=target_l2)
     plan = compile_kernels(
         cfg, out, ace_opt.resolve(), weights, deployment=deployment,
         l2_bytes=target_l2, target=compile_target,
@@ -290,14 +313,18 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         if eff_ffn_tp != tensor_parallel:
             accel_flags.append(f"-DACE_FFN_TENSOR_PARALLEL={eff_ffn_tp}")
         accel_objs.append(ROOT / "runtime/ace_tensor.c")
-        accel_objs.extend(compile_tensor_kernels(cfg, out, ace_opt.resolve(), plan, tensor_parallel,
-                                                 eff_ffn_tp, n_block=tensor_n_block,
-                                                 group_panels=tensor_group_panels,
-                                                 prefer_single_k=tensor_prefer_single_k,
-                                                 movement_timing=tensor_movement_timing,
-                                                 auto_plan=tensor_auto_plan, l2_bytes=tensor_l2_bytes,
-                                                 align_apack=tensor_align_apack,
-                                                 fuse_siblings=bool(tensor_fuse_siblings)))
+        if paired_gqa_tp8:
+            accel_flags.append("-DACE_PAIRED_GQA_TP8=1")
+            accel_objs.extend(compile_paired(cfg, out, ace_opt.resolve(), plan))
+        else:
+            accel_objs.extend(compile_tensor_kernels(cfg, out, ace_opt.resolve(), plan, tensor_parallel,
+                                                     eff_ffn_tp, n_block=tensor_n_block,
+                                                     group_panels=tensor_group_panels,
+                                                     prefer_single_k=tensor_prefer_single_k,
+                                                     movement_timing=tensor_movement_timing,
+                                                     auto_plan=tensor_auto_plan, l2_bytes=tensor_l2_bytes,
+                                                     align_apack=tensor_align_apack,
+                                                     fuse_siblings=bool(tensor_fuse_siblings)))
         if joint_prefill:
             from .joint import compile_joint
             accel_objs.extend(compile_joint(cfg, out, ace_opt.resolve(), plan, host_cc))
@@ -359,6 +386,10 @@ def build(config, model, out, ace_opt=OPT, *, placement=None, replica_budget_byt
         manifest["tail_tiles"] = True
     if tail_tiles and not tensor:
         manifest["attention_order_version"] = 1
+    if paired_gqa_tp8:
+        manifest["paired_gqa_version"] = 1
+        manifest["sha256"].update({k: digest(out/k) for k in ARTIFACTS})
+        verify_paired(out, cfg, plan, manifest)
     if joint_prefill:
         verify_joint(cfg, out, plan, manifest)
     if joint_corun:
@@ -402,11 +433,16 @@ def open_bundle(bundle):
                 "inconsistent PIM lm_head plan")
     tp = manifest.get("tensor_parallel", 1)
     ffn_tp = manifest.get("ffn_tensor_parallel", tp)
-    tensor = hybrid_tensor_plan(cfg, tp, ffn_tp if tp > 1 else None)
+    tensor = hybrid_tensor_plan(cfg, tp, ffn_tp if tp > 1 else None, paired_gqa_tp8=tp == 8)
     require(plan.get("tensor") == tensor and (not tensor or manifest.get("tail_tiles") is True),
             "inconsistent compiled tensor plan")
     auto = plan.get("tensor_auto_plan")
-    if "tensor_lowering_version" in manifest or "tensor_lowering" in plan:
+    if tp == 8 or "paired_gqa_version" in manifest or "paired_gqa_lowering" in plan:
+        from .paired_gqa import verify_paired
+        require(schema == 2 and tp == 8 and "tensor_lowering_version" not in manifest,
+                "inconsistent paired GQA plan")
+        verify_paired(bundle, cfg, plan, manifest)
+    elif "tensor_lowering_version" in manifest or "tensor_lowering" in plan:
         require(tensor and manifest.get("tensor_lowering_version") == 1,
                 "inconsistent tensor lowering version")
         verify_tensor_artifacts(bundle, cfg, plan, tp, ffn_tp)
@@ -448,11 +484,38 @@ def open_bundle(bundle):
     return cfg, plan, manifest
 
 
+def resolve_launch(plan, engine, threads=None, decoder=None, cores=None, private=None, detailed=None,
+                   divisor=None, cacheable=None, host_turn=0, stagger=False, dual_buffer=False):
+    """Keep legacy defaults while distinguishing omitted options from explicit conflicts."""
+    paired = "paired_gqa_lowering" in plan
+    hardware = paired and engine == "gem5"
+    def option(name, value, default, locked, bind):
+        if value is None:
+            return locked if bind else default
+        if bind:
+            require(type(value) is type(locked) and value == locked,
+                    f"paired TP8 requires {name}={locked}")
+        return value
+    if hardware:
+        require(not (host_turn or stagger or dual_buffer),
+                "paired TP8 uses dual-rank QoS0 without static arbitration overrides")
+    return (option("prefill_threads", threads, 1, 8, paired),
+            option("decode_thread", decoder, False, True, paired),
+            option("num_cores", cores, 1, 9, hardware),
+            option("private_l2", private, False, True, hardware),
+            option("pim_detail", detailed, False, True, hardware),
+            option("pim_quantum_divisor", divisor, 2, 8, hardware),
+            option("pim_cacheable_io", cacheable, False, True, hardware))
+
+
 def apply_tensor_l2(layout, plan, private_l2):
     """Propagate the compile target to the simulator without retuning an existing bundle."""
     auto = plan.get("tensor_auto_plan")
     if auto and auto["l2_bytes"] != DEFAULT_L2_BYTES:
         require(private_l2, "a custom tensor L2 target requires --private-l2 in gem5")
+    if "paired_gqa_lowering" in plan:
+        require(private_l2 and layout.get("paired_gqa_tp8"), "paired TP8 needs the private L2 target")
+        layout["l2_streaming_policy"] = plan["compile_target"]["l2_streaming_policy"]
     if auto and private_l2:
         layout["tensor_l2_bytes"] = auto["l2_bytes"]
 
@@ -671,6 +734,9 @@ def launch(bundle, directory, engine, policy, simulator, layout, max_ticks, *, r
             mapping.extend(["--num-cores", str(layout["num_cores"])])
         if layout.get("private_l2"):
             mapping.append("--private-l2")
+        if layout.get("paired_gqa_tp8"):
+            from .paired_gqa import gem5_options
+            mapping.extend(gem5_options(layout))
         if "tensor_l2_bytes" in layout:
             mapping.extend(["--l2-size", f"{layout['tensor_l2_bytes'] // 1024}KiB"])
         if layout.get("pim_channels") == 4:
@@ -906,6 +972,9 @@ def audit_execution(g, requests, results, plan, layout, serial, host=False, *, b
                     plan_callbacks=0 if host else 7*layers*chunks, publications=len(inputs)*layers,
                     commands=exp_cmds,
                     arena_bytes=layout["arena_bytes"])
+    if "paired_gqa_lowering" in plan:
+        from .paired_gqa import paired_work
+        expected["plan_callbacks"] = paired_work(g, plan["paired_gqa_lowering"]["ffn_width"])["callbacks"]
     if layout.get("abi") == 2 or "decode_batches" in g:
         expected.update(peak_decode_batch=peak, paired_decode_steps=paired_decodes)
     if layout.get("prefill_slice_layers") or "prefill_layers" in g:
@@ -942,6 +1011,9 @@ def check_mapping(sim, summary, layout):
             cache = cfg[f"board.cache_hierarchy.l2caches{core}"]
             require(cache.getint("size") == layout["tensor_l2_bytes"] and cache.getint("assoc") == 16,
                     f"tensor L2 target differs from gem5 L2 on core {core}")
+    if layout.get("paired_gqa_tp8"):
+        from .paired_gqa import check_machine
+        check_machine(cfg, layout)
     bell = cfg["board.cache_hierarchy.pim_doorbell"]
     for option, default in (("pim_quantum_divisor", 2), ("pim_host_turn_ns", 0),
                             ("pim_rank_stagger", False), ("pim_dual_row_buffer", False),
@@ -1017,8 +1089,9 @@ def check_device(directory, cfg, results, requests, execution, layout):
     head_outputs = (sum(len(o["token_ids"]) for o in results) * cfg["vocab_size"]
                     if layout.get("pim_lm_head") else 0)
     macs += d*head_outputs
-    matrix_ops = sum(v for k, v in values.items()
-                     if k.endswith(".commitStats0.committedInstType::MatrixOP"))
+    from .tensor_counters import core_counts
+    observed = core_counts(roi, "MatrixOP", layout.get("num_cores", 1))
+    matrix_ops = sum(observed)
     # Layer-weighted padded row counts include cancelled partial prompts.
     ranges = execution.get("layer_ranges")
     row_layers = 0
@@ -1057,8 +1130,11 @@ def check_device(directory, cfg, results, requests, execution, layout):
         row_layers += layers * sum(((len(b) + 15) // 16) * 16 for b in batches if b)
     require(matrix_ops == row_layers*matrices//512, "ACE work mismatch")
     if check_grid:
-        observed = [values.get(f"board.processor.cores{i}.core.commitStats0.committedInstType::MatrixOP", 0)
-                    for i in range(len(per_core))]
+        if layout.get("paired_gqa_tp8"):
+            from .paired_gqa import paired_work
+            work = paired_work(execution, cfg["intermediate_size"] // 8, workers=len(per_core))
+            for core, delta in enumerate(work["row_tail_delta"]):
+                per_core[core] += delta * 128 * d // 512
         require(observed == per_core, "per-core tensor work differs from compiled grid")
     counters = [{name: values[f"board.memory.mem_ctrl{i}.dram.pim{name}"]
                  for name in ("MacOps", "MatrixBytes", "OpsSubmitted", "ChunksCompleted",
@@ -1126,10 +1202,10 @@ def check_device(directory, cfg, results, requests, execution, layout):
 
 def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
         verify=False, tokenizer=None, simulator=GEM5, decode_batch=1, memory_gib=None,
-        max_ticks=MAX_TICKS, pim_detail=False, pim_quantum_divisor=2,
+        max_ticks=MAX_TICKS, pim_detail=None, pim_quantum_divisor=None,
         pim_host_turn_ns=0.0, pim_rank_stagger=False, pim_dual_row_buffer=False,
-        pim_cacheable_io=False, num_cores=1, private_l2=False,
-        prefill_threads=1, decode_thread=False, fast_zero_weights=False, prefill_slice_layers=0,
+        pim_cacheable_io=None, num_cores=None, private_l2=None,
+        prefill_threads=None, decode_thread=None, fast_zero_weights=False, prefill_slice_layers=0,
         attention_order="fused", stable_argv=False, pim_phase_aware=None,
         joint_policy=None, corun_policy=None, decode_budget_us=0):
     """Run new requests without rebuilding the kernels or changing the bundle."""
@@ -1139,6 +1215,10 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     require(not pim_detail or engine == "gem5", "detailed PIM requires gem5")
     bundle, out = bundle.resolve(), out.resolve()
     cfg, plan, manifest = open_bundle(bundle)
+    (prefill_threads, decode_thread, num_cores, private_l2, pim_detail,
+     pim_quantum_divisor, pim_cacheable_io) = resolve_launch(
+        plan, engine, prefill_threads, decode_thread, num_cores, private_l2, pim_detail,
+        pim_quantum_divisor, pim_cacheable_io, pim_host_turn_ns, pim_rank_stagger, pim_dual_row_buffer)
     from .deployment import _launch_options
     _launch_options(dict(pim_rank_stagger=pim_rank_stagger, pim_dual_row_buffer=pim_dual_row_buffer,
                          pim_quantum_divisor=pim_quantum_divisor, pim_host_turn_ns=pim_host_turn_ns),
@@ -1150,7 +1230,7 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
     requests = read_requests(requests_path, cfg, tokenizer)
     fast_rt = bool(manifest.get("fast_runtime"))
     layout = prepare_batch(cfg, requests, slots, verify, decode_batch, memory_gib, manifest["abi"],
-                           tensor_parallel=tp, prefill_threads=prefill_threads,
+                           tensor_parallel=tp, prefill_threads=prefill_threads, paired_gqa_tp8=tp == 8,
                            placement=plan.get("placement"), fast_runtime=fast_rt,
                            prefill_slice_layers=prefill_slice_layers,
                            joint_trace=joint_policy is not None,
@@ -1242,7 +1322,9 @@ def run(bundle, requests_path, out, *, slots=2, policy="cross", engine="sde",
             reference_results = results
             if verify:
                 eff_oracle_ftp = 4 if (corun_policy == "corun4" and mode == "cross") else ffn_tp
-                oracle_script = "tests/framework/oracle_hybrid.py" if eff_oracle_ftp != tp else "tests/framework/oracle.py"
+                oracle_script = ("tests/framework/oracle_paired_gqa.py" if tp == 8 else
+                                 "tests/framework/oracle_hybrid.py" if eff_oracle_ftp != tp else
+                                 "tests/framework/oracle.py")
                 command = [sys.executable, "-B", ROOT / oracle_script,
                            "--config", bundle / "config.json", "--weights", bundle / "weights.bin",
                            "--actual", actual, "--tensor-parallel", str(tp)]

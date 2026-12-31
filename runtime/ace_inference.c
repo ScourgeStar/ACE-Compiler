@@ -120,6 +120,11 @@ typedef struct {
     float *pre_scores_local[MAX_PREFILL_THREADS];
 #ifdef ACE_TENSOR_PARALLEL
     ace_tensor_job_t tensor;
+#ifdef ACE_PAIRED_GQA_TP8
+    _Alignas(64) volatile unsigned tp8_sync[4];
+    _Alignas(64) volatile unsigned dyn_gu_cursor[8];
+    _Alignas(64) volatile unsigned dyn_gu_done[8];
+#endif
     float *partial;
 #endif
 
@@ -295,7 +300,12 @@ static int validate_shape(session_t *s) {
 #endif
     const unsigned tp = ACE_TENSOR_PARALLEL;
     const unsigned ffn_tp = ACE_FFN_TENSOR_PARALLEL;
+#ifdef ACE_PAIRED_GQA_TP8
+    REQUIRE(tp == 8 && ffn_tp == 8 && threads == 8 && c->num_kv_heads == 4);
+    REQUIRE(s->f >= s->d && !(s->f % (8*64)));
+#else
     REQUIRE((tp == 2 || tp == 4) && !(threads % tp) && !(c->num_kv_heads % tp));
+#endif
     REQUIRE((ffn_tp == 2 || ffn_tp == 4 || ffn_tp == 8) && ffn_tp >= tp &&
             !(ffn_tp % tp) && !(threads % ffn_tp));
     REQUIRE(!(s->d % (32*tp) || s->kv % (32*tp) || s->f % (32*ffn_tp)));
@@ -892,6 +902,9 @@ static void *dec_worker_main(void *arg) {
 }
 
 static int start_workers(session_t *s) {
+#if defined(ACE_PAIRED_GQA_TP8) && defined(ACE_GEM5_DOORBELL)
+    ace_pim_set_qos_mode(0u, 0u);  /* fixed dual-rank throughput, no host turn */
+#endif
     ace_prefault_stack_256k();
     atomic_store_explicit(&s->dec_done_a, 1, memory_order_relaxed);
     if (s->prefill_threads > 1u) {
@@ -1058,7 +1071,17 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
     unsigned norm_eff_p = ffn_eff_p > eff_p ? ffn_eff_p : eff_p;
     unsigned local_m = m / groups;
     unsigned ffn_local_m = m / ffn_groups;
+#ifdef ACE_PAIRED_GQA_TP8
+    unsigned bucket = m == 16 ? 0u : (m == 32 ? 1u : 2u);
+    for (unsigned i = 0; i < 4; ++i) s->tp8_sync[i] = 0;
+    for (unsigned i = 0; i < 8; ++i) s->dyn_gu_cursor[i] = s->dyn_gu_done[i] = 0;
+#endif
     s->tensor = (ace_tensor_job_t){
+#ifdef ACE_PAIRED_GQA_TP8
+        .tp8_single_read=1, .dynamic_ffn_steal=1, .tp8_sync=s->tp8_sync,
+        .dyn_gu_cursor=s->dyn_gu_cursor, .dyn_gu_done=s->dyn_gu_done,
+        .dyn_stolen_gu=&s->result->tp8_stolen, .tail_calls=s->result->tp8_tail_calls[bucket],
+#endif
         .cfg=pre_cfg, .weights=s->layers+pl, .ws=&s->pre_ws, .prefix=prefix,
         .kernels=local_m == 16 ? program->tensor_m16 :
                  local_m == 32 ? program->tensor_m32 : program->tensor_m64,
@@ -1099,9 +1122,8 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     uint64_t pre_qkv_end = track_p ? ace_hw_cur_tick() : 0ULL;
 #endif
-    /* Only split-M grids need a prefix barrier before causal attention.
-     * A single M group consumes its own heads in the QKV phase. */
-    if (groups > 1) dispatch_phase(s, eff_p, ACE_TP_ATTN_O);
+    /* Paired GQA splits a head between workers even in a single M group. */
+    if (groups > 1 || s->tensor.tp8_single_read) dispatch_phase(s, eff_p, ACE_TP_ATTN_O);
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     if (track_p) {
         uint64_t pre_attn_end = ace_hw_cur_tick();
@@ -1113,6 +1135,15 @@ static void run_prefill_layer_mt(session_t *s, const ace_model_config_t *pre_cfg
     cooperative_decode(coop_batch, ACE_K, ACE_O);
     dispatch_phase(s, norm_eff_p, ACE_TP_REDUCE_O);
     dispatch_phase(s, ffn_eff_p, ACE_TP_FFN);
+#ifdef ACE_PAIRED_GQA_TP8
+    if (s->tensor.ffn_start_telemetry) {
+        unsigned width = s->f / 8;
+        unsigned tails = (width - (width >= 2048 ? 2048 : 0)) / 64;
+        for (unsigned i = 0; i < 8; ++i)
+            if (s->dyn_gu_done[i] != tails) abort();
+        ++s->result->tp8_split[bucket];
+    }
+#endif
     dispatch_phase(s, norm_eff_p, ACE_TP_REDUCE_DOWN);
 #if defined(ACE_GEM5_DOORBELL) && !ACE_CPU_ONLY
     if (track_p && !ace_phase_ctrl_is_free(&s->pim_phase_ctrl)) {
@@ -1839,8 +1870,18 @@ static int finish(session_t *s) {
     r->plan_callbacks = ctx->plan_callbacks;
     r->selected_pipeline_mode = ctx->selected_pipeline_mode;
     r->schedule_fallback_reason = ctx->schedule_fallback_reason;
+    uint64_t expected_callbacks = r->prefill_layers * 7;
+#ifdef ACE_PAIRED_GQA_TP8
+    /* The global scheduler receives only worker 0's callbacks. Fused FFN
+     * contributes one callback per whole, bulk, or actually executed tail. */
+    expected_callbacks = r->prefill_layers * 6;
+    for (unsigned b = 0; b < 3; ++b) {
+        if (s->f / 8 < 2048) expected_callbacks -= r->tp8_split[b];
+        expected_callbacks += r->tp8_tail_calls[b][0];
+    }
+#endif
     REQUIRE(ctx->profile_callbacks == r->plan_callbacks &&
-            r->plan_callbacks == r->prefill_layers*7);
+            r->plan_callbacks == expected_callbacks);
     if (r->chunks)
         REQUIRE(ctx->has_plan && ctx->active_plan.pipeline_mode == s->program->pipeline_mode &&
                 ctx->active_plan.pim_ch_mask == s->program->pim_mask &&

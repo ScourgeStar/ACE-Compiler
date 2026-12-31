@@ -1,6 +1,6 @@
 """Reconcile a saved run or replay with the compiled Prefill kernels, without executing it."""
 
-import re
+from .tensor_counters import core_counts
 
 from .framework import check_device, digest, open_bundle, read, require
 from .graph import expand_execution
@@ -15,14 +15,8 @@ def read_roi_counters(path, cores):
     roi = path.read_text(encoding="utf-8").partition("---------- Begin Simulation Statistics ----------")[2]
     roi, end, _ = roi.partition("---------- End Simulation Statistics")
     require(end and "Begin Simulation Statistics" not in roi, "missing complete gem5 ROI")
-    result = {}
-    for label, key in (("MatrixOP", "matrix_op"), ("MatrixMov", "matrix_mov")):
-        pattern = (r"^board\.processor\.cores(\d+)\.core\.commitStats0\.committedInstType::"
-                   + label + r"\s+(\d+)\s")
-        pairs = sorted((int(i), int(v)) for i, v in re.findall(pattern, roi, re.M))
-        require([i for i, _ in pairs] == list(range(cores)), f"missing or duplicate per-core {label}")
-        result[key] = [v for _, v in pairs]
-    return result
+    return dict(matrix_op=core_counts(roi, "MatrixOP", cores),
+                matrix_mov=core_counts(roi, "MatrixMov", cores))
 
 
 def predict_instructions(cfg, plan, kernels, epochs, workers, *, tp_override=None, ftp_override=None):
@@ -69,7 +63,11 @@ def verify_execution(bundle, cfg, plan, path):
     graph = expand_execution(plan, requests, report, bundle=bundle)
     workers = layout["num_cores"] if engine == "gem5" else layout["prefill_threads"]
     expected = dict(totals={}, per_core=dict(matrix_op=[0]*workers, matrix_mov=[0]*workers))
-    if "corun_prefill" in plan and any("corun" in e for e in graph["epochs"]):
+    paired = plan.get("paired_gqa_lowering")
+    if paired:
+        from .paired_gqa import paired_work
+        expected = paired_work(report["execution"], paired["ffn_width"], receipt=paired, workers=workers)
+    elif "corun_prefill" in plan and any("corun" in e for e in graph["epochs"]):
         c4_epochs, s8_epochs = [], []
         for e in graph["epochs"]:
             if not e["prefill"]:
@@ -116,7 +114,10 @@ def verify_execution(bundle, cfg, plan, path):
     result = dict(engine=engine, result_sha256=digest(path), epochs=len(graph["epochs"]),
                   graph_events=graph["count"], expected_prefill=expected, counters_checked=False)
     if engine == "gem5":
-        target = plan["stage_profile"]["l2_capacity_bytes"]
+        if paired:
+            require(layout.get("l2_streaming_policy") == plan["compile_target"]["l2_streaming_policy"],
+                    "L2 insertion policy differs from the compiler plan")
+        target = plan["compile_target"]["l2_bytes"] if paired else plan["stage_profile"]["l2_capacity_bytes"]
         if "tensor_auto_plan" in plan and layout.get("private_l2"):
             require(layout.get("tensor_l2_bytes") == target, "gem5 L2 target differs from the compiler plan")
         emitted = [(r, o) for r, o in zip(requests, report["requests"], strict=True) if o["token_ids"]]
@@ -135,12 +136,16 @@ def verify_execution(bundle, cfg, plan, path):
 
 def verify_tensor(bundle, result=None):
     cfg, plan, manifest = open_bundle(bundle)
-    require("tensor_lowering" in plan, "this build has no verified tensor lowering receipt")
+    paired = plan.get("paired_gqa_lowering")
+    require(paired or "tensor_lowering" in plan, "this build has no verified tensor lowering receipt")
     fused = plan.get("compiler_plan", {}).get("prefill", {}).get("fusion", {}).get("sibling_shared_apack", False)
     response = dict(model=cfg["model_name"], source=manifest["source"],
-                    l2_bytes=plan["stage_profile"]["l2_capacity_bytes"],
+                    l2_bytes=(plan["compile_target"]["l2_bytes"] if paired else
+                              plan["stage_profile"]["l2_capacity_bytes"]),
                     mode=plan.get("tensor_auto_plan", {}).get("mode", "manual"),
-                    lowering=plan["tensor_lowering"], linked=verify_linked_projections(bundle, fused=fused))
+                    lowering=paired or plan["tensor_lowering"],
+                    linked=verify_linked_projections(bundle, fused=fused,
+                                                     paired_width=paired["ffn_width"] if paired else None))
     if "joint_prefill" in plan:
         from .joint import linked_pair
         response["joint"] = dict(catalog=plan["joint_prefill"]["sha256"], linked=linked_pair(bundle))
