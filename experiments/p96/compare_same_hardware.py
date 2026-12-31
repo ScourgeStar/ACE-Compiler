@@ -106,6 +106,8 @@ def compare(work, control):
                          physical_tickets=new["commands"], pim_macs=new["pim_macs"],
                          b0_ddr_read_bytes=old["ddr_read_bytes"], fixed_qos0_ddr_read_bytes=new["ddr_read_bytes"],
                          saved_ddr_read_mib=round((old["ddr_read_bytes"]-new["ddr_read_bytes"]) / 2**20, 4),
+                         b0_overlap_ticks=old["pim_prefill_overlap_ticks"],
+                         fixed_qos0_overlap_ticks=new["pim_prefill_overlap_ticks"],
                          b0_prefill_ms=old["prefill_ms"], b0_decode_ms=old["decode_ms"],
                          fixed_qos0_prefill_ms=new["prefill_ms"], fixed_qos0_decode_ms=new["decode_ms"]))
     require([r["window"] for r in rows] == [w[0] for w in WINDOWS if w[-1] == 28]

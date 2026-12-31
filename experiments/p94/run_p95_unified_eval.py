@@ -227,21 +227,49 @@ def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
     )[0]
     if not roi or "---------- End Simulation Statistics" not in stats_txt:
         raise ValueError(f"Missing complete ROI in {run_dir}")
+    counts = {}
+    for line in roi.splitlines():
+        if not line.startswith(("board.memory.mem_ctrl", "board.cache_hierarchy.l2caches",
+                                "board.cache_hierarchy.pim_doorbell.", "sim", "finalTick")):
+            continue
+        fields = line.split(None, 2)
+        if len(fields) >= 2 and fields[1].isdigit():
+            counts.setdefault(fields[0], []).append(int(fields[1]))
+
     def counter(label):
-        values = re.findall(rf"^{label}\s+(\d+)\s", roi, re.M)
+        values = counts.get(label, ())
         if len(values) != 1:
             raise ValueError(f"Missing or duplicate {label} in {run_dir}")
-        return int(values[0])
+        return values[0]
+
     ticks = summary["roi_end_tick"] - summary["roi_begin_tick"]
     if (ticks <= 0 or counter("simFreq") != 10**12 or counter("simTicks") != ticks
             or counter("finalTick") != summary["roi_end_tick"] or summary.get("roi_ticks", ticks) != ticks):
         raise ValueError(f"Inconsistent ROI boundaries in {run_dir}")
 
-    def sum_l2(key: str) -> int:
-        return sum(counter(rf"board\.cache_hierarchy\.l2caches{cid}\.{key}::total") for cid in range(8))
+    def sum_l2(key):
+        return sum(counter(f"board.cache_hierarchy.l2caches{cid}.{key}::total") for cid in range(8))
 
-    def sum_ch(key: str) -> int:
-        return sum(counter(rf"board\.memory\.mem_ctrl{ch}\.dram\.{key}") for ch in range(4))
+    def channels(key):
+        return [counter(f"board.memory.mem_ctrl{ch}.dram.{key}") for ch in range(4)]
+
+    def sum_ch(key):
+        return sum(channels(key))
+
+    # Addressed PIM completion, KV visibility and bus use belong to the same ROI.
+    detail, ring = summary["detail_counters"], summary["ring_counters"]
+    if (any(counter("board.cache_hierarchy.pim_doorbell." + k) != v
+            for k, v in {**detail, **ring}.items()) or
+            detail["pimRankJobs"] != sum_ch("pimOpsSubmitted") or
+            channels("pimOpsSubmitted") != channels("pimChunksCompleted") or
+            sum_ch("pimRefreshDeadlineMisses") != 0 or
+            detail["pimKvPublications"] != 2 * guest["d_count"] or
+            detail["pimKvVisibleBytes"] != 4096 * guest["d_count"] or
+            detail["pimKvVisibilityTicks"] < 20000 * detail["pimKvPublications"] or
+            guest["prefill_ovlp_ticks"] != ring["pimPrefillOverlapTicks"] or
+            not 0 <= ring["pimPrefillOverlapTicks"] <= ring["pimTrueOverlapTicks"] <=
+            ring["pimActiveWindowTicks"] <= ticks):
+        raise ValueError(f"Inconsistent PIM work, overlap or KV visibility in {run_dir}")
 
     ops = core_counts(roi, "MatrixOP", 9)
     mov = core_counts(roi, "MatrixMov", 9)
@@ -288,6 +316,14 @@ def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
         "ddr_read_mib": round(rd_bytes / (1024.0 * 1024.0), 2),
         "ddr_write_mib": round(wr_bytes / (1024.0 * 1024.0), 2),
         "pim_macs": pim_macs,
+        "pim_rank_jobs": detail["pimRankJobs"],
+        "pim_max_quantum_ticks": max(channels("pimMaxQuantumTicks")),
+        "pim_kv_visibility_ticks": detail["pimKvVisibilityTicks"],
+        "pim_coherence_ticks": ring["pimCoherenceTicks"],
+        "pim_prefill_overlap_ticks": ring["pimPrefillOverlapTicks"],
+        "pim_host_wait_ticks": ring["pimHostWaitTicks"],
+        "pim_dq_bus_ticks_sum_channels": sum_ch("pimDqBusTicks"),
+        "pim_ca_bus_commands": sum_ch("pimCaBusCmds"),
         "pim_host_turns": host_turns,
         "pim_rank_stagger_defers": stagger_defers,
     }
