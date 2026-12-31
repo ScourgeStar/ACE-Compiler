@@ -1,0 +1,105 @@
+{
+  "sde": [
+    {
+      "request_id": 2,
+      "layer": 1,
+      "tensor": "K",
+      "position": 8,
+      "column": 69,
+      "actual": -2.21875,
+      "tp8": -2.21875,
+      "unsharded": -2.203125,
+      "bf16_steps": 1
+    },
+    {
+      "request_id": 2,
+      "layer": 1,
+      "tensor": "K",
+      "position": 8,
+      "column": 204,
+      "actual": -2.5,
+      "tp8": -2.5,
+      "unsharded": -2.515625,
+      "bf16_steps": 1
+    },
+    {
+      "request_id": 3,
+      "layer": 1,
+      "tensor": "K",
+      "position": 0,
+      "column": 23,
+      "actual": -2.25,
+      "tp8": -2.25,
+      "unsharded": -2.265625,
+      "bf16_steps": 1
+    },
+    {
+      "request_id": 3,
+      "layer": 1,
+      "tensor": "K",
+      "position": 0,
+      "column": 134,
+      "actual": 3.328125,
+      "tp8": 3.328125,
+      "unsharded": 3.3125,
+      "bf16_steps": 1
+    },
+    {
+      "request_id": 3,
+      "layer": 1,
+      "tensor": "K",
+      "position": 0,
+      "column": 151,
+      "actual": 2.0625,
+      "tp8": 2.0625,
+      "unsharded": 2.046875,
+      "bf16_steps": 1
+    },
+    {
+      "request_id": 3,
+      "layer": 1,
+      "tensor": "K",
+      "position": 62,
+      "column": 159,
+      "actual": -2.125,
+      "tp8": -2.125,
+      "unsharded": -2.140625,
+      "bf16_steps": 1
+    },
+    {
+      "request_id": 3,
+      "layer": 1,
+      "tensor": "K",
+      "position": 62,
+      "column": 161,
+      "actual": -2.109375,
+      "tp8": -2.109375,
+      "unsharded": -2.125,
+      "bf16_steps": 1
+    }
+  ],
+  "gem5": [
+    {
+      "request_id": 2,
+      "layer": 1,
+      "tensor": "K",
+      "position": 8,
+      "column": 69,
+      "actual": -2.21875,
+      "tp8": -2.21875,
+      "unsharded": -2.203125,
+      "bf16_steps": 1
+    },
+    {
+      "request_id": 2,
+      "layer": 1,
+      "tensor": "K",
+      "position": 8,
+      "column": 204,
+      "actual": -2.5,
+      "tp8": -2.5,
+      "unsharded": -2.515625,
+      "bf16_steps": 1
+    }
+  ]
+}

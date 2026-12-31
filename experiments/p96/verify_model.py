@@ -54,7 +54,7 @@ def exercise(folder, opt, simulator, layer):
                 engine="gem5", verify=True, decode_batch=2)
 
 
-def reductions(bundle, actual):
+def reductions(bundle, actual, *, discrepancies=None):
     """Compare the two independent FP32 reduction orders at every differing KV element."""
     import numpy as np
     from oracle_hybrid import HybridReference
@@ -77,6 +77,18 @@ def reductions(bundle, actual):
                 np.max(abs(kv-a)) <= 0.01 and np.max(abs(logits-la)) <= 0.01,
                 f"Request {rid} failed the eight-shard numerical check")
         outside = abs(kv-b) > 0.01
+        if discrepancies is not None:
+            # These are BF16 numbers widened to FP32 by the capture reader and the reference.
+            # Give negative and positive encodings a common increasing order around zero.
+            def code(x):
+                bits = int(np.float32(x).view(np.uint32)) >> 16
+                return -(bits & 0x7fff) if bits & 0x8000 else bits
+            for index in zip(*np.where(outside)):
+                depth, kind, pos, col = map(int, index)
+                discrepancies.append(dict(request_id=rid, layer=depth, tensor=("K", "V")[kind],
+                                          position=pos, column=col, actual=float(kv[index]),
+                                          tp8=float(a[index]), unsharded=float(b[index]),
+                                          bf16_steps=abs(code(kv[index]) - code(b[index]))))
         summary.append(dict(request_id=rid, prompt_rows=n, kv_elements=int(kv.size),
                             tokens_match_both=bool(np.array_equal(ta, tb)),
                             tp8_max_abs_logits=float(np.max(abs(logits-la))),
@@ -89,7 +101,7 @@ def reductions(bundle, actual):
     return summary
 
 
-def inspect(folder, frozen, *, layer=False, simulate=False, recheck=False):
+def inspect(folder, frozen, *, layer=False, simulate=False, recheck=False, discrepancies=None):
     bundle = folder / "bundle"
     cfg, rows = fixture(layer)
     require(read(folder / "config.json") == cfg and read(folder / "requests.json") == rows,
@@ -135,7 +147,8 @@ def inspect(folder, frozen, *, layer=False, simulate=False, recheck=False):
                        observed_per_core=check["observed_per_core"],
                        simulator_sha256=report["simulator_sha256"], stats_sha256=check["stats_sha256"])
         if recheck and name != "idle":
-            row["reductions"] = reductions(bundle, actual)
+            witness = discrepancies.setdefault(engine, []) if discrepancies is not None else None
+            row["reductions"] = reductions(bundle, actual, discrepancies=witness)
         result[name] = row
     if not layer:
         require(result["idle"]["actual_sha256"] == result["forced"]["actual_sha256"],
