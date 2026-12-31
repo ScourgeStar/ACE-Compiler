@@ -2,6 +2,12 @@
 
 **Cross-request Prefill–Decode pipelining on x86 ACE and DDR5 DIMM-PIM.** The compiler maps BF16 Prefill to ACE and dispatches PIM work for a different, Decode-ready request. The LPDDR5X profiles are analytical scenarios.
 
+## Paired GQA TP8 and shared DDR5
+
+[Current compiler and evidence (中文)](experiments/p96/README.md) covers the standard model entry point, M64 cache-aware code generation, cross-request execution and reproduction of the measured guest. Use `--placement shared --fast-runtime --tensor-parallel 8` for the four-KV-head target. The simulator needs [patch 0019](experiments/p94/0019-arch-cpu-mem-p94-microarch-coopt.patch) after 0001–0018.
+
+The unconstrained objective is joint completion time. The matched baseline already runs ACE Prefill and DIMM-PIM Decode concurrently. The results apply to the measured layer windows. The nonzero model checks and timing runs have different workloads.
+
 ## Overview
 
 `ACE-Compiler` builds an end-to-end, functionally verified BF16 inference and simulation stack combining:
@@ -10,7 +16,7 @@
 - **Unified Heterogeneous Runtime (`runtime/`, `tools/ace-run/`)**: Real BF16 model bundle execution (`config.json`, `weights.bin`, `plan.json`, `ace-host`, `ace-sde`, `ace-gem5`) with addressed DDR DIMM-PIM GEMV/Attention (`ace_addressed_pim.c`), dynamic request queue (`ace_queue.c`), cooperative Prefill/Decode scheduler (`ace_inference.c`, `ace_decode_progress.c`), and AVX10.2 Non-GEMM kernels (`ace_nn_ops_avx10.c`).
 - **Cycle-accurate simulation and calibration** use gem5 v26.0 X86 O3, ACE v1.15 and addressed DDR5 DIMM-PIM (patches 0001–0018). The tests compare SDE and gem5 captures and check numerical error against NumPy. The PIM timing model still needs independent hardware validation.
 
-## Joint ACE kernel and DIMM-PIM scheduling
+## Earlier joint scheduling experiment (P92)
 
 [P92 implementation and scope (中文)](experiments/p92/README.md) describes the opt-in dual Prefill bundle, the shared C scheduler and the matched two-policy comparison. Start with the [current checklist](docs/PROJECT_CHECKLIST.md) or the [reproduction steps](experiments/p92/REPRODUCE.md).
 

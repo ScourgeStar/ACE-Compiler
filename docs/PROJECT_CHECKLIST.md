@@ -1,6 +1,16 @@
 # ACE LLM 推理编译器项目清单
 
-当前采用同一条编译与执行路径。先判断在共享 DDR5 上并行时，单独运行 Prefill 最快的内核是否仍合适。只在两种决策不同且没有同条件记录时计时。结论、原始条件和停止规则分别见 [P92 实施记录](../experiments/p92/README.md)、[复现步骤](../experiments/p92/REPRODUCE.md) 和 [事前协议](../experiments/p92/PROTOCOL.md)。
+## 当前主线　配对 GQA 与共享 DDR5
+
+- [x] [通用模型入口](../experiments/p96/README.md)支持共享放置、快速运行时及 8 路配对 GQA。构建、加载、运行、回放、常驻服务、图展开和逐核计数检查使用同一套分片约定。旧 TP2/TP4 路径继续可用。
+- [x] [双目标构建](../experiments/p96/results/pipeline.json)从形状和 L2 策略选择融合 FFN，核对优化 IR、目标文件、C 函数表和链接后的投影。将 K 拼接与 O 输入分配到互不重叠的临时区。
+- [x] [非零小模型](../experiments/p96/results/nonzero.json)覆盖跨块输入和跨请求执行。[单层全宽模型](../experiments/p96/results/qwen_layer.json)保留 7B 的投影宽度并共享计时内核。分片与未分片参考各自报告。
+- [x] 记录 FFN 拆分层数和实际转移数。按负载、编译计划、程序、模拟器、SE 脚本和运行配置绑定证据，缺项或错配时停止汇总。用 23 张物理票据解释双请求 Decode 的逐层进度。
+- [x] 以共同完成时间衡量不设 Decode 时限的固定双 rank 并发与层间仲裁。软件对照固定平台和工作量，缓存机制对照固定 M64 程序并改变 L2 策略。详见[复现实验和证据范围](../experiments/p96/README.md)。
+
+## P92 历史记录
+
+这一阶段判断在共享 DDR5 上并行时，单独运行 Prefill 最快的内核是否仍合适。只在两种决策不同且没有同条件记录时计时。结论、原始条件和停止规则分别见 [P92 实施记录](../experiments/p92/README.md)、[复现步骤](../experiments/p92/REPRODUCE.md) 和 [事前协议](../experiments/p92/PROTOCOL.md)。
 
 ```text
 模型形状、GQA 分片、Panel32 步距与临时空间

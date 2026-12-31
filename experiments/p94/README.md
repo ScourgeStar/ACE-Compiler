@@ -2,6 +2,10 @@
 
 This directory contains the reproducible compiler-microarchitecture co-optimization drivers, simulator patch, target-binding verifier hooks, and archived verification receipts for **ACE v1.15 Prefill + Shared-DDR5 DIMM-PIM Decode** on Qwen2.5-7B geometry.
 
+## Current entry point and historical timings
+
+See [P96](../p96/README.md) for the standard paired-TP8 model entry, corrected K scratch placement, measurements from the rebuilt guest and same-machine B0 comparison. Files under `results/` here preserve P94/P95 history. Guest `bc0e5a9c…` predates the change in Decode ticket accounting and the K scratch fix. Its timings describe that executable. The current driver accepts `cross` as the compiled fixed-QoS0 default and keeps `cross00` as the legacy uninstrumented control.
+
 ## 1. Unified Binding Contract
 
 Every compiled bundle produced by `ace_compiler.p94_coopt.build_p94_variant` binds four artifacts into one verifiable contract checked by `python -m ace_compiler.target_binding`:

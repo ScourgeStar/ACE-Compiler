@@ -1,0 +1,37 @@
+{
+  "archive": "P96-evidence.zip",
+  "sha256": "c52c5a280e93e20e018cdb75224b6d0820b78520ac4f5e0152b7d5890306f2eb",
+  "members": 573,
+  "archive_bytes": 41001398,
+  "timing_revision": "a4b06eee8204dc7ceab047afc0633102a603e80d",
+  "model_revision": "2616c47aa401504df702c1af919dc9ad15fc4ce2",
+  "baseline": "P93 TP4/FFN8 immediate cross00 on the same P96 hardware",
+  "calibration": "Three prior 1P7D probes retained without fitting on the evaluation windows",
+  "gem5_base": "9d368896ce119c17e1289dcbb18f33624724b843",
+  "gem5_patches": 19,
+  "gem5_verified_paths": 57,
+  "gem5_sha256": "64687b2717408b790ddf170a1d456854d82ed2f477fd745856d8e709c48c36f2",
+  "se_script_sha256": "30a96d69b191f480eb6d8f2de74da2741dd53c48a7b949cc972665c1ec80d2a6",
+  "cache_revision": "f73f34db542d6c9006ed3ccced79eb8892625e3a",
+  "jobs": {
+    "verification": 9093,
+    "eval_array": 9094,
+    "model": 9132,
+    "one_layer": 9133,
+    "pipeline": 9130,
+    "m64_validation": 9141,
+    "m64_array": 9142
+  },
+  "tests": {
+    "dev-9134.log": {
+      "discovered": 423,
+      "passed": 351,
+      "skipped": 72
+    },
+    "dev-9137.log": {
+      "discovered": 423,
+      "passed": 395,
+      "skipped": 28
+    }
+  }
+}

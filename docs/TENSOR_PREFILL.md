@@ -2,6 +2,10 @@
 
 当前实验主线使用 x86 ACE 做 BF16 Prefill，DDR5 DIMM-PIM 做 Decode。每个请求完成整个提示词的所有层、发布 KV 并得到第一个 token 后，才能进入 Decode。不同请求可以交错。NPU 和 LPDDR5X 的时序仍缺少独立硬件校准。
 
+## 配对 TP8
+
+[当前 TP8 入口与复现步骤](../experiments/p96/README.md)采用每个 KV 头两个工作线程、单行组及八路 FFN。该目标使用含 0019 的模拟器，每个工作线程配备 512 KiB 私有 L2。`--tensor-parallel 8` 和 `--paired-gqa-tp8` 为同一参数的两种写法。下文保留完整 GQA 分组的旧网格约束与复现实例。
+
 ## 实验入口
 
 在实验机 ACE-Compiler 根目录运行。需要加载 ACE 工具链和包含 [0017](../third_party/gem5-patches/README.md) 的 gem5。先使用小模型验证，再用同一份请求对照各网格。下列命令创建独立输出目录。
