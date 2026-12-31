@@ -4,7 +4,7 @@ Compiles Qwen2.5-7B ACE Prefill + Addressed PIM Decode bundles in parallel acros
 CPU cores (`ProcessPoolExecutor`) with orthogonal ablation switches for:
   - Pillar 1 (`d1_datapath`): Zero-spill 8-TMM `ace.fused_gate_up_swiglu` + `ace.swiglu_microtile`
   - Pillar 2 (`d2_frontend`): `--k-accum-split` (dual-parity accumulators) + `--split-prefetch-loop`
-  - Pillar 3 (`d3_loadbal`):  Full 8-core `TP8` single-read Attention + `744`-chunk `Panel32` dynamic FFN work-stealing
+  - Pillar 3 (`d3_loadbal`):  Full 8-core `TP8` single-read Attention + 40-chunk tail `Panel32` dynamic FFN work-stealing
   - Pillar 4 (`d4_cache`):    `M=128` weight-panel stationary multi-tile L2 reuse (`ace.weight_stationary_m`)
 """
 from __future__ import annotations
@@ -663,6 +663,7 @@ def _emit_p94_headers(
         "#define ACE_PLAN_EPOCH_STAGED_KV 1",
         f"#define ACE_PLAN_DECODE_COMMANDS_PER_LAYER {len(commands)}",
         "#define ACE_PLAN_CHUNK_M 64",
+        "#define ACE_PLAN_DEFAULT_QOS ACE_MS_POLICY_FIXED_QOS0",
         f"#define ACE_PLAN_LAYERS {cfg['num_hidden_layers']}",
         f'#define ACE_PLAN_TARGET_CACHE_POLICY "{cache_pol}"',
         f'#define ACE_PLAN_STREAMING_BYPASS_REGION "{bypass_reg}"',
@@ -680,7 +681,7 @@ def _emit_p94_headers(
         f"    .qos1_host_turn_ns = {int(rates['qos1_host_turn_ns'])}u,",
         f"    .decode_1l_base_us = {rates['decode_1l_base_us']:.3f},",
         f"    .decode_1l_kv_us_per_tok = {rates['decode_1l_kv_us_per_tok']:.6f},",
-        f"    .decode_cmds_per_layer = {len(commands)}u,",
+        f"    .decode_cmds_per_layer = {7 + 4 * int(cfg['num_key_value_heads'])}u,",
         f"    .num_buckets = {min(4, len(ms_buckets))}u,",
         "    .buckets = {",
         *bucket_c_inits,

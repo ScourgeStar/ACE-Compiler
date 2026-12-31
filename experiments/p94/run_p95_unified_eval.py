@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -54,8 +55,118 @@ LOCKED_P95_SE_ARGS = [
 ]
 
 
+WINDOWS = [
+    ("W1_4P28D_M13", 13, 64, 24, 4, 28),
+    ("W2_4P28D_M32", 32, 128, 24, 4, 28),
+    ("W3_4P28D_M64", 64, 128, 24, 4, 28),
+    ("W4_4P14D_M64", 64, 128, 24, 4, 14),
+]
+POLICIES = [
+    ("Fixed_QoS0", "cross_qos0"),
+    ("Fixed_QoS1", "cross_qos1"),
+    ("Dynamic_Makespan", "cross_dyn"),
+]
+
+
 def _sha256(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _read_cases(work_dir: Path, stage: str) -> list[dict]:
+    """Bind the expected workload and policy to the immutable case index."""
+    cases = json.loads((work_dir / f"{stage}_cases.json").read_text(encoding="utf-8"))
+    if stage == "calib":
+        expected = [(f"calib_1P7D_M32_{label}", mode, 32, 128, 24, 1, 7, None, None)
+                    for label, mode in (("serial", "serial0"), ("qos0", "cross_qos0"),
+                                        ("qos1", "cross_qos1"))]
+    else:
+        expected = [(f"{w}_{p}", mode, m, pos, first, pc, dc, w, p)
+                    for w, m, pos, first, pc, dc in WINDOWS for p, mode in POLICIES]
+    if len(cases) != len(expected):
+        raise ValueError(f"Expected {len(expected)} distinct indexed {stage} cases")
+    if stage == "eval":
+        frozen = json.loads((work_dir / "p95_calibration_frozen.json").read_text(encoding="utf-8"))
+    for i, (case, values) in enumerate(zip(cases, expected)):
+        name, mode, m, pos, first, pc, dc, window, policy = values
+        args = [mode, str(m), "2", "1536", str(pos), "8", "1", "fused", "1", str(WIN),
+                "0", str(first), str(pc), str(dc), "1024,1536"]
+        want = dict(index=i, name=name, mode=mode, rows=m, pos=pos, p_count=pc, d_count=dc,
+                    guest_args=args, guest_sha256=cases[0]["guest_sha256"])
+        if stage == "eval":
+            want.update(window=window, policy=policy, p_begin=first,
+                        guest_sha256=frozen["frozen_guest_sha256"],
+                        gem5_sha256=frozen["frozen_gem5_sha256"],
+                        se_script_sha256=frozen["frozen_se_script_sha256"])
+        if any(case.get(key) != val for key, val in want.items()):
+            raise ValueError(f"Unexpected workload, policy or binary lock for {stage} case {i}")
+    return cases
+
+
+def _launch_case(work_dir: Path, gem5_bin: Path, stage: str, case: dict) -> tuple[Path, float]:
+    """Lock actual inputs before launch. Never reuse a completed run directory."""
+    bundle = work_dir / ("bundle_init" if stage == "calib" else "bundle_frozen")
+    info = verify_p95_launch_args(bundle, LOCKED_P95_SE_ARGS)
+    guest = bundle / "ace-p94-gem5"
+    if Path(case["guest"]).resolve() != guest.resolve() or case["guest_sha256"] != info["guest_sha256"]:
+        raise ValueError(f"Wrong guest for {case['name']}")
+    se = ROOT / "sim/se_ace_pim.py"
+    lock = {"guest_sha256": info["guest_sha256"], "gem5_sha256": _sha256(gem5_bin),
+            "se_script_sha256": _sha256(se), "plan_sha256": info["plan_sha256"],
+            "case": case, "se_args": LOCKED_P95_SE_ARGS}
+    if stage == "eval":
+        for key in ("gem5_sha256", "se_script_sha256"):
+            if case[key] != lock[key]:
+                raise ValueError(f"Changed {key} for {case['name']}")
+    d = work_dir / f"{stage}_runs" / f"{case['index']:02d}_{case['name']}"
+    d.mkdir(parents=True, exist_ok=True)
+    if any((d / n).exists() for n in ("summary.json", "parsed.json", "launch.json", "run.log")):
+        raise FileExistsError(f"Refusing to overwrite {d}, use a fresh work directory")
+    with (d / "launch.json").open("x", encoding="utf-8") as out:
+        json.dump(lock, out, indent=2)
+    cmd = [str(gem5_bin), "-d", str(d), str(se), *LOCKED_P95_SE_ARGS,
+           case["guest"], *case["guest_args"]]
+    t0 = time.monotonic()
+    with (d / "run.log").open("x", encoding="utf-8") as logf:
+        subprocess.run(cmd, check=True, stdout=logf, stderr=subprocess.STDOUT)
+    wall_s = round(time.monotonic() - t0, 2)
+    _verify_run(bundle, d, case)
+    return d, wall_s
+
+
+def _verify_run(bundle: Path, d: Path, case: dict) -> dict:
+    result = verify_p95_gem5_run(bundle, d)
+    # Gem5 prints one command here. No command from a log is executed.
+    lines = (d / "run.log").read_text(encoding="utf-8", errors="replace").splitlines()
+    commands = [shlex.split(line[len("command line: "):]) for line in lines if line.startswith("command line: ")]
+    want = [*LOCKED_P95_SE_ARGS, case["guest"], *case["guest_args"]]
+    if len(commands) != 1 or commands[0][4:] != want:
+        raise ValueError(f"Unexpected launch command for {d.name}")
+    p = d / "launch.json"
+    if p.is_file() or case.get("launch_version"):
+        lock = json.loads(p.read_text(encoding="utf-8"))
+        if (lock["case"] != case or lock["guest_sha256"] != result["guest_sha256"] or
+                lock["plan_sha256"] != result["plan_sha256"] or lock["se_args"] != LOCKED_P95_SE_ARGS or
+                any(k in case and lock[k] != case[k] for k in ("gem5_sha256", "se_script_sha256"))):
+            raise ValueError(f"Launch identity changed for {d.name}")
+    prev = d / "parsed.json"
+    if prev.exists():
+        parsed = json.loads(prev.read_text(encoding="utf-8"))
+        for key in ("guest_sha256", "gem5_sha256", "se_script_sha256", "name", "index", "policy"):
+            if key in parsed and key in case and parsed[key] != case[key]:
+                raise ValueError(f"Stale {key} in {prev}")
+    sm = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    g = json.loads(next(line[12:] for line in (d / "guest.bin").read_text().splitlines()
+                        if line.startswith("ACE_TP_JSON ")))
+    expected = {"serial0": -1, "cross_qos0": 0, "cross_qos1": 1, "cross_dyn": 2}[case["mode"]]
+    if g["qos_policy"] != expected:
+        raise ValueError(f"Observed policy differs from requested policy for {d.name}")
+    if expected in (0, 1) and g[f"qos{expected}_layers"] != case["p_count"]:
+        raise ValueError(f"Incorrect fixed policy layer count for {d.name}")
+    tickets = case["d_count"] * 23
+    if not (sm["ring_counters"]["pimRingCommands"] == sm["detail_counters"]["pimDetailedCommands"]
+            == g["commands"] == tickets):
+        raise ValueError(f"Physical Decode ticket count mismatch for {d.name}")
+    return result
 
 
 def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
@@ -140,6 +251,8 @@ def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
 
 def verify_p0_and_p1a(work_dir: Path, ace_opt: Path, sde64: str, workers: int) -> dict:
     """Run unit tests + P1-A 2x2 replay + P0 SDE forced-transfer byte-exact verification."""
+    if any((work_dir / x).exists() for x in ("calib_cases.json", "calib_runs", "eval_cases.json", "eval_runs")):
+        raise FileExistsError("Refusing to rebuild a measured bundle, use a fresh work directory")
     work_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Run framework unit tests (including 256-mask C ownership & ace-opt 2x2 M=64 replay)
@@ -264,6 +377,8 @@ def verify_p0_and_p1a(work_dir: Path, ace_opt: Path, sde64: str, workers: int) -
 
 def prepare_1p7d_calibration(work_dir: Path) -> list[dict]:
     """Prepare 3 out-of-sample 1P7D M=32 probes on locked hardware to calibrate (rp, rd) for QoS0 & QoS1."""
+    if (work_dir / "calib_cases.json").exists() or (work_dir / "calib_runs").exists():
+        raise FileExistsError("Calibration exists, use a fresh work directory")
     verify_p95_launch_args(work_dir / "bundle_init", LOCKED_P95_SE_ARGS)
     guest = str(work_dir / "bundle_init" / "ace-p94-gem5")
     probes = []
@@ -274,6 +389,7 @@ def prepare_1p7d_calibration(work_dir: Path) -> list[dict]:
     )):
         probes.append({
             "index": idx,
+            "launch_version": 1,
             "name": name,
             "mode": mode,
             "rows": 32,
@@ -292,23 +408,11 @@ def prepare_1p7d_calibration(work_dir: Path) -> list[dict]:
 
 
 def run_calib_case(work_dir: Path, gem5_bin: Path, index: int) -> dict:
-    probes = json.loads((work_dir / "calib_cases.json").read_text(encoding="utf-8"))
+    probes = _read_cases(work_dir, "calib")
     case = probes[index]
-    if _sha256(Path(case["guest"])) != case["guest_sha256"]:
-        raise RuntimeError("Guest binary hash changed before calibration run!")
-    rdir = work_dir / "calib_runs" / f"{index:02d}_{case['name']}"
-    rdir.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        str(gem5_bin), "-d", str(rdir),
-        str(ROOT / "sim/se_ace_pim.py"),
-        *LOCKED_P95_SE_ARGS,
-        case["guest"], *case["guest_args"],
-    ]
-    t0 = time.monotonic()
-    with (rdir / "run.log").open("w", encoding="utf-8") as logf:
-        subprocess.run(cmd, check=True, stdout=logf, stderr=subprocess.STDOUT)
+    rdir, wall_s = _launch_case(work_dir, gem5_bin, "calib", case)
     parsed = _parse_o3_dir(rdir, case["p_count"])
-    parsed["wall_s"] = round(time.monotonic() - t0, 2)
+    parsed["wall_s"] = wall_s
     parsed["name"] = case["name"]
     (rdir / "parsed.json").write_text(json.dumps(parsed, indent=2) + "\n", encoding="utf-8")
     print(f"[CALIB-DONE] {case['name']} roi={parsed['roi_ms']} ms "
@@ -320,10 +424,11 @@ def finalize_calibration_and_prepare_eval(
     work_dir: Path, ace_opt: Path, gem5_bin: Path, workers: int
 ) -> dict:
     """Derive frozen out-of-sample (rp, rd) from 1P7D probes, build frozen P95 binary, and emit 12 eval cases."""
-    probes = json.loads((work_dir / "calib_cases.json").read_text(encoding="utf-8"))
+    probes = _read_cases(work_dir, "calib")
     by_name = {}
     for case in probes:
         rdir = work_dir / "calib_runs" / f"{case['index']:02d}_{case['name']}"
+        _verify_run(work_dir / "bundle_init", rdir, case)
         by_name[case["name"]] = _parse_o3_dir(rdir, case["p_count"])
 
     ser = by_name["calib_1P7D_M32_serial"]
@@ -365,6 +470,8 @@ def finalize_calibration_and_prepare_eval(
         "decode_1l_kv_us_per_tok": kv_us_per_tok,
     }
 
+    if (work_dir / "eval_cases.json").exists() or (work_dir / "eval_runs").exists():
+        raise FileExistsError("Frozen evaluation exists, use a fresh work directory")
     frozen_dir = work_dir / "bundle_frozen"
     manifest = build_p94_variant(
         frozen_dir,
@@ -386,22 +493,12 @@ def finalize_calibration_and_prepare_eval(
     gem5_sha = _sha256(gem5_bin)
     se_sha = _sha256(ROOT / "sim/se_ace_pim.py")
 
-    windows = [
-        ("W1_4P28D_M13", 13, 64, 24, 4, 28),
-        ("W2_4P28D_M32", 32, 128, 24, 4, 28),
-        ("W3_4P28D_M64", 64, 128, 24, 4, 28),
-        ("W4_4P14D_M64", 64, 128, 24, 4, 14),
-    ]
-    policies = [
-        ("Fixed_QoS0", "cross_qos0"),
-        ("Fixed_QoS1", "cross_qos1"),
-        ("Dynamic_Makespan", "cross_dyn"),
-    ]
     eval_cases = []
-    for wname, rows, pos, p_beg, p_cnt, d_cnt in windows:
-        for pname, mode in policies:
+    for wname, rows, pos, p_beg, p_cnt, d_cnt in WINDOWS:
+        for pname, mode in POLICIES:
             eval_cases.append({
                 "index": len(eval_cases),
+                "launch_version": 1,
                 "window": wname,
                 "policy": pname,
                 "name": f"{wname}_{pname}",
@@ -423,6 +520,7 @@ def finalize_calibration_and_prepare_eval(
 
     calib_summary = {
         "calibration_source": "1P7D_M32_pos128_out_of_sample_only",
+        "calibration_guest_sha256": probes[0]["guest_sha256"],
         "serial_probe": ser,
         "qos0_probe": q0,
         "qos1_probe": q1,
@@ -444,29 +542,11 @@ def finalize_calibration_and_prepare_eval(
 
 
 def run_eval_case(work_dir: Path, gem5_bin: Path, index: int) -> dict:
-    cases = json.loads((work_dir / "eval_cases.json").read_text(encoding="utf-8"))
+    cases = _read_cases(work_dir, "eval")
     case = cases[index]
-    # Strict pre-launch SHA-256 lock verification (as required by Astra's audit standard!)
-    if _sha256(Path(case["guest"])) != case["guest_sha256"]:
-        raise RuntimeError(f"Guest SHA-256 mismatch before {case['name']}")
-    if _sha256(gem5_bin) != case["gem5_sha256"]:
-        raise RuntimeError(f"gem5.fast SHA-256 mismatch before {case['name']}")
-    if _sha256(ROOT / "sim/se_ace_pim.py") != case["se_script_sha256"]:
-        raise RuntimeError(f"se_ace_pim.py SHA-256 mismatch before {case['name']}")
-
-    rdir = work_dir / "eval_runs" / f"{index:02d}_{case['name']}"
-    rdir.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        str(gem5_bin), "-d", str(rdir),
-        str(ROOT / "sim/se_ace_pim.py"),
-        *LOCKED_P95_SE_ARGS,
-        case["guest"], *case["guest_args"],
-    ]
-    t0 = time.monotonic()
-    with (rdir / "run.log").open("w", encoding="utf-8") as logf:
-        subprocess.run(cmd, check=True, stdout=logf, stderr=subprocess.STDOUT)
+    rdir, wall_s = _launch_case(work_dir, gem5_bin, "eval", case)
     parsed = _parse_o3_dir(rdir, case["p_count"])
-    parsed["wall_s"] = round(time.monotonic() - t0, 2)
+    parsed["wall_s"] = wall_s
     for k in ("index", "window", "policy", "name", "mode", "rows", "pos",
               "p_count", "d_count", "guest_sha256", "gem5_sha256", "se_script_sha256"):
         parsed[k] = case[k]
@@ -479,12 +559,11 @@ def run_eval_case(work_dir: Path, gem5_bin: Path, index: int) -> dict:
 
 
 def collect_eval(work_dir: Path) -> dict:
-    cases = json.loads((work_dir / "eval_cases.json").read_text(encoding="utf-8"))
+    check_frozen_runs(work_dir)
+    cases = _read_cases(work_dir, "eval")
     results = []
     for case in cases:
         rdir = work_dir / "eval_runs" / f"{case['index']:02d}_{case['name']}"
-        if not (rdir / "summary.json").is_file():
-            continue
         prev_wall = 0.0
         if (rdir / "parsed.json").is_file():
             prev_wall = float(json.loads((rdir / "parsed.json").read_text()).get("wall_s", 0.0))
@@ -493,7 +572,6 @@ def collect_eval(work_dir: Path) -> dict:
         for k in ("index", "window", "policy", "name", "mode", "rows", "pos",
                   "p_count", "d_count", "guest_sha256", "gem5_sha256", "se_script_sha256"):
             parsed[k] = case[k]
-        (rdir / "parsed.json").write_text(json.dumps(parsed, indent=2) + "\n", encoding="utf-8")
         results.append(parsed)
 
     by_win: dict[str, dict[str, dict]] = {}
@@ -581,16 +659,22 @@ def collect_eval(work_dir: Path) -> dict:
 def check_frozen_runs(work_dir: Path) -> dict:
     """Read-only compatibility verification of all frozen calibration and evaluation runs."""
     records = []
-    init_bundle = work_dir / "bundle_init"
-    frozen_bundle = work_dir / "bundle_frozen"
-    if (work_dir / "calib_runs").is_dir() and init_bundle.is_dir():
-        for rdir in sorted((work_dir / "calib_runs").iterdir()):
-            if (rdir / "summary.json").is_file():
-                records.append(verify_p95_gem5_run(init_bundle, rdir))
-    if (work_dir / "eval_runs").is_dir() and frozen_bundle.is_dir():
-        for rdir in sorted((work_dir / "eval_runs").iterdir()):
-            if (rdir / "summary.json").is_file():
-                records.append(verify_p95_gem5_run(frozen_bundle, rdir))
+    for stage, bundle in (("calib", "bundle_init"), ("eval", "bundle_frozen")):
+        cases = _read_cases(work_dir, stage)
+        root = work_dir / f"{stage}_runs"
+        names = {f"{c['index']:02d}_{c['name']}" for c in cases}
+        realized = {p.parent.name for p in root.glob("*/summary.json")}
+        if realized != names:
+            raise ValueError(f"{stage} runs missing={sorted(names-realized)}, extra={sorted(realized-names)}")
+        for case in cases:
+            name = f"{case['index']:02d}_{case['name']}"
+            records.append(_verify_run(work_dir / bundle, root / name, case))
+    freeze = json.loads((work_dir / "p95_calibration_frozen.json").read_text(encoding="utf-8"))
+    if ("calibration_guest_sha256" in freeze and
+            freeze["calibration_guest_sha256"] != records[0]["guest_sha256"]):
+        raise ValueError("Calibration guest changed")
+    if freeze["compiler_plan_sha256"] != records[-1]["plan_sha256"]:
+        raise ValueError("Frozen plan digest changed")
     report = {
         "checked_runs": len(records),
         "all_matched": all(r["match"] for r in records),

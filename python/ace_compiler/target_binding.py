@@ -12,6 +12,9 @@ Binds and cross-checks four layers of the ACE–PIM co-optimization contract:
 
 CLI usage:
   python -m ace_compiler.target_binding BUNDLE_DIR [GEM5_RUN_DIR]
+
+Run verification uses the original calib_runs/ or eval_runs/ directory
+and the corresponding *_cases.json. A bundle alone verifies its own files.
 """
 from __future__ import annotations
 
@@ -57,9 +60,9 @@ def verify_p95_bundle_contract(bundle_dir: Path) -> dict:
         ("ace-p94-host", "host_sha256"),
     ):
         bin_path = bundle_dir / bin_name
-        if bin_path.is_file() and sha_key in manifest:
-            if _file_sha256(bin_path) != manifest[sha_key]:
-                raise ValueError(f"{bin_name} SHA-256 does not match p94_manifest.json")
+        if sha_key == "gem5_sha256" or sha_key in manifest or bin_path.exists():
+            if not bin_path.is_file() or _file_sha256(bin_path) != manifest.get(sha_key):
+                raise ValueError(f"{bin_name} missing or SHA-256 does not match p94_manifest.json")
 
     target = plan["target"]
     variants = plan["prefill"]["tensor_variants"]
@@ -162,9 +165,18 @@ def verify_p95_gem5_run(bundle_dir: Path, run_dir: Path) -> dict:
     rec = _load_json(bundle_dir / "unified_compiler_receipt.json")
     manifest = _load_json(bundle_dir / "p94_manifest.json")
 
-    guest_elf = bundle_dir / "ace-p94-gem5"
-    if not guest_elf.is_file() or _file_sha256(guest_elf) != manifest["gem5_sha256"]:
-        raise ValueError("Guest binary ace-p94-gem5 missing or does not match p94_manifest.json")
+    # The same compiler plan can produce different guest executables. Match
+    # against the pre-launch case, independently of the proposed bundle.
+    stage = {"calib_runs": "calib", "eval_runs": "eval"}.get(run_dir.parent.name)
+    if stage is None:
+        raise ValueError("Expected original calib_runs/ or eval_runs/ path and case list")
+    cases = _load_json(run_dir.parent.parent / f"{stage}_cases.json")
+    matches = [c for c in cases if f"{c['index']:02d}_{c['name']}" == run_dir.name]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one recorded case for {run_dir.name}")
+    case = matches[0]
+    if case["guest_sha256"] != manifest["gem5_sha256"]:
+        raise ValueError(f"Case guest SHA-256 mismatch for {run_dir.name}")
 
     sm = _load_json(run_dir / "summary.json")
     ini: dict[str, dict[str, str]] = {}
@@ -188,6 +200,14 @@ def verify_p95_gem5_run(bundle_dir: Path, run_dir: Path) -> dict:
         if actual != want:
             errors.append(f"{name}: {actual!r} != {want!r}")
 
+    # Only compare recorded paths to each other. Moving the entire archive
+    # is safe, since the supplied ELF is checked by content.
+    expect("executable", {s["executable"] for s in ini.values() if "executable" in s},
+           {case["guest"]})
+    expect("command", {s["cmd"] for s in ini.values() if "cmd" in s},
+           {" ".join([case["guest"], *case["guest_args"]])})
+    expect("guest arguments", sm.get("guest_args"), case["guest_args"])
+    expect("policy mode", guest.get("raw_mode"), case["guest_args"][0])
     expect("paired_gqa_tp8", variants.get("paired_gqa_tp8"), True)
     expect("TP", guest.get("tp"), variants["tp_attn"])
     expect("FFN TP", guest.get("ffn_tp"), variants["tp_ffn"])

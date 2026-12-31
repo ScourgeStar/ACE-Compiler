@@ -553,9 +553,9 @@ int main(void) {
             )
             with tempfile.TemporaryDirectory() as td:
                 bdir = Path(td) / "bundle"
-                rdir = Path(td) / "run"
+                rdir = Path(td) / "eval_runs" / "00_test"
                 bdir.mkdir()
-                rdir.mkdir()
+                rdir.mkdir(parents=True)
                 elf_bytes = b"\x7fELF-mock-p95-" + pol.encode()
                 (bdir / "ace-p94-gem5").write_bytes(elf_bytes)
                 elf_sha = hashlib.sha256(elf_bytes).hexdigest()
@@ -584,12 +584,19 @@ int main(void) {
                 with self.assertRaises(ValueError):
                     verify_p95_launch_args(bdir, [*se_args, "--pim-rank-stagger"])
 
+                recorded = dict(index=0, name="test", guest="/old/ace-p94-gem5",
+                                guest_args=["cross_qos0"], guest_sha256=elf_sha)
+                case_path = Path(td) / "eval_cases.json"
+                case_path.write_text(json.dumps([recorded]), encoding="utf-8")
                 (rdir / "summary.json").write_text(json.dumps({
+                    "guest_args": ["cross_qos0"],
                     "addressed_pim": True, "num_cores": 9, "private_l2": True,
                     "placement": "shared_ddr",
                     "pim_window_pa": 18 << 30, "pim_window_bytes": 14 << 30,
                 }), encoding="utf-8")
-                ini_lines = ["[board.cache_hierarchy.pim_doorbell]", "type=AcePimDoorbell"]
+                ini_lines = ["[board.process]", "executable=/old/ace-p94-gem5",
+                             "cmd=/old/ace-p94-gem5 cross_qos0",
+                             "[board.cache_hierarchy.pim_doorbell]", "type=AcePimDoorbell"]
                 for ch in range(4):
                     ini_lines += [
                         f"[board.memory.mem_ctrl{ch}.dram]",
@@ -607,7 +614,7 @@ int main(void) {
                 (rdir / "config.ini").write_text("\n".join(ini_lines) + "\n", encoding="utf-8")
                 (rdir / "guest.bin").write_text(
                     "ACE_TP_JSON " + json.dumps({
-                        "tp": 8, "ffn_tp": 8, "tp8_single_read": 1,
+                        "tp": 8, "ffn_tp": 8, "tp8_single_read": 1, "raw_mode": "cross_qos0",
                         "target_cache_policy": pol, "selected_m64_ffn": m64_want,
                     }) + "\n",
                     encoding="utf-8",
@@ -615,6 +622,13 @@ int main(void) {
                 res = verify_p95_gem5_run(bdir, rdir)
                 self.assertTrue(res["match"])
                 self.assertEqual(res["m64"], m64_want)
+
+                for change in (dict(guest_sha256="0" * 64), dict(guest_args=["cross_dyn"]),
+                               dict(guest="/other/ace-p94-gem5")):
+                    case_path.write_text(json.dumps([dict(recorded, **change)]), encoding="utf-8")
+                    with self.subTest(change=change), self.assertRaises(ValueError):
+                        verify_p95_gem5_run(bdir, rdir)
+                case_path.write_text(json.dumps([recorded]), encoding="utf-8")
 
                 # Tampering with cache replacement policy in config.ini MUST fail!
                 bad_rp = "LRURP" if rp_type == "BRRIPRP" else "BRRIPRP"

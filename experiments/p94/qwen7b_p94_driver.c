@@ -11,7 +11,7 @@
  *   2) gem5 O3 Timing & Full-8-Core Co-Execution Makespan Fixture (15-arg P8/P94 CLI):
  *        ace-p94-gem5 MODE M B S_KV POS_OFFSET P_THREADS D_THREAD fused 1 WIN PHASE P_BEG P_CNT D_CNT KV_CSV
  *      Supports M in [1..128], full 8-core TP8 single-read Attention + Folded-Zigzag,
- *      744-chunk lock-free dynamic FFN work-stealing with 0x98 PIM rank telemetry,
+ *      40-chunk dynamic FFN tail work-stealing with 0x98 PIM rank telemetry,
  *      and M=128 weight-panel stationary multi-tile L2 reuse.
  */
 #define _POSIX_C_SOURCE 200112L
@@ -839,9 +839,14 @@ int main(int argc, char **argv) {
     else if (!strcmp(raw_mode, "deconly")) mode = "decode";
     else if (!strcmp(raw_mode, "serial0")) mode = "serial";
     else if (!strcmp(raw_mode, "cross00")) mode = "cross";
+    else if (!strcmp(raw_mode, "cross")) use_qos_policy = ACE_PLAN_DEFAULT_QOS;
     else if (!strcmp(raw_mode, "cross_qos0")) { mode = "cross"; use_qos_policy = ACE_MS_POLICY_FIXED_QOS0; }
     else if (!strcmp(raw_mode, "cross_qos1")) { mode = "cross"; use_qos_policy = ACE_MS_POLICY_FIXED_QOS1; }
     else if (!strcmp(raw_mode, "cross_dyn"))  { mode = "cross"; use_qos_policy = ACE_MS_POLICY_DYNAMIC; }
+    else if (strcmp(mode, "prefill") && strcmp(mode, "decode") && strcmp(mode, "serial")) {
+        fprintf(stderr, "Invalid execution mode: %s\n", raw_mode);
+        return 2;
+    }
 
     ctx_t c = {0};
     c.cfg = qwen7b_config();
@@ -868,6 +873,11 @@ int main(int argc, char **argv) {
     c.p_begin = parse_u32(argv[12], c.l);
     unsigned p_count = parse_u32(argv[13], c.l - c.p_begin);
     unsigned d_count = parse_u32(argv[14], c.l);
+    if (c.p_threads != 8 || (!strcmp(mode, "cross") && !c.d_thread) ||
+        !c.chunk_m || !c.b_dec || !c.dec_batches || strcmp(ao, "fused")) {
+        fprintf(stderr, "Expected an 8-worker fused P95 window and a dedicated cross Decode worker\n");
+        return 2;
+    }
     c.p_end = c.p_begin + p_count;
     unsigned dec_l0 = 0u, dec_l1 = d_count;
     /* Allow parallel_o3_sim.py layer-window sharding when d_count < c.l */
@@ -1023,7 +1033,7 @@ int main(int argc, char **argv) {
     /* ace_advance_decode_batch issues seven batched projections, plus
      * one GQA_QK and one GQA_PV per request and KV head. 0xB0 reports
      * completed physical ring tickets, not entries in the logical program. */
-    const uint64_t ring_per_layer = 7ULL + 2ULL * c.b_dec * c.cfg.num_kv_heads;
+    const uint64_t ring_per_layer = ace_makespan_ring_tickets(c.b_dec, c.cfg.num_kv_heads);
     const uint64_t total_pim_cmds = (uint64_t)d_total_layers * ring_per_layer;
 
     ace_m5_work_begin();

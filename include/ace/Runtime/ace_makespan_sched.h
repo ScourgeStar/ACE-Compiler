@@ -41,7 +41,7 @@ typedef struct {
     uint32_t qos1_host_turn_ns;      /* e.g. 200 ns */
     double decode_1l_base_us;        /* 1L PIM Decode weight+command base us per micro-batch */
     double decode_1l_kv_us_per_tok;  /* 1L PIM Decode KV scan + host softmax us per kv_sum token */
-    uint32_t decode_cmds_per_layer;  /* 23 addressed PIM commands per micro-batch layer */
+    uint32_t decode_cmds_per_layer;  /* Physical ring tickets at the B=2 reference batch. */
     uint32_t num_buckets;
     ace_makespan_bucket_profile_t buckets[4]; /* M16, M32, M64, optional M128 */
 } ace_makespan_compiler_catalog_t;
@@ -57,6 +57,13 @@ typedef struct {
     uint32_t chosen_qos;
     double est_rem_makespan_us;
 } ace_makespan_layer_decision_t;
+
+/* One ticket per batched projection and two per request and KV head.
+ * This is independent of the unbatched logical Decode program length. */
+static inline uint64_t
+ace_makespan_ring_tickets(uint32_t batch, uint32_t kv_heads) {
+    return 7ULL + 2ULL * batch * kv_heads;
+}
 
 static inline const ace_makespan_bucket_profile_t *
 ace_makespan_find_bucket(const ace_makespan_compiler_catalog_t *cat, uint32_t rows) {
