@@ -1,0 +1,63 @@
+{
+  "synthetic_weights": true,
+  "hidden_size": 3584,
+  "layers": 1,
+  "ffn_size": 18944,
+  "vocab_size": 128,
+  "manifest_sha256": "051eb26a03d2aef6d2412764b33530ba9bf3aa0187bf634250a4512128c7663c",
+  "kernel_objects_match_frozen": true,
+  "forced": {
+    "engine": "sde",
+    "actual_sha256": "3a491bce7e5d898bcaae7c882fec29a92c95840cf86bdfe065f4602d74dff018",
+    "reference": {
+      "atol": 0.01,
+      "max_abs_logits": 0.008110880851745605,
+      "max_abs_kv": 0.00390625,
+      "greedy_match": true,
+      "tensor_parallel": 8,
+      "ffn_tensor_parallel": 8
+    },
+    "unsplit_reference": {
+      "atol": 0.01,
+      "max_abs_logits": 0.008110880851745605,
+      "max_abs_kv": 0.00390625,
+      "greedy_match": true,
+      "passed": true
+    },
+    "split_layers": 2,
+    "transfers": 10,
+    "physical_tickets": 15,
+    "counters_checked": false,
+    "graph_events": 144,
+    "matrix_op": 14565376,
+    "matrix_mov": 1293456,
+    "reductions": [
+      {
+        "request_id": 1,
+        "prompt_rows": 5,
+        "kv_elements": 6144,
+        "tokens_match_both": true,
+        "tp8_max_abs_logits": 0.008110880851745605,
+        "tp8_max_abs_kv": 0.00390625,
+        "unsplit_max_abs_logits": 0.008110880851745605,
+        "unsplit_max_abs_kv": 0.00390625,
+        "references_max_abs_kv": 0.0,
+        "outside_unsplit_atol": 0,
+        "outside_equal_to_tp8": 0
+      },
+      {
+        "request_id": 2,
+        "prompt_rows": 13,
+        "kv_elements": 13312,
+        "tokens_match_both": true,
+        "tp8_max_abs_logits": 0.0078965425491333,
+        "tp8_max_abs_kv": 0.00390625,
+        "unsplit_max_abs_logits": 0.007944464683532715,
+        "unsplit_max_abs_kv": 0.00390625,
+        "references_max_abs_kv": 0.0,
+        "outside_unsplit_atol": 0,
+        "outside_equal_to_tp8": 0
+      }
+    ]
+  }
+}
