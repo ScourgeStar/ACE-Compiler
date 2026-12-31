@@ -214,9 +214,12 @@ static void attention_tp8_single_read(const ace_tensor_job_t *job, int phase, un
     const float *k_s0 = job->ws->k_fp32 + (size_t)(2u * g) * (size_t)M * (size_t)kv_shard;
     const float *k_s1 = job->ws->k_fp32 + (size_t)(2u * g + 1u) * (size_t)M * (size_t)kv_shard;
 
-    /* Reuse idle FFN workspaces (gate_fp32 & up_fp32, each M * 18944 floats) as group buffers */
+    /* QKV has joined all eight workers, so V scratch is dead. Keep K here:
+     * another pair may already be packing O into up_fp32 while this pair
+     * still writes K. Pair-local barriers cannot protect overlapping views. */
+    if (cfg->intermediate_size < D || !job->ws->v_scratch_fp32) abort();
     float *q_grp = job->ws->gate_fp32 + (size_t)g * (size_t)M * (size_t)q_grp_w;
-    float *k_grp = job->ws->up_fp32 + (size_t)g * (size_t)M * (size_t)kv_grp_w;
+    float *k_grp = job->ws->v_scratch_fp32 + (size_t)g * (size_t)M * (size_t)kv_grp_w;
     for (int r = r_beg; r < r_beg + r_cnt; ++r) {
         memcpy(q_grp + (size_t)r * (size_t)q_grp_w,
                q_s0 + (size_t)r * (size_t)q_shard, (size_t)q_shard * sizeof(float));
@@ -431,8 +434,8 @@ static void ffn(const ace_tensor_job_t *job, unsigned tid, int rank, int r0, flo
      *   - Queries AcePimDoorbell[0x98] real-time per-rank PIM busy telemetry:
      *     * When no PIM ranks are busy (telem == 0, e.g., Solo Prefill or post-Decode layers),
      *       falls straight through to 1-shot `gate_up_swiglu_fused` (ZERO repack overhead!).
-     *     * When PIM ranks are active (telem != 0), executes 86.5% local bulk in 4 coarse
-     *       512-col strips (`gate_up_swiglu_c512`) and dynamically steals the 13.5% fine
+     *     * When PIM ranks are active (telem != 0), executes 86.5% local bulk in one
+     *       2048-column call (`gate_up_swiglu_c512`) and dynamically steals the 13.5% fine
      *       64-col tail chunks (`5 * 8 = 40` chunks) from PIM-stalled straggler shards! */
     if (job->dynamic_ffn_steal && job_ffn_groups(job) == 1 && ftp == 8 &&
         fk->gate_up_swiglu_c64 && (width % 64) == 0 &&

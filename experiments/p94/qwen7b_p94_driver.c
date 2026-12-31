@@ -111,6 +111,7 @@ typedef struct {
     _Alignas(64) volatile unsigned dyn_dn_cursor[8];
     _Alignas(64) volatile unsigned dyn_stolen_gu;
     _Alignas(64) volatile unsigned dyn_stolen_dn;
+    unsigned split_ffn_layers;  /* counted at dispatch, independent of successful steals */
 
     unsigned p_threads;
     int d_thread;
@@ -227,8 +228,10 @@ static uint64_t dispatch_timed(ctx_t *c, unsigned threads, int phase) {
     uint64_t t0 = ace_hw_cur_tick();
     /* All eight workers must use the same full-vs-tail ownership protocol.
      * Publish one immutable snapshot through pre_state_a below. */
-    if (phase == ACE_TP_FFN && c->tensor.dynamic_ffn_steal)
+    if (phase == ACE_TP_FFN && c->tensor.dynamic_ffn_steal) {
         c->tensor.ffn_start_telemetry = ace_pim_get_rank_telemetry();
+        c->split_ffn_layers += c->tensor.ffn_start_telemetry != 0;
+    }
     unsigned act = threads - 1u;
     unsigned all_w = c->pre_workers;
     c->pre_active = act;
@@ -1150,7 +1153,7 @@ int main(int argc, char **argv) {
            "\"gate_wait_us\":%.3f,\"norm_us\":%.3f,\"qkv_us\":%.3f,\"attn_o_us\":%.3f,"
            "\"reduce_o_us\":%.3f,\"ffn_us\":%.3f,\"reduce_down_us\":%.3f,"
            "\"barrier_us\":%.3f,\"prefill_us\":%.3f,\"decode_us\":%.3f,"
-           "\"stolen_gu\":%u,\"stolen_dn\":%u,"
+           "\"stolen_gu\":%u,\"stolen_dn\":%u,\"split_ffn_layers\":%u,"
            "\"prefill_ovlp_ticks\":%" PRIu64 ",\"commands\":%" PRIu64 "}\n",
            mode, raw_mode, c.chunk_m, m_max, c.b_dec, c.s_kv, c.pos_offset, c.p_threads, c.d_thread, ao,
            ACE_P94_TP, ACE_P94_FFN_TP, ACE_P94_TP8_SINGLE_READ, ACE_P94_DYNAMIC_FFN_STEAL,
@@ -1161,7 +1164,7 @@ int main(int argc, char **argv) {
            c.prof.norm_ticks / 1e6, c.prof.qkv_ticks / 1e6, c.prof.attn_o_ticks / 1e6,
            c.prof.reduce_o_ticks / 1e6, c.prof.ffn_ticks / 1e6, c.prof.reduce_down_ticks / 1e6,
            c.prof.barrier_wait_ticks / 1e6, c.prof.total_prefill_ticks / 1e6,
-           c.prof.decode_ticks / 1e6, c.dyn_stolen_gu, c.dyn_stolen_dn,
+           c.prof.decode_ticks / 1e6, c.dyn_stolen_gu, c.dyn_stolen_dn, c.split_ffn_layers,
            ovlp, c.dev.completed);
     fflush(stdout);
     return 0;

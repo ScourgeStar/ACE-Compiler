@@ -166,6 +166,21 @@ def _verify_run(bundle: Path, d: Path, case: dict) -> dict:
     if not (sm["ring_counters"]["pimRingCommands"] == sm["detail_counters"]["pimDetailedCommands"]
             == g["commands"] == tickets):
         raise ValueError(f"Physical Decode ticket count mismatch for {d.name}")
+    if case.get("launch_version", 0) >= 2:
+        # Measure split dispatches directly. A split can complete with zero steals.
+        rows = 16 if case["rows"] <= 16 else 32 if case["rows"] <= 32 else 64
+        receipt = json.loads((bundle / "unified_compiler_receipt.json").read_text())
+        bucket = next(b for b in receipt["makespan_buckets"] if b["padded_m"] == rows)
+        split, layers = g.get("split_ffn_layers"), case["p_count"]
+        if (type(split) is not int or not 0 <= split <= layers or
+                not 0 <= g["stolen_gu"] <= 40 * split or g["stolen_dn"] != 0):
+            raise ValueError(f"Impossible FFN ownership counters for {d.name}")
+        moves = (layers * bucket["committed_matrix_mov_whole_1l"]
+                 + split * bucket["extra_matrix_mov_per_split_layer"])
+        ops = rows * layers * 3584 * (2 * 3584 + 2 * 512 + 3 * 18944) // 512
+        actual = _parse_o3_dir(d, layers)
+        if (actual["matrix_op"], actual["matrix_mov"]) != (ops, moves):
+            raise ValueError(f"Committed ACE instructions disagree with dispatched work for {d.name}")
     return result
 
 
@@ -236,6 +251,7 @@ def _parse_o3_dir(run_dir: Path, p_count: int) -> dict:
         "selected_m64_ffn": guest.get("selected_m64_ffn", ""),
         "stolen_gu": guest.get("stolen_gu", 0),
         "stolen_dn": guest.get("stolen_dn", 0),
+        "split_ffn_layers": guest.get("split_ffn_layers"),
         "commands": guest.get("commands", 0),
         "matrix_op": mat_op,
         "matrix_mov": mat_mov,
@@ -498,7 +514,7 @@ def finalize_calibration_and_prepare_eval(
         for pname, mode in POLICIES:
             eval_cases.append({
                 "index": len(eval_cases),
-                "launch_version": 1,
+                "launch_version": 2,
                 "window": wname,
                 "policy": pname,
                 "name": f"{wname}_{pname}",
