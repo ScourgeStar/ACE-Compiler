@@ -980,6 +980,10 @@ static int dec_worker_wait(session_t *s, uint64_t *in_flight_out) {
 /* Each generation publishes one immutable job to the active workers.
  * Inactive tail workers may skip generations, but never own a slice. */
 static void dispatch_phase(session_t *s, unsigned threads, int phase) {
+#ifdef ACE_TENSOR_PARALLEL
+    if (phase == ACE_TP_FFN && s->tensor.dynamic_ffn_steal)
+        s->tensor.ffn_start_telemetry = ace_pim_get_rank_telemetry();
+#endif
     unsigned active = threads - 1u;
     s->pre_active = active;
     atomic_store_explicit(&s->pre_done_a, 0u, memory_order_relaxed);

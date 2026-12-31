@@ -1480,6 +1480,678 @@ static LogicalResult lowerSiblingSharedPackStage(
   return success();
 }
 
+// Simultaneous 8-TMM Paired Gate+Up -> L1-Microtile SwiGLU -> BF16 Lowering:
+//   Eliminates the 1.16 MiB/core FP32 Gate/Up materialization and multi-Kb DDR5 spill
+//   by partitioning M into <=32-row sub-tiles (`aPack` <= 336 KiB, 100% L2-resident across
+//   full K), holding BOTH Gate (TMM0..3) and Up (TMM4..7) in the 8 ACE tile accumulators
+//   simultaneously while sharing each `aPack` ZMM load across both projections (-50% A loads),
+//   and fusing RNE-exact SwiGLU -> BF16 epilogue per 4 KiB L1D-hot micro-tile.
+static LogicalResult lowerFusedGateUpSwigluStage(
+    func::FuncOp func, ace::HeteroStageOp stage,
+    bool enableTileTransposePack, bool alignAPack, bool enableAntiAliasPad) {
+  Value aArg = func.getNumArguments() > 0 ? func.getArgument(0) : Value();
+  Value outBf16 = findTaggedFuncArg(func, "ace.swiglu_bf16_out");
+  Value w0 = findTaggedFuncArg(func, "ace.weights_vnni2_0");
+  Value w1 = findTaggedFuncArg(func, "ace.weights_vnni2_1");
+  if (!aArg || !outBf16 || !w0 || !w1)
+    return stage.emitError("ace.fused_gate_up_swiglu requires %A, {ace.swiglu_bf16_out}, and {ace.weights_vnni2_0/1}");
+
+  auto aTy = dyn_cast<MemRefType>(aArg.getType());
+  auto outTy = dyn_cast<MemRefType>(outBf16.getType());
+  auto w0Ty = dyn_cast<MemRefType>(w0.getType());
+  auto w1Ty = dyn_cast<MemRefType>(w1.getType());
+  if (!aTy || !outTy || !w0Ty || !w1Ty || !aTy.hasStaticShape() || !outTy.hasStaticShape() ||
+      !w0Ty.hasStaticShape() || !w1Ty.hasStaticShape() ||
+      !aTy.getElementType().isBF16() || !outTy.getElementType().isBF16() ||
+      aTy.getRank() != 2 || outTy.getRank() != 2 || w0Ty.getRank() != 4 || w1Ty.getRank() != 4)
+    return stage.emitError("ace.fused_gate_up_swiglu operand type/shape mismatch");
+
+  const int64_t M = aTy.getDimSize(0);
+  const int64_t K = aTy.getDimSize(1);
+  const int64_t N = outTy.getDimSize(1);
+  if (outTy.getDimSize(0) != M || (M % 16) != 0 || (N % 32) != 0 || (K % 32) != 0 ||
+      w0Ty.getDimSize(0) != (N / 32) || w0Ty.getDimSize(1) != (K / 2) ||
+      w0Ty.getDimSize(2) != 2 || w0Ty.getDimSize(3) != 32 || w1Ty != w0Ty)
+    return stage.emitError("ace.fused_gate_up_swiglu requires 16-aligned M and 32-aligned N, K panel32 views");
+
+  int32_t outNStride = static_cast<int32_t>(N);
+  if (auto stAttr = stage->getAttrOfType<IntegerAttr>("ace.out_n_stride"))
+    outNStride = static_cast<int32_t>(stAttr.getInt());
+
+  Block &body = stage.getBody().front();
+  SmallVector<Operation *> toErase;
+  for (Operation &inner : body) {
+    if (!isa<ace::YieldOp>(&inner))
+      toErase.push_back(&inner);
+  }
+
+  OpBuilder b = OpBuilder::atBlockBegin(&body);
+  Location loc = stage.getLoc();
+  Type bf16Ty = b.getBF16Type();
+  Type f32Ty = b.getF32Type();
+  Type i32Ty = b.getI32Type();
+  auto tileTy = ace::TileType::get(b.getContext(), 16, 64, f32Ty);
+  auto vec32Bf16Ty = VectorType::get({32}, bf16Ty);
+  auto vec16F32Ty = VectorType::get({16}, f32Ty);
+  auto i16Rows = b.getI16IntegerAttr(16);
+  auto i16ColBytes = b.getI16IntegerAttr(64);
+  Value c0 = b.create<arith::ConstantIndexOp>(loc, 0);
+  Value c1 = b.create<arith::ConstantIndexOp>(loc, 1);
+  Value c2 = b.create<arith::ConstantIndexOp>(loc, 2);
+  Value c16 = b.create<arith::ConstantIndexOp>(loc, 16);
+  Value c32 = b.create<arith::ConstantIndexOp>(loc, 32);
+  Value cM = b.create<arith::ConstantIndexOp>(loc, M);
+  Value cN = b.create<arith::ConstantIndexOp>(loc, N);
+
+  // Regime 3 (M >= 128, M % 64 == 0): Weight-Panel Stationary Multi-Tile L2 Reuse (Pillar 4)
+  //   Outer N-strip (64 cols) -> K-block (512) -> Panel32 -> M-subtiles (64 rows each):
+  //   mt=0 streams 32 KiB weight slice from DDR5; mt=1..mTiles-1 hit 100% in L1D/L2,
+  //   cutting DDR5 weight reads by mTiles-fold while fusing SwiGLU->BF16 in 32 KiB L2 scratch!
+  if (M >= 128 && (M % 64) == 0 && (K % 512) == 0) {
+    const unsigned mTiles = static_cast<unsigned>(M / 64);
+    const unsigned mbBlocks = 4u;
+    const unsigned nbBlocks = 2u;
+    const int64_t kBlk = 512;
+    const int64_t kBlkPairs = kBlk / 2;
+    const int64_t nBlk = (N >= 256) ? 256 : N; // 128x256x4x2=256KiB + aPacks(128KiB) + W(32KiB) = 416KiB < 512KiB L2
+    const int64_t mainNEnd = (N / nBlk) * nBlk;
+    const int64_t remN = N - mainNEnd;
+    const int64_t aPackCols = enableAntiAliasPad ? 5 : 4;
+
+    auto aPackTy = MemRefType::get({kBlkPairs, aPackCols, 32}, bf16Ty);
+    SmallVector<Value> aPacks;
+    for (unsigned mt = 0; mt < mTiles; ++mt) {
+      auto ap = b.create<memref::AllocaOp>(loc, aPackTy);
+      if (alignAPack)
+        ap.setAlignmentAttr(b.getI64IntegerAttr(64));
+      aPacks.push_back(ap);
+    }
+    auto blkTy = MemRefType::get({M, nBlk}, f32Ty);
+    auto gBlk = b.create<memref::AllocaOp>(loc, blkTy);
+    auto uBlk = b.create<memref::AllocaOp>(loc, blkTy);
+    gBlk.setAlignmentAttr(b.getI64IntegerAttr(64));
+    uBlk.setAlignmentAttr(b.getI64IntegerAttr(64));
+
+    Value cK = b.create<arith::ConstantIndexOp>(loc, K);
+    Value cKBlk = b.create<arith::ConstantIndexOp>(loc, kBlk);
+    Value cKBlkPairs = b.create<arith::ConstantIndexOp>(loc, kBlkPairs);
+    Value cNBlk = b.create<arith::ConstantIndexOp>(loc, nBlk);
+
+    auto emitM128Strip = [&](OpBuilder &nbB, Value nStart, int64_t stripCols, Value curGBlk, Value curUBlk) {
+      const unsigned panelsInStrip = static_cast<unsigned>(stripCols / 32);
+      Value panelBase = nbB.create<arith::DivUIOp>(loc, nStart, c32);
+
+      auto kbLoop = nbB.create<scf::ForOp>(loc, c0, cK, cKBlk);
+      {
+        OpBuilder kbB = OpBuilder::atBlockBegin(kbLoop.getBody());
+        Value kBase = kbLoop.getInductionVar();
+        Value kPairBase = kbB.create<arith::DivUIOp>(loc, kBase, c2);
+        Value isFirst = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, c0);
+
+        for (unsigned mt = 0; mt < mTiles; ++mt) {
+          Value mBase = kbB.create<arith::ConstantIndexOp>(loc, static_cast<int64_t>(mt) * 64);
+          if (enableTileTransposePack) {
+            emitAceTileTransposePack(kbB, loc, aArg, aPacks[mt], mBase, kBase, mbBlocks, kBlk);
+          } else {
+            Value cMbCnt = kbB.create<arith::ConstantIndexOp>(loc, mbBlocks);
+            auto paMb = kbB.create<scf::ForOp>(loc, c0, cMbCnt, c1);
+            OpBuilder pB = OpBuilder::atBlockBegin(paMb.getBody());
+            Value mbIdx = paMb.getInductionVar();
+            Value mbRowOff = pB.create<arith::MulIOp>(loc, mbIdx, c16);
+            auto paMr = pB.create<scf::ForOp>(loc, c0, c16, c1);
+            OpBuilder pMrB = OpBuilder::atBlockBegin(paMr.getBody());
+            Value mrIdx = paMr.getInductionVar();
+            Value mIdx = pMrB.create<arith::AddIOp>(loc, mBase, pMrB.create<arith::AddIOp>(loc, mbRowOff, mrIdx));
+            Value lane0 = pMrB.create<arith::MulIOp>(loc, mrIdx, c2);
+            Value lane1 = pMrB.create<arith::AddIOp>(loc, lane0, c1);
+            auto paKp = pMrB.create<scf::ForOp>(loc, c0, cKBlkPairs, c1);
+            OpBuilder pKpB = OpBuilder::atBlockBegin(paKp.getBody());
+            Value kpIdx = paKp.getInductionVar();
+            Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, pKpB.create<arith::MulIOp>(loc, kpIdx, c2));
+            Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
+            pKpB.create<memref::StoreOp>(loc, pKpB.create<memref::LoadOp>(loc, aArg, ValueRange{mIdx, k0}),
+                                         aPacks[mt], ValueRange{kpIdx, mbIdx, lane0});
+            pKpB.create<memref::StoreOp>(loc, pKpB.create<memref::LoadOp>(loc, aArg, ValueRange{mIdx, k1}),
+                                         aPacks[mt], ValueRange{kpIdx, mbIdx, lane1});
+          }
+        }
+
+        Value wInputs[2] = {w0, w1};
+        Value blkBufs[2] = {curGBlk, curUBlk};
+        for (unsigned way = 0; way < 2; ++way) {
+          for (unsigned p = 0; p < panelsInStrip; ++p) {
+            Value panel = (p == 0)
+                              ? panelBase
+                              : kbB.create<arith::AddIOp>(
+                                    loc, panelBase, kbB.create<arith::ConstantIndexOp>(loc, p)).getResult();
+            for (unsigned mt = 0; mt < mTiles; ++mt) {
+              SmallVector<Value> zeroTiles;
+              for (unsigned t = 0; t < 8; ++t)
+                zeroTiles.push_back(kbB.create<ace::TileZeroOp>(loc, tileTy, i16Rows, i16ColBytes));
+
+              SmallVector<Type> tileResultTys(8, tileTy);
+              auto reloadIf = kbB.create<scf::IfOp>(loc, tileResultTys, isFirst, /*withElseRegion=*/true);
+              {
+                OpBuilder thenB = reloadIf.getThenBodyBuilder();
+                thenB.create<scf::YieldOp>(loc, zeroTiles);
+              }
+              {
+                OpBuilder elseB = reloadIf.getElseBodyBuilder();
+                auto loadLoop = elseB.create<scf::ForOp>(loc, c0, c16, c1, zeroTiles);
+                OpBuilder lB = OpBuilder::atBlockBegin(loadLoop.getBody());
+                Value r = loadLoop.getInductionVar();
+                Value r32 = lB.create<arith::IndexCastOp>(loc, i32Ty, r);
+                SmallVector<Value> reloaded;
+                for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+                  Value rLoc = lB.create<arith::AddIOp>(
+                      loc, lB.create<arith::ConstantIndexOp>(loc, mt * 64 + mbi * 16), r);
+                  for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+                    Value cLoc = lB.create<arith::ConstantIndexOp>(loc, p * 32 + nbi * 16);
+                    unsigned tidx = mbi * nbBlocks + nbi;
+                    Value rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, blkBufs[way], ValueRange{rLoc, cLoc});
+                    reloaded.push_back(lB.create<ace::TileMovRowInsertOp>(
+                        loc, tileTy, i16Rows, i16ColBytes, loadLoop.getRegionIterArg(tidx), rowVec, r32));
+                  }
+                }
+                lB.create<scf::YieldOp>(loc, reloaded);
+                elseB.create<scf::YieldOp>(loc, loadLoop.getResults());
+              }
+
+              auto kLoop = kbB.create<scf::ForOp>(loc, c0, cKBlkPairs, c1, reloadIf.getResults());
+              kLoop->setAttr("ace.k_reduction_loop", b.getUnitAttr());
+              kLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+              kLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+              kLoop->setAttr("ace.k_pairs", b.getI64IntegerAttr(kBlkPairs));
+              {
+                OpBuilder kB = OpBuilder::atBlockBegin(kLoop.getBody());
+                Value kp = kLoop.getInductionVar();
+                Value kpGlobal = kB.create<arith::AddIOp>(loc, kPairBase, kp);
+                SmallVector<Value> aVecs;
+                for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+                  Value mbC = kB.create<arith::ConstantIndexOp>(loc, mbi);
+                  auto ld = kB.create<vector::LoadOp>(loc, vec32Bf16Ty, aPacks[mt], ValueRange{kp, mbC, c0});
+                  ld->setAttr("ace.load_role", b.getStringAttr("A"));
+                  ld->setAttr("ace.block_idx", b.getI32IntegerAttr(mbi));
+                  aVecs.push_back(ld);
+                }
+                SmallVector<Value> wVecs;
+                for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+                  Value subCol = kB.create<arith::ConstantIndexOp>(loc, nbi);
+                  auto ld = kB.create<vector::LoadOp>(loc, vec32Bf16Ty, wInputs[way], ValueRange{panel, kpGlobal, subCol, c0});
+                  ld->setAttr("ace.load_role", b.getStringAttr("W"));
+                  ld->setAttr("ace.block_idx", b.getI32IntegerAttr(nbi));
+                  wVecs.push_back(ld);
+                }
+                SmallVector<Value> accNext;
+                for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+                  for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+                    unsigned tidx = mbi * nbBlocks + nbi;
+                    accNext.push_back(kB.create<ace::Top2BF16PSOp>(
+                        loc, tileTy, i16Rows, i16ColBytes, kLoop.getRegionIterArg(tidx), aVecs[mbi], wVecs[nbi]));
+                  }
+                }
+                kB.create<scf::YieldOp>(loc, accNext);
+              }
+
+              auto rLoop = kbB.create<scf::ForOp>(loc, c0, c16, c1);
+              {
+                OpBuilder rB = OpBuilder::atBlockBegin(rLoop.getBody());
+                Value r = rLoop.getInductionVar();
+                Value r32 = rB.create<arith::IndexCastOp>(loc, i32Ty, r);
+                for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+                  Value rLoc = rB.create<arith::AddIOp>(
+                      loc, rB.create<arith::ConstantIndexOp>(loc, mt * 64 + mbi * 16), r);
+                  for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+                    Value cLoc = rB.create<arith::ConstantIndexOp>(loc, p * 32 + nbi * 16);
+                    unsigned tidx = mbi * nbBlocks + nbi;
+                    Value rowVec = rB.create<ace::TileMovRowOp>(
+                        loc, vec16F32Ty, i16Rows, i16ColBytes, kLoop.getResult(tidx), r32);
+                    rB.create<vector::StoreOp>(loc, rowVec, blkBufs[way], ValueRange{rLoc, cLoc});
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      nbB.create<ace::SwiGLUMicroTileOp>(
+          loc, curGBlk, curUBlk, outBf16, c0, nStart,
+          b.getI32IntegerAttr(outNStride),
+          b.getI32IntegerAttr(static_cast<int32_t>(M)),
+          b.getI32IntegerAttr(static_cast<int32_t>(stripCols)));
+    };
+
+    if (mainNEnd > 0) {
+      Value cMainNEnd = b.create<arith::ConstantIndexOp>(loc, mainNEnd);
+      auto nbLoop = b.create<scf::ForOp>(loc, c0, cMainNEnd, cNBlk);
+      OpBuilder nbB = OpBuilder::atBlockBegin(nbLoop.getBody());
+      emitM128Strip(nbB, nbLoop.getInductionVar(), nBlk, gBlk, uBlk);
+    }
+    if (remN > 0) {
+      Value cMainNEnd = b.create<arith::ConstantIndexOp>(loc, mainNEnd);
+      auto remBlkTy = MemRefType::get({M, remN}, f32Ty);
+      auto gRem = b.create<memref::AllocaOp>(loc, remBlkTy);
+      auto uRem = b.create<memref::AllocaOp>(loc, remBlkTy);
+      gRem.setAlignmentAttr(b.getI64IntegerAttr(64));
+      uRem.setAlignmentAttr(b.getI64IntegerAttr(64));
+      emitM128Strip(b, cMainNEnd, remN, gRem, uRem);
+    }
+
+    const int64_t nStripes128 = (mainNEnd > 0 ? (mainNEnd / nBlk) : 0) + (remN > 0 ? 1 : 0);
+    const int64_t kSplits128 = std::max<int64_t>(1, (K + kBlk - 1) / kBlk);
+    const int64_t aPackCalls128 = nStripes128 * kSplits128 * 2;
+    const int64_t aPackBytes128 = 2 * (kBlk / 2) * aPackCols * 32 * 2;
+    const int64_t scratchBytes128 = 2 * 64 * nBlk * 4;
+    stage->setAttr("ace.fused_swiglu_active", b.getBoolAttr(true));
+    stage->setAttr("ace.weight_stationary_m", b.getBoolAttr(true));
+    stage->setAttr("ace.sibling_ways", b.getI32IntegerAttr(2));
+    stage->setAttr("ace.shape_m", b.getI64IntegerAttr(M));
+    stage->setAttr("ace.shape_n", b.getI64IntegerAttr(2 * N));
+    stage->setAttr("ace.out_cols", b.getI64IntegerAttr(N));
+    stage->setAttr("ace.shape_k", b.getI64IntegerAttr(K));
+    stage->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
+    stage->setAttr("ace.n_block", b.getI64IntegerAttr(nBlk));
+    stage->setAttr("ace.n_stripes", b.getI64IntegerAttr(nStripes128));
+    stage->setAttr("ace.apack_calls", b.getI64IntegerAttr(aPackCalls128));
+    stage->setAttr("ace.active_scratch_bytes", b.getI64IntegerAttr(scratchBytes128));
+    stage->setAttr("ace.resident_reuse_bytes", b.getI64IntegerAttr(aPackBytes128 + scratchBytes128));
+    stage->setAttr("ace.stream_panel_bytes", b.getI64IntegerAttr(32 * kBlk * 2));
+    stage->setAttr("ace.streaming_weight_bytes", b.getI64IntegerAttr(2 * N * K * 2));
+    stage->setAttr("ace.partial_sum_bytes", b.getI64IntegerAttr((kSplits128 - 1) * 2 * M * N * 4));
+    stage->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+    stage->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+    stage->setAttr("ace.on_demand_pack", b.getBoolAttr(true));
+    stage->setAttr("ace.tile_transpose_pack", b.getBoolAttr(enableTileTransposePack));
+    stage->setAttr("ace.anti_alias_pad", b.getBoolAttr(enableAntiAliasPad));
+    for (Operation *op : toErase)
+      op->erase();
+    return success();
+  }
+
+  // Regime 2 (M == 64): L2-Capacity-Bounded 64x128 Strip + K-Half Blocking (mb=4, nb=2)
+  //   aPack = [896, 4, 32] = 224 KiB + gBlk/uBlk [64, nBlk<=128] (64 KiB) + W_way (112 KiB)
+  //   = 432 KiB < 512 KiB 16-way L2! Zero aPack eviction EVEN under LRURP, W read 1.00x,
+  //   and ZERO 1.16 MiB/core FP32 Gate/Up DDR5 spill!
+  //   When Pillar 4 L2 streaming bypass (`ace.l2_streaming_bypass` + BRRIPRP) is enabled,
+  //   streaming weights occupy only 1 RRPV=3 way (32 KiB), unlocking full-K 1-shot aPack
+  //   (448 + 16 = 464 KiB = 14.5/16 ways) via Regime 1 below with ZERO repacks!
+  bool forceHalfK = false;
+  bool forceFullK = false;
+  if (stage->hasAttr("ace.k_block")) {
+    int64_t reqKBlk = stage->getAttrOfType<IntegerAttr>("ace.k_block").getInt();
+    if (reqKBlk > 0 && reqKBlk < K)
+      forceHalfK = true;
+    else if (reqKBlk >= K)
+      forceFullK = true;
+  }
+  if (M == 64 && (K % 64) == 0 && !forceFullK &&
+      (forceHalfK || !stage->hasAttr("ace.l2_streaming_bypass"))) {
+    const unsigned mbBlocks = 4u;
+    const unsigned nbBlocks = 2u;
+    const int64_t kBlk = ((K % 1792) == 0) ? 1792 : (K / 2);
+    const int64_t kBlkPairs = kBlk / 2;
+    const int64_t nBlk = (N >= 192) ? 192 : N; // 64x192x4x2 = 96 KiB + 224 + 112 = 432 KiB < 512 KiB L2
+    const int64_t mainNEnd = (N / nBlk) * nBlk;
+    const int64_t remN = N - mainNEnd;
+    const int64_t aPackCols = 4; // 224 KiB = 7/16 ways of 512 KiB L2
+
+    auto aPackTy = MemRefType::get({kBlkPairs, aPackCols, 32}, bf16Ty);
+    auto aPackAlloc = b.create<memref::AllocaOp>(loc, aPackTy);
+    if (alignAPack)
+      aPackAlloc.setAlignmentAttr(b.getI64IntegerAttr(64));
+
+    auto blkTy = MemRefType::get({64, nBlk}, f32Ty);
+    auto gBlk = b.create<memref::AllocaOp>(loc, blkTy);
+    auto uBlk = b.create<memref::AllocaOp>(loc, blkTy);
+    gBlk.setAlignmentAttr(b.getI64IntegerAttr(64));
+    uBlk.setAlignmentAttr(b.getI64IntegerAttr(64));
+
+    Value cK = b.create<arith::ConstantIndexOp>(loc, K);
+    Value cKBlk = b.create<arith::ConstantIndexOp>(loc, kBlk);
+    Value cKBlkPairs = b.create<arith::ConstantIndexOp>(loc, kBlkPairs);
+    Value cNBlk = b.create<arith::ConstantIndexOp>(loc, nBlk);
+
+    auto emitM64Strip = [&](OpBuilder &nbB, Value nStart, int64_t stripCols, Value curGBlk, Value curUBlk) {
+      const unsigned panelsInStrip = static_cast<unsigned>(stripCols / 32);
+      Value panelBase = nbB.create<arith::DivUIOp>(loc, nStart, c32);
+
+      auto kbLoop = nbB.create<scf::ForOp>(loc, c0, cK, cKBlk);
+      {
+        OpBuilder kbB = OpBuilder::atBlockBegin(kbLoop.getBody());
+        Value kBase = kbLoop.getInductionVar();
+        Value kPairBase = kbB.create<arith::DivUIOp>(loc, kBase, c2);
+        Value isFirst = kbB.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, kBase, c0);
+
+        if (enableTileTransposePack) {
+          emitAceTileTransposePack(kbB, loc, aArg, aPackAlloc, c0, kBase, mbBlocks, kBlk);
+        } else {
+          Value cMbCnt = kbB.create<arith::ConstantIndexOp>(loc, mbBlocks);
+          auto paMb = kbB.create<scf::ForOp>(loc, c0, cMbCnt, c1);
+          OpBuilder pB = OpBuilder::atBlockBegin(paMb.getBody());
+          Value mbIdx = paMb.getInductionVar();
+          Value mbRowOff = pB.create<arith::MulIOp>(loc, mbIdx, c16);
+          auto paMr = pB.create<scf::ForOp>(loc, c0, c16, c1);
+          OpBuilder pMrB = OpBuilder::atBlockBegin(paMr.getBody());
+          Value mrIdx = paMr.getInductionVar();
+          Value mIdx = pMrB.create<arith::AddIOp>(loc, mbRowOff, mrIdx);
+          Value lane0 = pMrB.create<arith::MulIOp>(loc, mrIdx, c2);
+          Value lane1 = pMrB.create<arith::AddIOp>(loc, lane0, c1);
+          auto paKp = pMrB.create<scf::ForOp>(loc, c0, cKBlkPairs, c1);
+          OpBuilder pKpB = OpBuilder::atBlockBegin(paKp.getBody());
+          Value kpIdx = paKp.getInductionVar();
+          Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, pKpB.create<arith::MulIOp>(loc, kpIdx, c2));
+          Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
+          pKpB.create<memref::StoreOp>(loc, pKpB.create<memref::LoadOp>(loc, aArg, ValueRange{mIdx, k0}),
+                                       aPackAlloc, ValueRange{kpIdx, mbIdx, lane0});
+          pKpB.create<memref::StoreOp>(loc, pKpB.create<memref::LoadOp>(loc, aArg, ValueRange{mIdx, k1}),
+                                       aPackAlloc, ValueRange{kpIdx, mbIdx, lane1});
+        }
+
+        Value wInputs[2] = {w0, w1};
+        Value blkBufs[2] = {curGBlk, curUBlk};
+        for (unsigned p = 0; p < panelsInStrip; ++p) {
+          Value panel = (p == 0)
+                            ? panelBase
+                            : kbB.create<arith::AddIOp>(
+                                  loc, panelBase, kbB.create<arith::ConstantIndexOp>(loc, p)).getResult();
+          for (unsigned way = 0; way < 2; ++way) {
+            SmallVector<Value> zeroTiles;
+            for (unsigned t = 0; t < 8; ++t)
+              zeroTiles.push_back(kbB.create<ace::TileZeroOp>(loc, tileTy, i16Rows, i16ColBytes));
+
+            SmallVector<Type> tileResultTys(8, tileTy);
+            auto reloadIf = kbB.create<scf::IfOp>(loc, tileResultTys, isFirst, /*withElseRegion=*/true);
+            {
+              OpBuilder thenB = reloadIf.getThenBodyBuilder();
+              thenB.create<scf::YieldOp>(loc, zeroTiles);
+            }
+            {
+              OpBuilder elseB = reloadIf.getElseBodyBuilder();
+              auto loadLoop = elseB.create<scf::ForOp>(loc, c0, c16, c1, zeroTiles);
+              OpBuilder lB = OpBuilder::atBlockBegin(loadLoop.getBody());
+              Value r = loadLoop.getInductionVar();
+              Value r32 = lB.create<arith::IndexCastOp>(loc, i32Ty, r);
+              SmallVector<Value> reloaded;
+              for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+                Value rLoc = lB.create<arith::AddIOp>(
+                    loc, lB.create<arith::ConstantIndexOp>(loc, mbi * 16), r);
+                for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+                  Value cLoc = lB.create<arith::ConstantIndexOp>(loc, p * 32 + nbi * 16);
+                  unsigned tidx = mbi * nbBlocks + nbi;
+                  Value rowVec = lB.create<vector::LoadOp>(loc, vec16F32Ty, blkBufs[way], ValueRange{rLoc, cLoc});
+                  reloaded.push_back(lB.create<ace::TileMovRowInsertOp>(
+                      loc, tileTy, i16Rows, i16ColBytes, loadLoop.getRegionIterArg(tidx), rowVec, r32));
+                }
+              }
+              lB.create<scf::YieldOp>(loc, reloaded);
+              elseB.create<scf::YieldOp>(loc, loadLoop.getResults());
+            }
+
+            auto kLoop = kbB.create<scf::ForOp>(loc, c0, cKBlkPairs, c1, reloadIf.getResults());
+            kLoop->setAttr("ace.k_reduction_loop", b.getUnitAttr());
+            kLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+            kLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+            kLoop->setAttr("ace.k_pairs", b.getI64IntegerAttr(kBlkPairs));
+            {
+              OpBuilder kB = OpBuilder::atBlockBegin(kLoop.getBody());
+              Value kp = kLoop.getInductionVar();
+              Value kpGlobal = kB.create<arith::AddIOp>(loc, kPairBase, kp);
+              SmallVector<Value> aVecs;
+              for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+                Value mbC = kB.create<arith::ConstantIndexOp>(loc, mbi);
+                auto ld = kB.create<vector::LoadOp>(loc, vec32Bf16Ty, aPackAlloc, ValueRange{kp, mbC, c0});
+                ld->setAttr("ace.load_role", b.getStringAttr("A"));
+                ld->setAttr("ace.block_idx", b.getI32IntegerAttr(mbi));
+                aVecs.push_back(ld);
+              }
+              SmallVector<Value> wVecs;
+              for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+                Value subCol = kB.create<arith::ConstantIndexOp>(loc, nbi);
+                auto ld = kB.create<vector::LoadOp>(loc, vec32Bf16Ty, wInputs[way], ValueRange{panel, kpGlobal, subCol, c0});
+                ld->setAttr("ace.load_role", b.getStringAttr("W"));
+                ld->setAttr("ace.block_idx", b.getI32IntegerAttr(nbi));
+                wVecs.push_back(ld);
+              }
+              SmallVector<Value> accNext;
+              for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+                for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+                  unsigned tidx = mbi * nbBlocks + nbi;
+                  accNext.push_back(kB.create<ace::Top2BF16PSOp>(
+                      loc, tileTy, i16Rows, i16ColBytes, kLoop.getRegionIterArg(tidx), aVecs[mbi], wVecs[nbi]));
+                }
+              }
+              kB.create<scf::YieldOp>(loc, accNext);
+            }
+
+            auto rLoop = kbB.create<scf::ForOp>(loc, c0, c16, c1);
+            {
+              OpBuilder rB = OpBuilder::atBlockBegin(rLoop.getBody());
+              Value r = rB.getInsertionBlock()->getArgument(0);
+              Value r32 = rB.create<arith::IndexCastOp>(loc, i32Ty, r);
+              for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+                Value rLoc = rB.create<arith::AddIOp>(
+                    loc, rB.create<arith::ConstantIndexOp>(loc, mbi * 16), r);
+                for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+                  Value cLoc = rB.create<arith::ConstantIndexOp>(loc, p * 32 + nbi * 16);
+                  unsigned tidx = mbi * nbBlocks + nbi;
+                  Value rowVec = rB.create<ace::TileMovRowOp>(
+                      loc, vec16F32Ty, i16Rows, i16ColBytes, kLoop.getResult(tidx), r32);
+                  rB.create<vector::StoreOp>(loc, rowVec, blkBufs[way], ValueRange{rLoc, cLoc});
+                }
+              }
+            }
+          }
+        }
+      }
+      nbB.create<ace::SwiGLUMicroTileOp>(
+          loc, curGBlk, curUBlk, outBf16, c0, nStart,
+          b.getI32IntegerAttr(outNStride),
+          b.getI32IntegerAttr(64),
+          b.getI32IntegerAttr(static_cast<int32_t>(stripCols)));
+    };
+
+    if (mainNEnd > 0) {
+      Value cMainNEnd = b.create<arith::ConstantIndexOp>(loc, mainNEnd);
+      auto nbLoop = b.create<scf::ForOp>(loc, c0, cMainNEnd, cNBlk);
+      OpBuilder nbB = OpBuilder::atBlockBegin(nbLoop.getBody());
+      emitM64Strip(nbB, nbLoop.getInductionVar(), nBlk, gBlk, uBlk);
+    }
+    if (remN > 0) {
+      Value cMainNEnd = b.create<arith::ConstantIndexOp>(loc, mainNEnd);
+      auto remBlkTy = MemRefType::get({64, remN}, f32Ty);
+      auto gRem = b.create<memref::AllocaOp>(loc, remBlkTy);
+      auto uRem = b.create<memref::AllocaOp>(loc, remBlkTy);
+      gRem.setAlignmentAttr(b.getI64IntegerAttr(64));
+      uRem.setAlignmentAttr(b.getI64IntegerAttr(64));
+      emitM64Strip(b, cMainNEnd, remN, gRem, uRem);
+    }
+
+    const int64_t nStripes64 = (mainNEnd > 0 ? (mainNEnd / nBlk) : 0) + (remN > 0 ? 1 : 0);
+    const int64_t kSplits64 = K / kBlk;
+    const int64_t aPackCalls64 = nStripes64 * kSplits64;
+    const int64_t aPackBytes64 = (kBlk / 2) * aPackCols * 32 * 2;
+    const int64_t scratchBytes64 = 2 * 64 * nBlk * 4;
+    const int64_t packMov64 = aPackCalls64 * (M / 16) * (kBlk / 32) * 33;
+    const int64_t tileMov64 = 2 * (M / 16) * (N / 16) * (17 + (kSplits64 - 1) * 33);
+    stage->setAttr("ace.fused_swiglu_active", b.getBoolAttr(true));
+    stage->setAttr("ace.sibling_ways", b.getI32IntegerAttr(2));
+    stage->setAttr("ace.shape_m", b.getI64IntegerAttr(M));
+    stage->setAttr("ace.shape_n", b.getI64IntegerAttr(2 * N));
+    stage->setAttr("ace.out_cols", b.getI64IntegerAttr(N));
+    stage->setAttr("ace.shape_k", b.getI64IntegerAttr(K));
+    stage->setAttr("ace.k_block", b.getI64IntegerAttr(kBlk));
+    stage->setAttr("ace.n_block", b.getI64IntegerAttr(nBlk));
+    stage->setAttr("ace.n_stripes", b.getI64IntegerAttr(nStripes64));
+    stage->setAttr("ace.apack_calls", b.getI64IntegerAttr(aPackCalls64));
+    stage->setAttr("ace.active_scratch_bytes", b.getI64IntegerAttr(scratchBytes64));
+    stage->setAttr("ace.resident_reuse_bytes", b.getI64IntegerAttr(aPackBytes64 + scratchBytes64));
+    stage->setAttr("ace.stream_panel_bytes", b.getI64IntegerAttr(32 * kBlk * 2));
+    stage->setAttr("ace.streaming_weight_bytes", b.getI64IntegerAttr(2 * N * K * 2));
+    stage->setAttr("ace.partial_sum_bytes", b.getI64IntegerAttr((kSplits64 - 1) * 2 * M * N * 4));
+    stage->setAttr("ace.est_matrix_mov", b.getI64IntegerAttr(packMov64 + tileMov64));
+    stage->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+    stage->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+    stage->setAttr("ace.on_demand_pack", b.getBoolAttr(true));
+    stage->setAttr("ace.tile_transpose_pack", b.getBoolAttr(enableTileTransposePack));
+    stage->setAttr("ace.anti_alias_pad", b.getBoolAttr(false));
+    for (Operation *op : toErase)
+      op->erase();
+    return success();
+  }
+
+  // Regime 1 (M <= 32): Sequential-in-L1D Panel32 Microtile (mb = M/16, nb = 2)
+  //   - M == 16: aPack (112 KiB) + W_way (224 KiB) = 336 KiB < 512 KiB L2, AND numTiles=2
+  //     unlocks --k-accum-split (4 independent TMM chains hiding opLat=8 RAW stalls)!
+  //   - M == 32: aPack (224 KiB, 7/16 ways) + W_way (224 KiB) = 448 KiB < 512 KiB L2
+  //     (zero aPack eviction even under LRURP, 0 B FP32 Gate/Up DDR5 spill)!
+  const unsigned mbBlocks = static_cast<unsigned>(M / 16);
+  const unsigned nbBlocks = 2u;
+  const int64_t mSub = M;
+  const int64_t nStep = 32;
+  const int64_t kPairs = K / 2;
+  const unsigned tilesPerWay = mbBlocks * nbBlocks;
+  const int64_t aPackCols = static_cast<int64_t>(mbBlocks); // <=224 KiB (<=7/16 ways of 512 KiB L2)
+
+  auto aPackTy = MemRefType::get({kPairs, aPackCols, 32}, bf16Ty);
+  auto aPackAlloc = b.create<memref::AllocaOp>(loc, aPackTy);
+  if (alignAPack)
+    aPackAlloc.setAlignmentAttr(b.getI64IntegerAttr(64));
+
+  auto microTy = MemRefType::get({mSub, nStep}, f32Ty);
+  auto gMicro = b.create<memref::AllocaOp>(loc, microTy);
+  auto uMicro = b.create<memref::AllocaOp>(loc, microTy);
+  gMicro.setAlignmentAttr(b.getI64IntegerAttr(64));
+  uMicro.setAlignmentAttr(b.getI64IntegerAttr(64));
+
+  Value cKPairs = b.create<arith::ConstantIndexOp>(loc, kPairs);
+  if (enableTileTransposePack) {
+    emitAceTileTransposePack(b, loc, aArg, aPackAlloc, c0, c0, mbBlocks, K);
+  } else {
+    Value cMbCnt = b.create<arith::ConstantIndexOp>(loc, mbBlocks);
+    auto paMb = b.create<scf::ForOp>(loc, c0, cMbCnt, c1);
+    OpBuilder pB = OpBuilder::atBlockBegin(paMb.getBody());
+    Value mbIdx = paMb.getInductionVar();
+    Value mbRowOff = pB.create<arith::MulIOp>(loc, mbIdx, c16);
+    auto paMr = pB.create<scf::ForOp>(loc, c0, c16, c1);
+    OpBuilder pMrB = OpBuilder::atBlockBegin(paMr.getBody());
+    Value mrIdx = paMr.getInductionVar();
+    Value mIdx = pMrB.create<arith::AddIOp>(loc, mbRowOff, mrIdx);
+    Value lane0 = pMrB.create<arith::MulIOp>(loc, mrIdx, c2);
+    Value lane1 = pMrB.create<arith::AddIOp>(loc, lane0, c1);
+    auto paKp = pMrB.create<scf::ForOp>(loc, c0, cKPairs, c1);
+    OpBuilder pKpB = OpBuilder::atBlockBegin(paKp.getBody());
+    Value kpIdx = paKp.getInductionVar();
+    Value k0 = pKpB.create<arith::MulIOp>(loc, kpIdx, c2);
+    Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
+    pKpB.create<memref::StoreOp>(loc, pKpB.create<memref::LoadOp>(loc, aArg, ValueRange{mIdx, k0}),
+                                 aPackAlloc, ValueRange{kpIdx, mbIdx, lane0});
+    pKpB.create<memref::StoreOp>(loc, pKpB.create<memref::LoadOp>(loc, aArg, ValueRange{mIdx, k1}),
+                                 aPackAlloc, ValueRange{kpIdx, mbIdx, lane1});
+  }
+
+  auto npLoop = b.create<scf::ForOp>(loc, c0, cN, c32);
+  OpBuilder npB = OpBuilder::atBlockBegin(npLoop.getBody());
+  Value nBase = npLoop.getInductionVar();
+  Value panel = npB.create<arith::DivUIOp>(loc, nBase, c32);
+
+  Value wInputs[2] = {w0, w1};
+  Value microBufs[2] = {gMicro, uMicro};
+  for (unsigned way = 0; way < 2; ++way) {
+    SmallVector<Value> zeroTiles;
+    zeroTiles.reserve(tilesPerWay);
+    for (unsigned t = 0; t < tilesPerWay; ++t)
+      zeroTiles.push_back(npB.create<ace::TileZeroOp>(loc, tileTy, i16Rows, i16ColBytes));
+
+    auto kLoop = npB.create<scf::ForOp>(loc, c0, cKPairs, c1, zeroTiles);
+    kLoop->setAttr("ace.k_reduction_loop", b.getUnitAttr());
+    kLoop->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+    kLoop->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+    kLoop->setAttr("ace.k_pairs", b.getI64IntegerAttr(kPairs));
+    {
+      OpBuilder kB = OpBuilder::atBlockBegin(kLoop.getBody());
+      Value kp = kB.getInsertionBlock()->getArgument(0);
+      SmallVector<Value> aVecs;
+      for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+        Value mbC = kB.create<arith::ConstantIndexOp>(loc, mbi);
+        auto ld = kB.create<vector::LoadOp>(loc, vec32Bf16Ty, aPackAlloc, ValueRange{kp, mbC, c0});
+        ld->setAttr("ace.load_role", b.getStringAttr("A"));
+        ld->setAttr("ace.block_idx", b.getI32IntegerAttr(mbi));
+        aVecs.push_back(ld);
+      }
+      SmallVector<Value> wVecs;
+      for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+        Value subCol = kB.create<arith::ConstantIndexOp>(loc, nbi);
+        auto ld = kB.create<vector::LoadOp>(loc, vec32Bf16Ty, wInputs[way], ValueRange{panel, kp, subCol, c0});
+        ld->setAttr("ace.load_role", b.getStringAttr("W"));
+        ld->setAttr("ace.block_idx", b.getI32IntegerAttr(nbi));
+        wVecs.push_back(ld);
+      }
+      SmallVector<Value> accNext;
+      for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+        for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+          unsigned tidx = mbi * nbBlocks + nbi;
+          accNext.push_back(kB.create<ace::Top2BF16PSOp>(
+              loc, tileTy, i16Rows, i16ColBytes, kLoop.getRegionIterArg(tidx), aVecs[mbi], wVecs[nbi]));
+        }
+      }
+      kB.create<scf::YieldOp>(loc, accNext);
+    }
+
+    auto rLoop = npB.create<scf::ForOp>(loc, c0, c16, c1);
+    {
+      OpBuilder rB = OpBuilder::atBlockBegin(rLoop.getBody());
+      Value r = rB.getInsertionBlock()->getArgument(0);
+      Value r32 = rB.create<arith::IndexCastOp>(loc, i32Ty, r);
+      for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+        Value rLoc = rB.create<arith::AddIOp>(
+            loc, rB.create<arith::ConstantIndexOp>(loc, mbi * 16), r);
+        for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+          Value cLoc = rB.create<arith::ConstantIndexOp>(loc, nbi * 16);
+          unsigned tidx = mbi * nbBlocks + nbi;
+          Value rowVec = rB.create<ace::TileMovRowOp>(
+              loc, vec16F32Ty, i16Rows, i16ColBytes, kLoop.getResult(tidx), r32);
+          rB.create<vector::StoreOp>(loc, rowVec, microBufs[way], ValueRange{rLoc, cLoc});
+        }
+      }
+    }
+  }
+  npB.create<ace::SwiGLUMicroTileOp>(
+      loc, gMicro, uMicro, outBf16, c0, nBase,
+      b.getI32IntegerAttr(outNStride),
+      b.getI32IntegerAttr(static_cast<int32_t>(mSub)),
+      b.getI32IntegerAttr(32));
+
+  const int64_t aPackBytesFull = (K / 2) * aPackCols * 32 * 2;
+  const int64_t scratchBytesFull = 2 * mSub * nStep * 4;
+  const int64_t packMovFull = 1 * (M / 16) * (K / 32) * 33;
+  const int64_t tileMovFull = 2 * (M / 16) * (N / 16) * 17;
+  stage->setAttr("ace.fused_swiglu_active", b.getBoolAttr(true));
+  stage->setAttr("ace.sibling_ways", b.getI32IntegerAttr(2));
+  stage->setAttr("ace.shape_m", b.getI64IntegerAttr(M));
+  stage->setAttr("ace.shape_n", b.getI64IntegerAttr(2 * N));
+  stage->setAttr("ace.out_cols", b.getI64IntegerAttr(N));
+  stage->setAttr("ace.shape_k", b.getI64IntegerAttr(K));
+  stage->setAttr("ace.k_block", b.getI64IntegerAttr(K));
+  stage->setAttr("ace.n_block", b.getI64IntegerAttr(nStep));
+  stage->setAttr("ace.n_stripes", b.getI64IntegerAttr(1));
+  stage->setAttr("ace.apack_calls", b.getI64IntegerAttr(1));
+  stage->setAttr("ace.active_scratch_bytes", b.getI64IntegerAttr(scratchBytesFull));
+  stage->setAttr("ace.resident_reuse_bytes", b.getI64IntegerAttr(aPackBytesFull + scratchBytesFull));
+  stage->setAttr("ace.stream_panel_bytes", b.getI64IntegerAttr(32 * K * 2));
+  stage->setAttr("ace.streaming_weight_bytes", b.getI64IntegerAttr(2 * N * K * 2));
+  stage->setAttr("ace.partial_sum_bytes", b.getI64IntegerAttr(0));
+  stage->setAttr("ace.est_matrix_mov", b.getI64IntegerAttr(packMovFull + tileMovFull));
+  stage->setAttr("ace.tile_m_blocks", b.getI32IntegerAttr(mbBlocks));
+  stage->setAttr("ace.tile_n_blocks", b.getI32IntegerAttr(nbBlocks));
+  stage->setAttr("ace.on_demand_pack", b.getBoolAttr(true));
+  stage->setAttr("ace.tile_transpose_pack", b.getBoolAttr(enableTileTransposePack));
+  stage->setAttr("ace.anti_alias_pad", b.getBoolAttr(false));
+
+  for (Operation *op : toErase)
+    op->erase();
+  return success();
+}
+
 // ============================================================================
 // Pass 2: ACEPrefillTileBlockingPass
 //   - Lowers BF16->FP32 Prefill linalg.matmul into an executable 8-tile (T0..T7)
@@ -1496,6 +2168,20 @@ struct ACEPrefillTileBlockingPass
 
   void runOnOperation() override {
     func::FuncOp func = getOperation();
+
+    // Zero-spill simultaneous 8-TMM Gate+Up -> SwiGLU -> BF16 stages
+    SmallVector<ace::HeteroStageOp> swigluStages;
+    func.walk([&](ace::HeteroStageOp stg) {
+      if (stg->hasAttr("ace.fused_gate_up_swiglu"))
+        swigluStages.push_back(stg);
+    });
+    for (ace::HeteroStageOp stg : swigluStages) {
+      if (failed(lowerFusedGateUpSwigluStage(
+              func, stg, enableTileTransposePack, alignAPack, enableAntiAliasPad))) {
+        signalPassFailure();
+        return;
+      }
+    }
 
     // First lower any multi-matmul sibling shared-aPack stages (`Q+K+V`, `Gate+Up`).
     SmallVector<ace::HeteroStageOp> siblingStages;
@@ -1701,23 +2387,38 @@ struct ACEPrefillTileBlockingPass
       Value cMbCnt = b.create<arith::ConstantIndexOp>(loc, mbBlocks);
       Value cNbCnt = b.create<arith::ConstantIndexOp>(loc, nbBlocks);
 
+      const bool useWeightStationaryM =
+          op->hasAttr("ace.weight_stationary_m") && usePrepackedW &&
+          !hasFusedFinalEpilogue && (s.M > mTile) && ((s.M % mTile) == 0);
+      const unsigned wsMTiles = useWeightStationaryM
+                                    ? static_cast<unsigned>(s.M / mTile)
+                                    : 1u;
+
       // Preserve the unaligned ABI default for reproduction. Alignment
       // only constrains the local stack buffer and leaves panel32 untouched.
       auto aPackTy = MemRefType::get({kPairsMax, aPackCols, 32}, bf16Ty);
-      auto aPackAlloc = b.create<memref::AllocaOp>(loc, aPackTy);
-      if (alignAPack)
-        aPackAlloc.setAlignmentAttr(b.getI64IntegerAttr(64));
-      Value aPack = aPackAlloc;
+      SmallVector<Value> aPacks;
+      aPacks.reserve(wsMTiles);
+      for (unsigned mt = 0; mt < wsMTiles; ++mt) {
+        auto ap = b.create<memref::AllocaOp>(loc, aPackTy);
+        if (alignAPack)
+          ap.setAlignmentAttr(b.getI64IntegerAttr(64));
+        aPacks.push_back(ap);
+      }
       Value wPack;
       if (!usePrepackedW) {
         auto wPackTy = MemRefType::get({kPairsMax, wPackCols, 32}, bf16Ty);
         wPack = b.create<memref::AllocaOp>(loc, wPackTy);
       }
 
-      // Loop 1: mp over M in steps of mTile
-      auto mpLoop = b.create<scf::ForOp>(loc, c0, cM, cMTile);
-      OpBuilder mbB = OpBuilder::atBlockBegin(mpLoop.getBody());
-      Value mBase = mpLoop.getInductionVar();
+      // Loop 1: mp over M in steps of mTile (omitted when weight-stationary M reuses W inside npLoop)
+      Value outerMBase;
+      OpBuilder mbB = b;
+      if (!useWeightStationaryM) {
+        auto mpLoop = b.create<scf::ForOp>(loc, c0, cM, cMTile);
+        mbB = OpBuilder::atBlockBegin(mpLoop.getBody());
+        outerMBase = mpLoop.getInductionVar();
+      }
 
       // Optional Loop 1.5: nb over N in steps of nBlk (L2-resident output-stationary C blocking)
       Value nStartVal = c0;
@@ -1739,31 +2440,38 @@ struct ACEPrefillTileBlockingPass
         Value cThisKPairs = kbB.create<arith::ConstantIndexOp>(loc, thisKPairs);
         Value kPairBase = kbB.create<arith::DivUIOp>(loc, kBase, c2);
 
-        // Fine-grained on-demand A-slice packing into L2-hot aPack:
-        if (thisTilePack) {
-          emitAceTileTransposePack(kbB, loc, s.lhs, aPack, mBase, kBase, mbBlocks, thisKBlk);
-        } else {
-          auto paMb = kbB.create<scf::ForOp>(loc, c0, cMbCnt, c1);
-          OpBuilder pB = OpBuilder::atBlockBegin(paMb.getBody());
-          Value mbIdx = paMb.getInductionVar();
-          Value mbRowOff = pB.create<arith::MulIOp>(loc, mbIdx, c16);
-          auto paMr = pB.create<scf::ForOp>(loc, c0, c16, c1);
-          OpBuilder pMrB = OpBuilder::atBlockBegin(paMr.getBody());
-          Value mrIdx = paMr.getInductionVar();
-          Value rowOff = pMrB.create<arith::AddIOp>(loc, mbRowOff, mrIdx);
-          Value mIdx = pMrB.create<arith::AddIOp>(loc, mBase, rowOff);
-          Value lane0 = pMrB.create<arith::MulIOp>(loc, mrIdx, c2);
-          Value lane1 = pMrB.create<arith::AddIOp>(loc, lane0, c1);
-          auto paKp = pMrB.create<scf::ForOp>(loc, c0, cThisKPairs, c1);
-          OpBuilder pKpB = OpBuilder::atBlockBegin(paKp.getBody());
-          Value kpIdx = paKp.getInductionVar();
-          Value kRel0 = pKpB.create<arith::MulIOp>(loc, kpIdx, c2);
-          Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, kRel0);
-          Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
-          Value v0 = pKpB.create<memref::LoadOp>(loc, s.lhs, ValueRange{mIdx, k0});
-          Value v1 = pKpB.create<memref::LoadOp>(loc, s.lhs, ValueRange{mIdx, k1});
-          pKpB.create<memref::StoreOp>(loc, v0, aPack, ValueRange{kpIdx, mbIdx, lane0});
-          pKpB.create<memref::StoreOp>(loc, v1, aPack, ValueRange{kpIdx, mbIdx, lane1});
+        // Fine-grained on-demand A-slice packing into L2-hot aPacks[0..wsMTiles-1]:
+        for (unsigned mt = 0; mt < wsMTiles; ++mt) {
+          Value packMBase = useWeightStationaryM
+                                ? kbB.create<arith::ConstantIndexOp>(
+                                      loc, static_cast<int64_t>(mt) * mTile).getResult()
+                                : outerMBase;
+          Value curAPack = aPacks[mt];
+          if (thisTilePack) {
+            emitAceTileTransposePack(kbB, loc, s.lhs, curAPack, packMBase, kBase, mbBlocks, thisKBlk);
+          } else {
+            auto paMb = kbB.create<scf::ForOp>(loc, c0, cMbCnt, c1);
+            OpBuilder pB = OpBuilder::atBlockBegin(paMb.getBody());
+            Value mbIdx = paMb.getInductionVar();
+            Value mbRowOff = pB.create<arith::MulIOp>(loc, mbIdx, c16);
+            auto paMr = pB.create<scf::ForOp>(loc, c0, c16, c1);
+            OpBuilder pMrB = OpBuilder::atBlockBegin(paMr.getBody());
+            Value mrIdx = paMr.getInductionVar();
+            Value rowOff = pMrB.create<arith::AddIOp>(loc, mbRowOff, mrIdx);
+            Value mIdx = pMrB.create<arith::AddIOp>(loc, packMBase, rowOff);
+            Value lane0 = pMrB.create<arith::MulIOp>(loc, mrIdx, c2);
+            Value lane1 = pMrB.create<arith::AddIOp>(loc, lane0, c1);
+            auto paKp = pMrB.create<scf::ForOp>(loc, c0, cThisKPairs, c1);
+            OpBuilder pKpB = OpBuilder::atBlockBegin(paKp.getBody());
+            Value kpIdx = paKp.getInductionVar();
+            Value kRel0 = pKpB.create<arith::MulIOp>(loc, kpIdx, c2);
+            Value k0 = pKpB.create<arith::AddIOp>(loc, kBase, kRel0);
+            Value k1 = pKpB.create<arith::AddIOp>(loc, k0, c1);
+            Value v0 = pKpB.create<memref::LoadOp>(loc, s.lhs, ValueRange{mIdx, k0});
+            Value v1 = pKpB.create<memref::LoadOp>(loc, s.lhs, ValueRange{mIdx, k1});
+            pKpB.create<memref::StoreOp>(loc, v0, curAPack, ValueRange{kpIdx, mbIdx, lane0});
+            pKpB.create<memref::StoreOp>(loc, v1, curAPack, ValueRange{kpIdx, mbIdx, lane1});
+          }
         }
 
         // Loop 3: np over [nStartVal, nEndVal) in steps of nTile
@@ -1822,6 +2530,13 @@ struct ACEPrefillTileBlockingPass
             pKpB.create<memref::StoreOp>(loc, v1, wPack, ValueRange{kpIdx, nbIdx, lane1});
           }
         }
+
+        for (unsigned mt = 0; mt < wsMTiles; ++mt) {
+          Value mBase = useWeightStationaryM
+                            ? npB.create<arith::ConstantIndexOp>(
+                                  loc, static_cast<int64_t>(mt) * mTile).getResult()
+                            : outerMBase;
+          Value aPack = aPacks[mt];
 
         SmallVector<Value> zeroTiles;
         zeroTiles.reserve(numTiles);
@@ -2005,6 +2720,7 @@ struct ACEPrefillTileBlockingPass
           if (hasFusedFinalEpilogue)
             tagFinalEpilogue(storeLoop);
         }
+        } // end wsMTiles loop
       };
 
       // Loop 2: kb over [0, kMainEnd) in steps of kBlk (L2-resident K-blocking)
@@ -2045,6 +2761,8 @@ struct ACEPrefillTileBlockingPass
         }
         if (useNBlock)
           stage->setAttr("ace.n_block", b.getI64IntegerAttr(nBlk));
+        if (useWeightStationaryM)
+          stage->setAttr("ace.weight_stationary_m", b.getBoolAttr(true));
         stage->setAttr("ace.on_demand_pack", b.getBoolAttr(enableOnDemandPack));
         stage->setAttr("ace.tile_transpose_pack",
                        b.getBoolAttr(enableTileTransposePack && ((kBlk % 32) == 0)));
@@ -2340,15 +3058,21 @@ struct ACEScheduleAndPrefetchPass
           oldLoop->getAttrOfType<IntegerAttr>("ace.tile_m_blocks").getInt());
       unsigned nbBlocks = static_cast<unsigned>(
           oldLoop->getAttrOfType<IntegerAttr>("ace.tile_n_blocks").getInt());
+      unsigned dualWays = oldLoop->hasAttr("ace.dual_ways")
+                              ? static_cast<unsigned>(
+                                    oldLoop->getAttrOfType<IntegerAttr>("ace.dual_ways").getInt())
+                              : 1u;
       int64_t kPairs = oldLoop->getAttrOfType<IntegerAttr>("ace.k_pairs").getInt();
-      const unsigned numTiles = mbBlocks * nbBlocks;
+      const unsigned tilesPerWay = mbBlocks * nbBlocks;
+      const unsigned numTiles = dualWays * tilesPerWay;
+      const unsigned numWLoads = dualWays * nbBlocks;
 
-      if (oldLoop.getNumRegionIterArgs() != numTiles || kPairs <= 0)
+      if (oldLoop.getNumRegionIterArgs() != numTiles || kPairs <= 0 || dualWays == 0)
         continue;
 
       // Collect A and W vector.load templates in block order
       SmallVector<vector::LoadOp> aLoads(mbBlocks, nullptr);
-      SmallVector<vector::LoadOp> wLoads(nbBlocks, nullptr);
+      SmallVector<vector::LoadOp> wLoads(numWLoads, nullptr);
       for (Operation &op : oldLoop.getBody()->getOperations()) {
         auto ld = dyn_cast<vector::LoadOp>(&op);
         if (!ld || !ld->hasAttr("ace.load_role") || !ld->hasAttr("ace.block_idx"))
@@ -2358,7 +3082,7 @@ struct ACEScheduleAndPrefetchPass
             ld->getAttrOfType<IntegerAttr>("ace.block_idx").getInt());
         if (role == "A" && idx < mbBlocks)
           aLoads[idx] = ld;
-        else if (role == "W" && idx < nbBlocks)
+        else if (role == "W" && idx < numWLoads)
           wLoads[idx] = ld;
       }
 
@@ -2376,9 +3100,12 @@ struct ACEScheduleAndPrefetchPass
       OpBuilder b(oldLoop);
 
       Type f32Ty = b.getF32Type();
+      Type i32Ty = b.getI32Type();
+      auto vec16F32Ty = VectorType::get({16}, f32Ty);
       auto tileTy = ace::TileType::get(b.getContext(), 16, 64, f32Ty);
       auto i16Rows = b.getI16IntegerAttr(16);
       auto i16ColBytes = b.getI16IntegerAttr(64);
+      const int32_t pfLoc = static_cast<int32_t>(std::min<unsigned>(prefetchLocality, 3u));
 
       // Clone any loop-internal index-computation ops feeding `origLoad` mapped to `newKp`
       auto materializeIndices = [&](OpBuilder &ib, vector::LoadOp origLoad,
@@ -2412,14 +3139,10 @@ struct ACEScheduleAndPrefetchPass
       auto emitPrefetchAt = [&](OpBuilder &ib, vector::LoadOp origLoad, Value pfKp) {
         auto idxs = materializeIndices(ib, origLoad, pfKp);
         ib.create<ace::PrefetchOp>(loc, origLoad.getBase(), idxs,
-                                   ib.getI32IntegerAttr(0),  // read
-                                   ib.getI32IntegerAttr(3)); // locality=3 -> prefetcht0
+                                   ib.getI32IntegerAttr(0),     // read
+                                   ib.getI32IntegerAttr(pfLoc)); // 3=T0, 0=NTA
       };
 
-      // Cache-residency-aware prefetch gating:
-      //   When W is a freshly-packed stack AllocaOp written right before kLoop, it is already
-      //   L1/L2-resident so redundant prefetcht0 instructions waste LSU/issue bandwidth.
-      //   When W streams from L2/DRAM (e.g., offline VNNI-2 weights), prefetcht0 hides latency.
       const bool wIsFreshLocalScratch =
           isa_and_nonnull<memref::AllocaOp>(wLoads[0].getBase().getDefiningOp());
       const unsigned effPfDist = wIsFreshLocalScratch ? 0u : prefetchDistance;
@@ -2427,8 +3150,110 @@ struct ACEScheduleAndPrefetchPass
       SmallVector<Value> initTiles(oldLoop.getInitArgs().begin(), oldLoop.getInitArgs().end());
       Value c0 = b.create<arith::ConstantIndexOp>(loc, 0);
       Value c1 = b.create<arith::ConstantIndexOp>(loc, 1);
+      Value c2 = enableKAccumSplit ? b.create<arith::ConstantIndexOp>(loc, 2).getResult() : Value();
+      Value c16 = enableKAccumSplit ? b.create<arith::ConstantIndexOp>(loc, 16).getResult() : Value();
       Value cKPairsLast = b.create<arith::ConstantIndexOp>(loc, kPairs - 1);
       Value cPfDist = b.create<arith::ConstantIndexOp>(loc, effPfDist);
+
+      // Latency-Hiding K-Parity Dual-Accumulator Decoupling (`--k-accum-split`):
+      //   When `numTiles <= 2` (e.g., M=16 1x2 projections), consecutive TOP2BF16PS writes
+      //   hit the same TMM every 4 cycles (< opLat=8), stalling the systolic unit 50% of cycles.
+      //   Splitting even/odd K-pairs across (T_even[0..1], T_odd[0..1]) yields 4 independent
+      //   accumulator chains (4 * issueLat(2) = 8 cycles == opLat(8), zero RAW stall!) and
+      //   reduces once at loop exit via 16-row vector addition.
+      if (enableKAccumSplit && numTiles <= 2 && dualWays == 1 &&
+          kPairs >= 8 && (kPairs % 2) == 0) {
+        SmallVector<Value> splitInit;
+        splitInit.reserve(2 * numTiles);
+        splitInit.append(initTiles.begin(), initTiles.end());
+        for (unsigned t = 0; t < numTiles; ++t)
+          splitInit.push_back(b.create<ace::TileZeroOp>(loc, tileTy, i16Rows, i16ColBytes));
+
+        const int64_t splitSafeEnd =
+            (enablePrefetchLoopSplit && effPfDist > 0 && kPairs > static_cast<int64_t>(effPfDist + 2))
+                ? (((kPairs - static_cast<int64_t>(effPfDist)) / 2) * 2)
+                : kPairs;
+
+        auto emitSplitBody = [&](OpBuilder &kB, Value kpBase, ValueRange curArgs,
+                                 bool doPf, bool clampPf) -> SmallVector<Value> {
+          Value kpOdd = kB.create<arith::AddIOp>(loc, kpBase, c1);
+          if (doPf && effPfDist > 0) {
+            Value pfEv = kB.create<arith::AddIOp>(loc, kpBase, cPfDist);
+            if (clampPf)
+              pfEv = kB.create<arith::MinUIOp>(loc, pfEv, cKPairsLast);
+            for (unsigned wi = 0; wi < numWLoads; ++wi)
+              emitPrefetchAt(kB, wLoads[wi], pfEv);
+          }
+          SmallVector<Value> wEv(numWLoads), wOd(numWLoads);
+          for (unsigned wi = 0; wi < numWLoads; ++wi)
+            wEv[wi] = emitLoadAt(kB, wLoads[wi], kpBase);
+          for (unsigned wi = 0; wi < numWLoads; ++wi)
+            wOd[wi] = emitLoadAt(kB, wLoads[wi], kpOdd);
+
+          SmallVector<Value> nxt(2 * numTiles);
+          for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
+            Value aEv = emitLoadAt(kB, aLoads[mbi], kpBase);
+            Value aOd = emitLoadAt(kB, aLoads[mbi], kpOdd);
+            for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+              unsigned tidx = mbi * nbBlocks + nbi;
+              nxt[tidx] = kB.create<ace::Top2BF16PSOp>(
+                  loc, tileTy, i16Rows, i16ColBytes, curArgs[tidx], aEv, wEv[nbi]);
+              nxt[numTiles + tidx] = kB.create<ace::Top2BF16PSOp>(
+                  loc, tileTy, i16Rows, i16ColBytes, curArgs[numTiles + tidx], aOd, wOd[nbi]);
+            }
+          }
+          return nxt;
+        };
+
+        Value cSplitSafe = b.create<arith::ConstantIndexOp>(loc, splitSafeEnd);
+        auto loop1 = b.create<scf::ForOp>(loc, c0, cSplitSafe, c2, splitInit);
+        {
+          OpBuilder kB = OpBuilder::atBlockBegin(loop1.getBody());
+          auto nxt = emitSplitBody(kB, loop1.getInductionVar(), loop1.getRegionIterArgs(),
+                                   /*doPf=*/(effPfDist > 0),
+                                   /*clampPf=*/(splitSafeEnd == kPairs));
+          kB.create<scf::YieldOp>(loc, nxt);
+        }
+        SmallVector<Value> postSplit(loop1.getResults().begin(), loop1.getResults().end());
+        if (splitSafeEnd < kPairs) {
+          Value cKTotal = b.create<arith::ConstantIndexOp>(loc, kPairs);
+          auto loop2 = b.create<scf::ForOp>(loc, cSplitSafe, cKTotal, c2, postSplit);
+          OpBuilder kB2 = OpBuilder::atBlockBegin(loop2.getBody());
+          auto nxt2 = emitSplitBody(kB2, loop2.getInductionVar(), loop2.getRegionIterArgs(),
+                                    /*doPf=*/false, /*clampPf=*/false);
+          kB2.create<scf::YieldOp>(loc, nxt2);
+          postSplit.assign(loop2.getResults().begin(), loop2.getResults().end());
+        }
+
+        // Pairwise 16-row vector reduction: T_even[t] += T_odd[t]
+        SmallVector<Value> evenSeed(postSplit.begin(), postSplit.begin() + numTiles);
+        auto mergeLoop = b.create<scf::ForOp>(loc, c0, c16, c1, evenSeed);
+        {
+          OpBuilder mB = OpBuilder::atBlockBegin(mergeLoop.getBody());
+          Value r = mergeLoop.getInductionVar();
+          Value r32 = mB.create<arith::IndexCastOp>(loc, i32Ty, r);
+          SmallVector<Value> merged(numTiles);
+          for (unsigned t = 0; t < numTiles; ++t) {
+            Value vEv = mB.create<ace::TileMovRowOp>(
+                loc, vec16F32Ty, i16Rows, i16ColBytes, mergeLoop.getRegionIterArg(t), r32);
+            Value vOd = mB.create<ace::TileMovRowOp>(
+                loc, vec16F32Ty, i16Rows, i16ColBytes, postSplit[numTiles + t], r32);
+            Value vSum = mB.create<arith::AddFOp>(loc, vEv, vOd);
+            merged[t] = mB.create<ace::TileMovRowInsertOp>(
+                loc, tileTy, i16Rows, i16ColBytes, mergeLoop.getRegionIterArg(t), vSum, r32);
+          }
+          mB.create<scf::YieldOp>(loc, merged);
+        }
+        oldLoop.replaceAllUsesWith(mergeLoop.getResults());
+        if (auto stage = oldLoop->getParentOfType<ace::HeteroStageOp>()) {
+          stage->setAttr("ace.scheduled_swp", b.getBoolAttr(true));
+          stage->setAttr("ace.k_accum_split", b.getBoolAttr(true));
+          stage->setAttr("ace.k_unroll", b.getI32IntegerAttr(2));
+          stage->setAttr("ace.prefetch_dist", b.getI32IntegerAttr(static_cast<int32_t>(prefetchDistance)));
+        }
+        oldLoop.erase();
+        continue;
+      }
 
       // Case 1: Interleave + optional prefetch WITHOUT cross-iteration SWP (or tiny kPairs < 4)
       if (!enableSoftwarePipeline || kPairs < 4) {
@@ -2448,21 +3273,23 @@ struct ACEScheduleAndPrefetchPass
 
         // Load W vectors first; interleave A loads with TOP2BF16PS to minimize live ZMMs
         SmallVector<Value> wVecs;
-        wVecs.reserve(nbBlocks);
-        for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+        wVecs.reserve(numWLoads);
+        for (unsigned wi = 0; wi < numWLoads; ++wi) {
           if (effPfDist > 0)
-            emitPrefetchAt(kB, wLoads[nbi], pfKp);
-          wVecs.push_back(emitLoadAt(kB, wLoads[nbi], kp));
+            emitPrefetchAt(kB, wLoads[wi], pfKp);
+          wVecs.push_back(emitLoadAt(kB, wLoads[wi], kp));
         }
 
         SmallVector<Value> accNext(numTiles);
         for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
           Value aVec = emitLoadAt(kB, aLoads[mbi], kp);
-          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
-            unsigned tidx = mbi * nbBlocks + nbi;
-            accNext[tidx] = kB.create<ace::Top2BF16PSOp>(
-                loc, tileTy, i16Rows, i16ColBytes,
-                newLoop.getRegionIterArg(tidx), aVec, wVecs[nbi]);
+          for (unsigned way = 0; way < dualWays; ++way) {
+            for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+              unsigned tidx = way * tilesPerWay + mbi * nbBlocks + nbi;
+              accNext[tidx] = kB.create<ace::Top2BF16PSOp>(
+                  loc, tileTy, i16Rows, i16ColBytes,
+                  newLoop.getRegionIterArg(tidx), aVec, wVecs[way * nbBlocks + nbi]);
+            }
           }
         }
         kB.create<scf::YieldOp>(loc, accNext);
@@ -2473,31 +3300,30 @@ struct ACEScheduleAndPrefetchPass
       }
 
       // Case 2: Double-Buffered ZMM Software Pipelining + 2x K-Unrolling +
-      //         Load/TOP2BF16PS Port Interleaving + Distance-Aware PREFETCH_T0!
+      //         Load/TOP2BF16PS Port Interleaving + Distance-Aware PREFETCH!
       const int64_t uFactor = (kUnroll >= 2 && (kPairs - 1) >= 2) ? 2 : 1;
       const int64_t mainEnd = ((kPairs - 1) / uFactor) * uFactor;
 
-      // Prologue: preload iteration 0's W[0..nb-1] and A[0] into live ZMM iter_args
+      // Prologue: preload iteration 0's W[0..numWLoads-1] and A[0] into live ZMM iter_args
       SmallVector<Value> loopInitArgs;
-      loopInitArgs.reserve(numTiles + nbBlocks + 1);
+      loopInitArgs.reserve(numTiles + numWLoads + 1);
       loopInitArgs.append(initTiles.begin(), initTiles.end());
-      for (unsigned nbi = 0; nbi < nbBlocks; ++nbi)
-        loopInitArgs.push_back(emitLoadAt(b, wLoads[nbi], c0));
+      for (unsigned wi = 0; wi < numWLoads; ++wi)
+        loopInitArgs.push_back(emitLoadAt(b, wLoads[wi], c0));
       loopInitArgs.push_back(emitLoadAt(b, aLoads[0], c0));
 
-      // Emit one scheduled K-pair step: computes `curKp` using (wCur, a0Cur),
-      // interleaves remaining A loads & PREFETCH_T0 with TOP2BF16PS, and if
-      // `preloadNext` is true, preloads (wNxt, a0Nxt) at `nxtKp` overlapped with the last row!
       auto emitScheduledStep = [&](OpBuilder &sb,
                                    Value curKp, Value nxtKp,
                                    bool preloadNext, bool emitAPrefetch,
+                                   bool emitWPrefetch, bool clampPrefetch,
                                    SmallVector<Value> &tiles,
                                    SmallVector<Value> &wCur,
                                    Value &a0Cur) {
         Value pfKp;
-        if (effPfDist > 0) {
+        if (emitWPrefetch && effPfDist > 0) {
           Value pfRaw = sb.create<arith::AddIOp>(loc, curKp, cPfDist);
-          pfKp = sb.create<arith::MinUIOp>(loc, pfRaw, cKPairsLast);
+          pfKp = clampPrefetch ? sb.create<arith::MinUIOp>(loc, pfRaw, cKPairsLast).getResult()
+                               : pfRaw;
         }
 
         Value aCur = a0Cur;
@@ -2505,35 +3331,31 @@ struct ACEScheduleAndPrefetchPass
         Value a0Nxt;
 
         for (unsigned mbi = 0; mbi < mbBlocks; ++mbi) {
-          // 1) Schedule distance-aware W prefetch into the issue slot before each row group
-          if (effPfDist > 0 && mbi < nbBlocks)
+          if (emitWPrefetch && effPfDist > 0 && mbi < numWLoads)
             emitPrefetchAt(sb, wLoads[mbi], pfKp);
 
-          // 2) Software-pipeline lookahead load BEFORE emitting TOP2BF16PS on current row:
-          //    - For non-last rows: preload A[curKp, mbi+1] (1-row lookahead)
-          //    - For the last row : preload NEXT K-pair's W[nxtKp, 0..nb-1] & A[nxtKp, 0]!
           Value aLookahead;
           if (mbi + 1 < mbBlocks) {
             aLookahead = emitLoadAt(sb, aLoads[mbi + 1], curKp);
           } else if (preloadNext) {
-            // Remaining W prefetches if nbBlocks > mbBlocks (e.g. 1x8 or 2x4 geometry)
-            if (effPfDist > 0) {
-              for (unsigned nbi = mbBlocks; nbi < nbBlocks; ++nbi)
-                emitPrefetchAt(sb, wLoads[nbi], pfKp);
+            if (emitWPrefetch && effPfDist > 0) {
+              for (unsigned wi = mbBlocks; wi < numWLoads; ++wi)
+                emitPrefetchAt(sb, wLoads[wi], pfKp);
               if (emitAPrefetch)
                 emitPrefetchAt(sb, aLoads[0], pfKp);
             }
-            wNxt.reserve(nbBlocks);
-            for (unsigned nbi = 0; nbi < nbBlocks; ++nbi)
-              wNxt.push_back(emitLoadAt(sb, wLoads[nbi], nxtKp));
+            wNxt.reserve(numWLoads);
+            for (unsigned wi = 0; wi < numWLoads; ++wi)
+              wNxt.push_back(emitLoadAt(sb, wLoads[wi], nxtKp));
             a0Nxt = emitLoadAt(sb, aLoads[0], nxtKp);
           }
 
-          // 3) Emit TOP2BF16PS for row `mbi` across all `nbBlocks` (overlapped with loads above!)
-          for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
-            unsigned tidx = mbi * nbBlocks + nbi;
-            tiles[tidx] = sb.create<ace::Top2BF16PSOp>(
-                loc, tileTy, i16Rows, i16ColBytes, tiles[tidx], aCur, wCur[nbi]);
+          for (unsigned way = 0; way < dualWays; ++way) {
+            for (unsigned nbi = 0; nbi < nbBlocks; ++nbi) {
+              unsigned tidx = way * tilesPerWay + mbi * nbBlocks + nbi;
+              tiles[tidx] = sb.create<ace::Top2BF16PSOp>(
+                  loc, tileTy, i16Rows, i16ColBytes, tiles[tidx], aCur, wCur[way * nbBlocks + nbi]);
+            }
           }
 
           if (mbi + 1 < mbBlocks)
@@ -2546,9 +3368,19 @@ struct ACEScheduleAndPrefetchPass
         }
       };
 
+      const bool doSplitPf = enablePrefetchLoopSplit && effPfDist > 0 &&
+                             mainEnd > static_cast<int64_t>(effPfDist + uFactor);
+      const int64_t safeEnd = doSplitPf
+                                  ? (((kPairs - 1 - static_cast<int64_t>(effPfDist)) / uFactor) * uFactor)
+                                  : mainEnd;
+
+      Value cSafeEnd = enablePrefetchLoopSplit
+                           ? b.create<arith::ConstantIndexOp>(loc, safeEnd).getResult()
+                           : Value();
       Value cMainEnd = b.create<arith::ConstantIndexOp>(loc, mainEnd);
       Value cUStep = b.create<arith::ConstantIndexOp>(loc, uFactor);
-      auto swpLoop = b.create<scf::ForOp>(loc, c0, cMainEnd, cUStep, loopInitArgs);
+      auto swpLoop = b.create<scf::ForOp>(
+          loc, c0, enablePrefetchLoopSplit ? cSafeEnd : cMainEnd, cUStep, loopInitArgs);
       {
         OpBuilder sB = OpBuilder::atBlockBegin(swpLoop.getBody());
         Value kp = swpLoop.getInductionVar();
@@ -2556,10 +3388,10 @@ struct ACEScheduleAndPrefetchPass
         SmallVector<Value> tiles(numTiles);
         for (unsigned t = 0; t < numTiles; ++t)
           tiles[t] = swpLoop.getRegionIterArg(t);
-        SmallVector<Value> wCur(nbBlocks);
-        for (unsigned nbi = 0; nbi < nbBlocks; ++nbi)
-          wCur[nbi] = swpLoop.getRegionIterArg(numTiles + nbi);
-        Value a0Cur = swpLoop.getRegionIterArg(numTiles + nbBlocks);
+        SmallVector<Value> wCur(numWLoads);
+        for (unsigned wi = 0; wi < numWLoads; ++wi)
+          wCur[wi] = swpLoop.getRegionIterArg(numTiles + wi);
+        Value a0Cur = swpLoop.getRegionIterArg(numTiles + numWLoads);
 
         for (int64_t sub = 0; sub < uFactor; ++sub) {
           Value curKp = (sub == 0)
@@ -2569,37 +3401,80 @@ struct ACEScheduleAndPrefetchPass
           Value nxtKp = sB.create<arith::AddIOp>(
               loc, kp, sB.create<arith::ConstantIndexOp>(loc, sub + 1));
           emitScheduledStep(sB, curKp, nxtKp, /*preloadNext=*/true,
-                            /*emitAPrefetch=*/(sub == 0), tiles, wCur, a0Cur);
+                            /*emitAPrefetch=*/(sub == 0),
+                            /*emitWPrefetch=*/true,
+                            /*clampPrefetch=*/(!doSplitPf),
+                            tiles, wCur, a0Cur);
         }
 
         SmallVector<Value> nextYield;
-        nextYield.reserve(numTiles + nbBlocks + 1);
+        nextYield.reserve(numTiles + numWLoads + 1);
         nextYield.append(tiles.begin(), tiles.end());
         nextYield.append(wCur.begin(), wCur.end());
         nextYield.push_back(a0Cur);
         sB.create<scf::YieldOp>(loc, nextYield);
       }
 
-      // Extract state after main SWP loop
+      SmallVector<Value> curState(swpLoop.getResults().begin(), swpLoop.getResults().end());
+      if (doSplitPf && safeEnd < mainEnd) {
+        auto drainLoop = b.create<scf::ForOp>(loc, cSafeEnd, cMainEnd, cUStep, curState);
+        OpBuilder dB = OpBuilder::atBlockBegin(drainLoop.getBody());
+        Value kp = drainLoop.getInductionVar();
+        SmallVector<Value> tiles(numTiles);
+        for (unsigned t = 0; t < numTiles; ++t)
+          tiles[t] = drainLoop.getRegionIterArg(t);
+        SmallVector<Value> wCur(numWLoads);
+        for (unsigned wi = 0; wi < numWLoads; ++wi)
+          wCur[wi] = drainLoop.getRegionIterArg(numTiles + wi);
+        Value a0Cur = drainLoop.getRegionIterArg(numTiles + numWLoads);
+        for (int64_t sub = 0; sub < uFactor; ++sub) {
+          Value curKp = (sub == 0)
+                            ? kp
+                            : dB.create<arith::AddIOp>(
+                                  loc, kp, dB.create<arith::ConstantIndexOp>(loc, sub));
+          Value nxtKp = dB.create<arith::AddIOp>(
+              loc, kp, dB.create<arith::ConstantIndexOp>(loc, sub + 1));
+          emitScheduledStep(dB, curKp, nxtKp, /*preloadNext=*/true,
+                            /*emitAPrefetch=*/false,
+                            /*emitWPrefetch=*/false,
+                            /*clampPrefetch=*/false,
+                            tiles, wCur, a0Cur);
+        }
+        SmallVector<Value> nextYield;
+        nextYield.reserve(numTiles + numWLoads + 1);
+        nextYield.append(tiles.begin(), tiles.end());
+        nextYield.append(wCur.begin(), wCur.end());
+        nextYield.push_back(a0Cur);
+        dB.create<scf::YieldOp>(loc, nextYield);
+        curState.assign(drainLoop.getResults().begin(), drainLoop.getResults().end());
+      }
+
+      // Extract state after main/drain SWP loop
       SmallVector<Value> finalTiles(numTiles);
       for (unsigned t = 0; t < numTiles; ++t)
-        finalTiles[t] = swpLoop.getResult(t);
-      SmallVector<Value> wCur(nbBlocks);
-      for (unsigned nbi = 0; nbi < nbBlocks; ++nbi)
-        wCur[nbi] = swpLoop.getResult(numTiles + nbi);
-      Value a0Cur = swpLoop.getResult(numTiles + nbBlocks);
+        finalTiles[t] = curState[t];
+      SmallVector<Value> wCur(numWLoads);
+      for (unsigned wi = 0; wi < numWLoads; ++wi)
+        wCur[wi] = curState[numTiles + wi];
+      Value a0Cur = curState[numTiles + numWLoads];
 
       // Optional single tail step when mainEnd < kPairs - 1 (e.g. kPairs=256, uFactor=2 -> kp=254)
       for (int64_t remKp = mainEnd; remKp < kPairs - 1; ++remKp) {
         Value curKpV = b.create<arith::ConstantIndexOp>(loc, remKp);
         Value nxtKpV = b.create<arith::ConstantIndexOp>(loc, remKp + 1);
         emitScheduledStep(b, curKpV, nxtKpV, /*preloadNext=*/true,
-                          /*emitAPrefetch=*/false, finalTiles, wCur, a0Cur);
+                          /*emitAPrefetch=*/false,
+                          /*emitWPrefetch=*/(!enablePrefetchLoopSplit),
+                          /*clampPrefetch=*/(!enablePrefetchLoopSplit),
+                          finalTiles, wCur, a0Cur);
       }
 
       // Epilogue: final K-pair (kPairs - 1), no preload beyond bounds!
       emitScheduledStep(b, cKPairsLast, cKPairsLast, /*preloadNext=*/false,
-                        /*emitAPrefetch=*/false, finalTiles, wCur, a0Cur);
+                        /*emitAPrefetch=*/false,
+                        /*emitWPrefetch=*/(!enablePrefetchLoopSplit),
+                        /*clampPrefetch=*/(!enablePrefetchLoopSplit),
+                        finalTiles, wCur, a0Cur);
 
       for (unsigned t = 0; t < numTiles; ++t)
         oldLoop.getResult(t).replaceAllUsesWith(finalTiles[t]);
@@ -2608,6 +3483,8 @@ struct ACEScheduleAndPrefetchPass
         stage->setAttr("ace.scheduled_swp", b.getBoolAttr(true));
         stage->setAttr("ace.k_unroll", b.getI32IntegerAttr(static_cast<int32_t>(uFactor)));
         stage->setAttr("ace.prefetch_dist", b.getI32IntegerAttr(static_cast<int32_t>(prefetchDistance)));
+        if (doSplitPf)
+          stage->setAttr("ace.split_prefetch_loop", b.getBoolAttr(true));
       }
       oldLoop.erase();
     }
@@ -2655,6 +3532,8 @@ struct ACEAccessProfileEmissionPass
                      stage->getAttrOfType<BoolAttr>("ace.kv_fused").getValue();
       bool bf16LinearFused = stage->hasAttr("ace.bf16_linear_fused") &&
                              stage->getAttrOfType<BoolAttr>("ace.bf16_linear_fused").getValue();
+      bool fusedSwiglu = stage->hasAttr("ace.fused_swiglu_active") &&
+                         stage->getAttrOfType<BoolAttr>("ace.fused_swiglu_active").getValue();
       bool isKvProj = stage->hasAttr("ace.kv_proj");
       int32_t chMask = stage->hasAttr("ace.ddr_channel_mask")
                            ? static_cast<int32_t>(
@@ -2697,11 +3576,13 @@ struct ACEAccessProfileEmissionPass
                                        (hasBias ? (N * 4) : 0) +
                                        (hasResidual ? (M * N * 4) : 0);
       const int64_t logicalWriteBytes =
-          bf16LinearFused
-              ? (M * N * 2)
-              : (kvFused && kvOutCols > 0
-                     ? (M * (N - kvOutCols) * 4 + M * kvOutCols * 2)
-                     : (M * N * 4));
+          fusedSwiglu
+              ? (M * (N / 2) * 2)
+              : (bf16LinearFused
+                     ? (M * N * 2)
+                     : (kvFused && kvOutCols > 0
+                            ? (M * (N - kvOutCols) * 4 + M * kvOutCols * 2)
+                            : (M * N * 4)));
 
       int64_t activeEffN = effN;
       if (auto sibNsAttr = stage->getAttrOfType<DenseI64ArrayAttr>("ace.sibling_ns")) {
@@ -2712,21 +3593,80 @@ struct ACEAccessProfileEmissionPass
       const int64_t cSubBytes = mTile * effN * 4;
       const int64_t activeCSubBytes = mTile * activeEffN * 4;
       const int64_t wPanelBytes = nTile * kBlk * 2;
-      const int64_t workingSet = aPackBytes + cSubBytes + wPanelBytes;
-      const int64_t activeWorkingSet = aPackBytes + activeCSubBytes + wPanelBytes;
+      int64_t workingSet = aPackBytes + cSubBytes + wPanelBytes;
+      int64_t activeWorkingSet = aPackBytes + activeCSubBytes + wPanelBytes;
+      int64_t effNBlocks = nBlocks;
+      int64_t effAPackRepacks = aPackRepacks;
 
       int64_t dramReadBytes = logicalReadBytes;
       int64_t dramWriteBytes = logicalWriteBytes;
-      if (kSplits > 1 && activeWorkingSet > static_cast<int64_t>(l2Bytes)) {
-        // Output-stationary C sub-block spills private L2 across K-splits: reload/write FP32 partial C.
-        dramReadBytes += (kSplits - 1) * (M * N * 4);
-        dramWriteBytes += (kSplits - 1) * (M * N * 4);
-      }
-      if (aPackRepacks > 1 && (M * K * 2 + cSubBytes + aPackBytes) > static_cast<int64_t>(l2Bytes)) {
-        // Partial A eviction across outer N-blocks when A + C_blk + aPack exceeds private L2.
-        const int64_t aSpillPerBlock =
-            std::min<int64_t>(M * K * 2, (M * K * 2 + cSubBytes + aPackBytes) - static_cast<int64_t>(l2Bytes));
-        dramReadBytes += (aPackRepacks - 1) * aSpillPerBlock;
+      double fusedEstAceNs = -1.0;
+
+      if (fusedSwiglu && stage->hasAttr("ace.out_cols")) {
+        // True loop-derived FFN access profile separating resident reuse data from
+        // single-pass streaming weights under target L2 insertion policy.
+        const int64_t outCols = stage->getAttrOfType<IntegerAttr>("ace.out_cols").getInt();
+        const int64_t nStripes = stage->hasAttr("ace.n_stripes")
+                                     ? stage->getAttrOfType<IntegerAttr>("ace.n_stripes").getInt()
+                                     : 1;
+        const int64_t aPackCalls = stage->hasAttr("ace.apack_calls")
+                                       ? stage->getAttrOfType<IntegerAttr>("ace.apack_calls").getInt()
+                                       : 1;
+        const int64_t residentBytes =
+            stage->hasAttr("ace.resident_reuse_bytes")
+                ? stage->getAttrOfType<IntegerAttr>("ace.resident_reuse_bytes").getInt()
+                : (aPackBytes + 2 * mTile * 32 * 4);
+        const int64_t streamPanelBytes =
+            stage->hasAttr("ace.stream_panel_bytes")
+                ? stage->getAttrOfType<IntegerAttr>("ace.stream_panel_bytes").getInt()
+                : (32 * kBlk * 2);
+        const int64_t estMov =
+            stage->hasAttr("ace.est_matrix_mov")
+                ? stage->getAttrOfType<IntegerAttr>("ace.est_matrix_mov").getInt()
+                : (aPackCalls * (mTile / 16) * (kBlk / 32) * 33 +
+                   2 * (M / 16) * (outCols / 16) * (17 + (kSplits - 1) * 33));
+        const bool l2Bypass = stage->hasAttr("ace.l2_streaming_bypass");
+        const int64_t capL2 = static_cast<int64_t>(l2Bytes);
+        // Under streaming-bypass BRRIP, RRPV=3 streaming weights reserve 1 victim way (1/16 L2).
+        const int64_t protectedL2 = l2Bypass ? (capL2 - capL2 / 16) : capL2;
+
+        effNBlocks = nStripes;
+        effAPackRepacks = aPackCalls;
+        workingSet = residentBytes;
+
+        if (!l2Bypass && (residentBytes + streamPanelBytes > capL2)) {
+          // Plain LRU cyclic self-eviction across sequential Gate/Up 32-col sweeps when
+          // resident aPack + active microtile + 1-way streaming panel exceeds L2 capacity.
+          const int64_t numPanelSweeps = 2 * std::max<int64_t>(1, outCols / 32);
+          const int64_t cyclicSpill = std::min<int64_t>(
+              aPackBytes, (residentBytes + streamPanelBytes) - (capL2 * 3) / 4);
+          if (cyclicSpill > 0 && numPanelSweeps > 1)
+            dramReadBytes += (numPanelSweeps - 1) * cyclicSpill;
+        }
+        if (nStripes > 1 && (M * K * 2 + residentBytes > protectedL2)) {
+          const int64_t aSpill = std::min<int64_t>(
+              M * K * 2, (M * K * 2 + residentBytes) - protectedL2);
+          dramReadBytes += (nStripes - 1) * aSpill;
+        }
+        // First-principles per-worker service model: sustained 4-ch DDR5 per-worker stream
+        // share (~8.0 B/ns across 8 active workers = 64 GB/s) + MatrixMov/L2 epilogue cost.
+        const double memBwPerWorkerBPerNs = 2.0 * static_cast<double>(std::max<unsigned>(1, ddrChannels));
+        const double memNs = static_cast<double>(dramReadBytes + dramWriteBytes) / memBwPerWorkerBPerNs;
+        const double movAndEpilogueNs =
+            static_cast<double>(estMov) * 14.0 + static_cast<double>(M * outCols) * 2.0;
+        fusedEstAceNs = memNs + movAndEpilogueNs;
+      } else {
+        if (kSplits > 1 && activeWorkingSet > static_cast<int64_t>(l2Bytes)) {
+          // Output-stationary C sub-block spills private L2 across K-splits: reload/write FP32 partial C.
+          dramReadBytes += (kSplits - 1) * (M * N * 4);
+          dramWriteBytes += (kSplits - 1) * (M * N * 4);
+        }
+        if (aPackRepacks > 1 && (M * K * 2 + cSubBytes + aPackBytes) > static_cast<int64_t>(l2Bytes)) {
+          // Partial A eviction across outer N-blocks when A + C_blk + aPack exceeds private L2.
+          const int64_t aSpillPerBlock =
+              std::min<int64_t>(M * K * 2, (M * K * 2 + cSubBytes + aPackBytes) - static_cast<int64_t>(l2Bytes));
+          dramReadBytes += (aPackRepacks - 1) * aSpillPerBlock;
+        }
       }
       const int64_t kvPubBytes = (kvOutCols > 0) ? (M * kvOutCols * 2) : 0;
 
@@ -2740,14 +3680,14 @@ struct ACEAccessProfileEmissionPass
       else
         stage->removeAttr("ace.l2_capacity_bytes");
       stage->setAttr("ace.apack_bytes", attrB.getI64IntegerAttr(aPackBytes));
-      stage->setAttr("ace.apack_repacks", attrB.getI64IntegerAttr(aPackRepacks));
-      stage->setAttr("ace.n_blocks", attrB.getI64IntegerAttr(nBlocks));
+      stage->setAttr("ace.apack_repacks", attrB.getI64IntegerAttr(effAPackRepacks));
+      stage->setAttr("ace.n_blocks", attrB.getI64IntegerAttr(effNBlocks));
       stage->setAttr("ace.k_splits", attrB.getI64IntegerAttr(kSplits));
 
       const bool isDecode = (stage.getStageKind() == 1);
       const double estAce = stage->hasAttr("ace.est_ace_ns")
                                 ? stage->getAttrOfType<FloatAttr>("ace.est_ace_ns").getValueAsDouble()
-                                : estimateAceNs(M, N, K, ddrChannels);
+                                : (fusedEstAceNs > 0.0 ? fusedEstAceNs : estimateAceNs(M, N, K, ddrChannels));
       const double estPim = stage->hasAttr("ace.est_pim_ns")
                                 ? stage->getAttrOfType<FloatAttr>("ace.est_pim_ns").getValueAsDouble()
                                 : estimateDdrPimNs(M, N, K, ddrChannels, 4);

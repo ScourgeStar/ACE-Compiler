@@ -179,6 +179,58 @@ void ace_swiglu_fp32_to_bf16_avx10(const float *gate, const float *up,
     }
 }
 
+/* Fused L1-hot micro-tile SwiGLU(Gate[m_rows, n_cols], Up[m_rows, n_cols]) -> BF16 strided store.
+ * Called directly per 32x32 / 16x64 micro-tile by Simultaneous 8-TMM ACE codegen, eliminating
+ * the entire 1.16 MiB/core FP32 Gate/Up workspace & DDR5 spill while preserving 100% RNE exactness. */
+void ace_runtime_swiglu_microtile_bf16_avx10(const float *gate_tile, const float *up_tile,
+                                             uint16_t *out_bf16, int32_t m_base,
+                                             int32_t n_base, int32_t n_stride,
+                                             int32_t m_rows, int32_t n_cols) {
+    const __m512 v_zero = _mm512_setzero_ps();
+    const __m512 v_one  = _mm512_set1_ps(1.0f);
+    for (int32_t r = 0; r < m_rows; ++r) {
+        const float *g_row = gate_tile + (size_t)r * (size_t)n_cols;
+        const float *u_row = up_tile   + (size_t)r * (size_t)n_cols;
+        uint16_t *dst_row  = out_bf16  + (size_t)(m_base + r) * (size_t)n_stride + (size_t)n_base;
+        int32_t c = 0;
+        for (; c + 32 <= n_cols; c += 32) {
+            __m512 g0 = _mm512_loadu_ps(g_row + c);
+            __m512 u0 = _mm512_loadu_ps(u_row + c);
+            __m512 g1 = _mm512_loadu_ps(g_row + c + 16);
+            __m512 u1 = _mm512_loadu_ps(u_row + c + 16);
+            __m512 e0 = ace_exp_ps_zmm(_mm512_sub_ps(v_zero, g0));
+            __m512 e1 = ace_exp_ps_zmm(_mm512_sub_ps(v_zero, g1));
+            __m512 r0 = _mm512_mul_ps(_mm512_div_ps(g0, _mm512_add_ps(v_one, e0)), u0);
+            __m512 r1 = _mm512_mul_ps(_mm512_div_ps(g1, _mm512_add_ps(v_one, e1)), u1);
+            ace_store_cvtneps2bf16(dst_row + c, r0);
+            ace_store_cvtneps2bf16(dst_row + c + 16, r1);
+            __m512i f0 = swiglu_flag_vec(g0, r0);
+            __m512i f1 = swiglu_flag_vec(g1, r1);
+            _Alignas(64) uint64_t comb[8];
+            _mm512_store_si512(comb, _mm512_or_si512(f0, f1));
+            __asm__ volatile("" : "+m"(comb));
+            uint64_t any = (comb[0] | comb[1]) | (comb[2] | comb[3]) |
+                           (comb[4] | comb[5]) | (comb[6] | comb[7]);
+            if (__builtin_expect((any & UINT64_C(0x8000000080000000)) != 0, 0)) {
+                check_repair_swiglu(dst_row + c, g_row + c, u_row + c, f0);
+                check_repair_swiglu(dst_row + c + 16, g_row + c + 16, u_row + c + 16, f1);
+            }
+        }
+        for (; c + 16 <= n_cols; c += 16) {
+            __m512 g0 = _mm512_loadu_ps(g_row + c);
+            __m512 u0 = _mm512_loadu_ps(u_row + c);
+            __m512 e0 = ace_exp_ps_zmm(_mm512_sub_ps(v_zero, g0));
+            __m512 r0 = _mm512_mul_ps(_mm512_div_ps(g0, _mm512_add_ps(v_one, e0)), u0);
+            store_swiglu(dst_row + c, g_row + c, u_row + c, g0, r0);
+        }
+        for (; c < n_cols; ++c) {
+            float g = g_row[c];
+            float silu = g / (1.0f + expf(-g));
+            dst_row[c] = ace_fp32_to_bf16_rne(silu * u_row[c]);
+        }
+    }
+}
+
 /* 1b. AVX-512F Fused TP Partial Reduction + Residual + Optional RMSNorm (exact rank order!) */
 void ace_tp_reduce_res_rmsnorm_avx10(const float *partial, size_t stride, int tp,
                                      const float *residual, float *output,

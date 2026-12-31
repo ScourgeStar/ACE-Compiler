@@ -258,3 +258,24 @@ void ace_sw_decode_layer_pim_ref(const ace_model_config_t *cfg,
     free(attn_out); free(attn_bf16); free(h_mid);
     free(gate); free(up); free(swi_bf16);
 }
+
+void ace_runtime_swiglu_microtile_bf16(const float *gate_tile, const float *up_tile,
+                                       uint16_t *out_bf16, int32_t m_base,
+                                       int32_t n_base, int32_t n_stride,
+                                       int32_t m_rows, int32_t n_cols) {
+#ifdef ACE_ENABLE_AVX10_OPS
+    ace_runtime_swiglu_microtile_bf16_avx10(gate_tile, up_tile, out_bf16,
+                                            m_base, n_base, n_stride, m_rows, n_cols);
+#else
+    for (int32_t r = 0; r < m_rows; ++r) {
+        const float *gr = gate_tile + (size_t)r * (size_t)n_cols;
+        const float *ur = up_tile   + (size_t)r * (size_t)n_cols;
+        uint16_t *dr    = out_bf16  + (size_t)(m_base + r) * (size_t)n_stride + (size_t)n_base;
+        for (int32_t c = 0; c < n_cols; ++c) {
+            float g = gr[c];
+            float silu = g / (1.0f + expf(-g));
+            dr[c] = ace_fp32_to_bf16_rne(silu * ur[c]);
+        }
+    }
+#endif
+}

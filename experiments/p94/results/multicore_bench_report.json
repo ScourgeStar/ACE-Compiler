@@ -1,0 +1,19 @@
+{
+  "binary_acceleration": {
+    "old_gem5_wall_s": 781.776,
+    "new_icelake_lto_gem5_wall_s": 921.945,
+    "binary_speedup_x": 0.848,
+    "old_roi_ticks": 8862820500,
+    "new_roi_ticks": 8862820500,
+    "cycle_exact_match": true
+  },
+  "layer_sharded_4core_acceleration": {
+    "monolithic_4p28d_wall_s": 6320.489,
+    "sharded_4core_4p28d_wall_s": 1689.131,
+    "sharded_wall_speedup_x": 3.742,
+    "combined_vs_old_monolithic_speedup_x": 3.173,
+    "monolithic_roi_ms": 68.9736,
+    "stitched_roi_ms": 68.7102,
+    "roi_fidelity_error_pct": 0.382
+  }
+}

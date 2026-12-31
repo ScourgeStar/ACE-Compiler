@@ -49,6 +49,9 @@ def build_unified_compiler_plan(
     tensor_parallel: int = 1,
     ffn_tensor_parallel: int | None = None,
     tensor_auto_mode: bool | str | None = None,
+    paired_gqa_tp8: bool = False,
+    fused_gate_up_swiglu: bool = False,
+    frontend_coopt: bool = False,
 ) -> dict:
     target.validate_for_cfg(cfg)
     l2_bytes = int(target.l2_bytes)
@@ -57,8 +60,17 @@ def build_unified_compiler_plan(
     if tensor_parallel > 1 and tensor_auto_mode:
         mode = normalize_auto_mode(tensor_auto_mode)
         tensor_variants = plan_tensor_projections(
-            cfg, tensor_parallel, ffn_tensor_parallel,
-            mode=mode, l2_bytes=l2_bytes)
+            cfg,
+            tensor_parallel,
+            ffn_tensor_parallel,
+            mode=mode,
+            l2_bytes=l2_bytes,
+            paired_gqa_tp8=paired_gqa_tp8,
+            l2_ways=int(target.l2_ways),
+            l2_streaming_policy=target.l2_streaming_policy,
+            fused_gate_up_swiglu=fused_gate_up_swiglu,
+            ddr_channels=int(target.ddr_channels),
+        )
     snake_enabled = any(spec["k_block"] < spec["local_k"] and spec["local_n"] > 32
                         for spec in projections.values())
     # Keep the common pass option conservative.  Per-projection attrs carry the
@@ -113,6 +125,18 @@ def build_unified_compiler_plan(
     }
     if tensor_variants is not None:
         plan["prefill"]["tensor_variants"] = tensor_variants
+    if (target.l2_streaming_policy != "lru" or
+            target.streaming_bypass_region != "none" or
+            target.ddr_pim_arbitration != "default" or
+            paired_gqa_tp8 or fused_gate_up_swiglu or frontend_coopt):
+        plan["target"]["l2_ways"] = int(target.l2_ways)
+        plan["target"]["l2_streaming_policy"] = target.l2_streaming_policy
+        plan["target"]["streaming_bypass_region"] = target.streaming_bypass_region
+        plan["target"]["ddr_pim_arbitration"] = target.ddr_pim_arbitration
+        plan["prefill"]["fusion"]["gate_up_swiglu_zero_spill"] = bool(fused_gate_up_swiglu)
+        plan["prefill"]["software_pipeline"]["k_accum_split"] = bool(frontend_coopt)
+        plan["prefill"]["software_pipeline"]["split_prefetch_loop"] = bool(frontend_coopt)
+        plan["scheduler"]["objective"] = "unconstrained_joint_makespan"
     plan["sha256"] = plan_digest(plan)
     return plan
 

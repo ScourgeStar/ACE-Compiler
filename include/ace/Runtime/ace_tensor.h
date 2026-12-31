@@ -28,12 +28,22 @@ typedef void (*ace_gate_up_fused_fn_t)(
     float *C_gate, const uint16_t *W_gate,
     float *C_up, const uint16_t *W_up);
 
+typedef void (*ace_gate_up_swiglu_fn_t)(
+    const uint16_t *A,
+    uint16_t *Out_bf16,
+    const uint16_t *W_gate,
+    const uint16_t *W_up);
+
 typedef struct {
     ace_layer_kernel_table_t projections;
     ace_proj_nobias_fn_t o_partial, down_partial;
     ace_qkv_fused_bias_fn_t qkv_fused_bias;
     ace_qkv_fused_nobias_fn_t qkv_fused_nobias;
     ace_gate_up_fused_fn_t gate_up_fused;
+    ace_gate_up_swiglu_fn_t gate_up_swiglu_fused;
+    ace_gate_up_swiglu_fn_t gate_up_swiglu_c512;
+    ace_gate_up_swiglu_fn_t gate_up_swiglu_c64;
+    ace_proj_nobias_fn_t down_c64;
     int unfused_qkv_bias;
     int unfused_v_epilogue;
 } ace_tensor_kernels_t;
@@ -55,6 +65,19 @@ typedef struct {
     /* P7/P8 AW-PIM: optional phase gate / slack-bounded controller. */
     volatile uint32_t *pim_phase_gate;
     ace_phase_ctrl_t *pim_phase_ctrl;
+    /* P94 Compiler-Microarch Co-Optimization:
+     *   - tp8_single_read: Full 8-core GQA-split TP8 Attention + Folded-Zigzag causal balance
+     *   - dynamic_ffn_steal: Lock-free 64-col Panel32 FFN work-stealing + 0x98 PIM rank telemetry */
+    int tp8_single_read;
+    int dynamic_ffn_steal;
+    volatile unsigned *tp8_sync;       /* [4] atomic pair counters (zeroed before ATTN_O) */
+    volatile unsigned *dyn_gu_cursor;  /* [8] atomic Gate+Up+SwiGLU 64-col chunk cursors */
+    volatile unsigned *dyn_gu_done;    /* [8] atomic Gate+Up+SwiGLU completed chunks */
+    volatile unsigned *dyn_dn_cursor;  /* [8] atomic Down_proj 64-col chunk cursors */
+    volatile unsigned *dyn_stolen_gu;  /* total stolen Gate+Up+SwiGLU chunks */
+    volatile unsigned *dyn_stolen_dn;  /* total stolen Down_proj chunks */
+    /* Single FFN policy decision, published by the phase dispatcher before any work. */
+    uint64_t ffn_start_telemetry;
 } ace_tensor_job_t;
 
 enum ace_tensor_stage {

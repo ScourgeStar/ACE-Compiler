@@ -180,6 +180,10 @@ void     ace_m5_work_begin(void);
 void     ace_m5_work_end(void);
 uint64_t ace_hw_cur_tick(void);
 uint64_t ace_pim_get_done_tick(void);
+uint64_t ace_pim_get_rank_telemetry(void);
+uint64_t ace_pim_get_ring_completed(void);
+void     ace_pim_set_qos_mode(uint32_t rank_stagger, uint32_t host_turn_ns);
+uint64_t ace_pim_get_qos_mode(void);
 void     ace_pim_submit_async(uint32_t m_eff, uint32_t n_dim, uint32_t k_dim,
                               uint32_t ch_mask, uint32_t rank_mask,
                               uint32_t num_chunks, uint32_t gap_ns);
@@ -238,6 +242,14 @@ void ace_swiglu_fp32_to_bf16_avx10(const float *gate, const float *up,
 /* AVX-512F Decode helpers. Full-vector BF16 packing flushes FP32 subnormals. */
 void ace_add_fp32_avx10(float *dst, const float *a, const float *b, size_t n);
 void ace_fp32_to_bf16_avx10(const float *src, uint16_t *dst, size_t n);
+void ace_runtime_swiglu_microtile_bf16(const float *gate_tile, const float *up_tile,
+                                       uint16_t *out_bf16, int32_t m_base,
+                                       int32_t n_base, int32_t n_stride,
+                                       int32_t m_rows, int32_t n_cols);
+void ace_runtime_swiglu_microtile_bf16_avx10(const float *gate_tile, const float *up_tile,
+                                             uint16_t *out_bf16, int32_t m_base,
+                                             int32_t n_base, int32_t n_stride,
+                                             int32_t m_rows, int32_t n_cols);
 void ace_decode_softmax_bf16_avx10(const float *scores_in, float *scores_scratch,
                                    uint16_t *prob_out, unsigned rows, float scale);
 uint32_t ace_lm_head_bf16_avx10(const uint16_t *x_bf16, const uint16_t *lm_head,

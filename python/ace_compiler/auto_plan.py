@@ -39,14 +39,31 @@ def tensor_target(mode: str | None, l2_bytes: int | None, movement_timing: bool)
     return validate_l2_bytes(l2_bytes)
 
 
-def validate_tensor_grid(cfg: dict, tp: int, ffn_tp: int | None = None) -> None:
-    """Reject shards that split a GQA group or a VNNI2 output panel."""
+def validate_tensor_grid(
+    cfg: dict,
+    tp: int,
+    ffn_tp: int | None = None,
+    *,
+    paired_gqa_tp8: bool = False,
+) -> None:
+    """Reject shards that split a GQA group (unless paired_gqa_tp8) or a VNNI2 output panel."""
+    q, kv, h = cfg["num_attention_heads"], cfg["num_key_value_heads"], cfg["head_dim"]
+    if paired_gqa_tp8 and tp == 8:
+        ftp = tp if ffn_tp is None else ffn_tp
+        if type(ftp) is not int or ftp != 8:
+            raise ValueError("paired_gqa_tp8 requires tp == 8 and ffn_tp == 8")
+        if (kv <= 0 or tp != 2 * kv or q < kv or q % kv or h <= 0 or h % 2
+                or q * h != cfg["hidden_size"]):
+            raise ValueError("paired_gqa_tp8 requires 2 adjacent workers per GQA KV head (tp == 2 * H_kv)")
+        if (any(w <= 0 or w % (32 * tp) for w in (cfg["hidden_size"], kv * h))
+                or cfg["intermediate_size"] <= 0 or cfg["intermediate_size"] % (32 * ftp)):
+            raise ValueError("paired_gqa_tp8 requires D, KV and FFN local widths divisible by 32")
+        return
     if type(tp) is not int or tp not in (2, 4):
         raise ValueError("tensor parallelism requires 2 or 4 shards")
     ftp = tp if ffn_tp is None else ffn_tp
     if type(ftp) is not int or ftp not in (2, 4, 8) or ftp < tp or ftp % tp:
         raise ValueError("FFN tensor parallelism must be 2, 4 or 8 and a multiple of tensor_parallel")
-    q, kv, h = cfg["num_attention_heads"], cfg["num_key_value_heads"], cfg["head_dim"]
     if (kv <= 0 or kv % tp or q < kv or q % kv or h <= 0 or h % 2
             or q * h != cfg["hidden_size"]):
         raise ValueError("tensor parallelism requires whole GQA groups on each shard")
@@ -250,6 +267,172 @@ def select_projection_plan(
     }
 
 
+def evaluate_fused_ffn_candidate(
+    m: int,
+    out_n: int,
+    k: int,
+    *,
+    k_block: int,
+    n_block: int,
+    active_workers: int = 8,
+    ddr_channels: int = 4,
+    l2_bytes: int = DEFAULT_L2_BYTES,
+    l2_ways: int = 16,
+    l2_streaming_policy: str = "lru",
+) -> dict:
+    """First-principles cache-role & MatrixMov cost model for fused Gate+Up+SwiGLU.
+
+    Separates simultaneously resident reusable data (`aPack` + active `Gate/Up` FP32
+    microtile scratch) from single-pass streaming weights (`Gate` + `Up` VNNI-2 panels)
+    and evaluates L2 self-eviction under `lru` vs `streaming_bypass_brrip` without
+    referencing any target-run measurements.
+    """
+    validate_l2_bytes(l2_bytes)
+    if l2_streaming_policy not in ("lru", "streaming_bypass_brrip"):
+        raise ValueError(f"unsupported l2_streaming_policy {l2_streaming_policy!r}")
+    if m not in (16, 32, 64) or out_n <= 0 or out_n % 32 or k <= 0 or k % 32:
+        raise ValueError("expected M in (16, 32, 64) and 32-aligned out_n, k")
+    if k_block <= 0 or k_block > k or k % k_block or n_block <= 0 or n_block % 32:
+        raise ValueError("invalid k_block / n_block candidate for fused Gate+Up+SwiGLU")
+
+    k_splits = k // k_block
+    is_full_k = k_splits == 1 and n_block == 32
+    n_stripes = 1 if is_full_k else ((out_n // n_block) + (1 if (out_n % n_block) else 0))
+    apack_calls = 1 if is_full_k else (n_stripes * k_splits)
+    mb_blocks = m // 16
+    apack_bytes = (k_block // 2) * mb_blocks * 32 * 2
+    active_scratch_bytes = 2 * m * n_block * 4
+    resident_reuse_bytes = apack_bytes + active_scratch_bytes
+    stream_panel_bytes = 32 * k_block * 2
+    streaming_weight_bytes = 2 * out_n * k * 2
+    partial_sum_bytes = (k_splits - 1) * 2 * m * out_n * 4
+
+    pack_mov_per_worker = apack_calls * mb_blocks * (k_block // 32) * 33
+    tile_mov_per_worker = 2 * mb_blocks * (out_n // 16) * (17 + (k_splits - 1) * 33)
+    matrix_mov_per_worker = pack_mov_per_worker + tile_mov_per_worker
+    matrix_op_per_worker = 2 * mb_blocks * (out_n // 16) * (k // 2)
+
+    bypass = l2_streaming_policy == "streaming_bypass_brrip"
+    protected_l2 = (l2_bytes - l2_bytes // l2_ways) if bypass else l2_bytes
+
+    logical_read_bytes = streaming_weight_bytes + m * k * 2
+    logical_write_bytes = m * out_n * 2
+    dram_read_bytes = logical_read_bytes
+    cyclic_apack_spill_bytes = 0
+    outer_a_reread_bytes = 0
+
+    if not bypass and (resident_reuse_bytes + stream_panel_bytes > l2_bytes):
+        num_panel_sweeps = 2 * (out_n // 32)
+        cyclic_spill = min(apack_bytes, (resident_reuse_bytes + stream_panel_bytes) - (l2_bytes * 3) // 4)
+        if cyclic_spill > 0 and num_panel_sweeps > 1:
+            cyclic_apack_spill_bytes = (num_panel_sweeps - 1) * cyclic_spill
+            dram_read_bytes += cyclic_apack_spill_bytes
+
+    if n_stripes > 1 and (m * k * 2 + resident_reuse_bytes > protected_l2):
+        a_spill = min(m * k * 2, (m * k * 2 + resident_reuse_bytes) - protected_l2)
+        outer_a_reread_bytes = (n_stripes - 1) * a_spill
+        dram_read_bytes += outer_a_reread_bytes
+
+    mem_bw_per_worker = 2.0 * max(1, ddr_channels)  # ~8 B/ns per worker = 64 GB/s sustained 4ch DDR5
+    est_mem_ns = (dram_read_bytes + logical_write_bytes) / mem_bw_per_worker
+    est_mov_epilogue_ns = matrix_mov_per_worker * 14.0 + (m * out_n) * 2.0
+    est_ffn_ns = est_mem_ns + est_mov_epilogue_ns
+
+    return {
+        "candidate": "full_k" if is_full_k else "half_k",
+        "local_m": m,
+        "out_cols": out_n,
+        "concat_shape_n": 2 * out_n,
+        "shape_k": k,
+        "k_block": k_block,
+        "n_block": n_block,
+        "k_splits": k_splits,
+        "n_stripes": n_stripes,
+        "apack_calls": apack_calls,
+        "apack_bytes": apack_bytes,
+        "active_scratch_bytes": active_scratch_bytes,
+        "resident_reuse_bytes": resident_reuse_bytes,
+        "stream_panel_bytes": stream_panel_bytes,
+        "streaming_weight_bytes": streaming_weight_bytes,
+        "partial_sum_bytes": partial_sum_bytes,
+        "protected_l2_bytes": protected_l2,
+        "fits_protected_l2": (resident_reuse_bytes <= protected_l2)
+        if bypass
+        else (resident_reuse_bytes + stream_panel_bytes <= l2_bytes),
+        "cyclic_apack_spill_bytes_per_worker": cyclic_apack_spill_bytes,
+        "outer_a_reread_bytes_per_worker": outer_a_reread_bytes,
+        "dram_read_bytes_per_worker": dram_read_bytes,
+        "dram_write_bytes_per_worker": logical_write_bytes,
+        "chip_dram_read_bytes": active_workers * dram_read_bytes,
+        "chip_dram_write_bytes": active_workers * logical_write_bytes,
+        "matrix_op_per_worker": matrix_op_per_worker,
+        "matrix_mov_per_worker": matrix_mov_per_worker,
+        "chip_matrix_op": active_workers * matrix_op_per_worker,
+        "chip_matrix_mov": active_workers * matrix_mov_per_worker,
+        "est_ffn_ns": round(est_ffn_ns, 1),
+        "est_ffn_ms": round(est_ffn_ns / 1e6, 4),
+    }
+
+
+def select_fused_ffn_plan(
+    m: int,
+    out_n: int,
+    k: int,
+    *,
+    active_workers: int = 8,
+    ddr_channels: int = 4,
+    l2_bytes: int = DEFAULT_L2_BYTES,
+    l2_ways: int = 16,
+    l2_streaming_policy: str = "lru",
+) -> dict:
+    """Autonomously select Full-K vs Half-K fused Gate+Up+SwiGLU based on target L2 policy."""
+    cand_specs = [(k, 32)]
+    half_k = 1792 if (k % 1792 == 0) else (k // 2)
+    if half_k >= 32 and (k % half_k == 0) and half_k < k:
+        cand_specs.append((half_k, min(out_n, 192)))
+    evaluated = [
+        evaluate_fused_ffn_candidate(
+            m,
+            out_n,
+            k,
+            k_block=kb,
+            n_block=nb,
+            active_workers=active_workers,
+            ddr_channels=ddr_channels,
+            l2_bytes=l2_bytes,
+            l2_ways=l2_ways,
+            l2_streaming_policy=l2_streaming_policy,
+        )
+        for kb, nb in cand_specs
+    ]
+    winner = min(evaluated, key=lambda c: (c["est_ffn_ns"], c["chip_dram_read_bytes"], c["chip_matrix_mov"]))
+    if winner["candidate"] == "full_k":
+        reason = (
+            f"resident_reuse={winner['resident_reuse_bytes']//1024}KiB fits "
+            f"{l2_streaming_policy} budget ({winner['protected_l2_bytes']//1024}KiB) "
+            f"with 1 aPack call and lowest est_ffn_ms={winner['est_ffn_ms']}"
+        )
+    else:
+        full_c = next((c for c in evaluated if c["candidate"] == "full_k"), winner)
+        reason = (
+            f"full_k resident+stream={(full_c['resident_reuse_bytes']+full_c['stream_panel_bytes'])//1024}KiB "
+            f"exceeds {l2_streaming_policy} L2 ({l2_bytes//1024}KiB) causing "
+            f"{full_c['cyclic_apack_spill_bytes_per_worker']//1024}KiB/worker cyclic aPack thrash; "
+            f"half_k ({winner['resident_reuse_bytes']//1024}+{winner['stream_panel_bytes']//1024}KiB) fits L2 "
+            f"(est_ffn_ms {winner['est_ffn_ms']} < {full_c['est_ffn_ms']})"
+        )
+    return {
+        "selected": winner["candidate"],
+        "l2_streaming_policy": l2_streaming_policy,
+        "k_block": winner["k_block"],
+        "n_block": winner["n_block"],
+        "l2_streaming_bypass_attr": l2_streaming_policy == "streaming_bypass_brrip",
+        "selection_reason": reason,
+        "winner_metrics": winner,
+        "candidates": {c["candidate"]: c for c in evaluated},
+    }
+
+
 def plan_tensor_projections(
     cfg: dict,
     tp: int,
@@ -257,17 +440,23 @@ def plan_tensor_projections(
     *,
     mode: bool | str = "auto",
     l2_bytes: int = DEFAULT_L2_BYTES,
+    paired_gqa_tp8: bool = False,
+    l2_ways: int = 16,
+    l2_streaming_policy: str = "lru",
+    fused_gate_up_swiglu: bool = False,
+    ddr_channels: int = 4,
 ) -> dict:
     """Compute per-(local_m, projection) compile schedule for a tensor-parallel model."""
     norm_mode = normalize_auto_mode(mode)
     if norm_mode is None:
         raise ValueError("plan_tensor_projections requires an active mode")
-    validate_tensor_grid(cfg, tp, ffn_tp)
+    validate_tensor_grid(cfg, tp, ffn_tp, paired_gqa_tp8=paired_gqa_tp8)
     ftp = tp if ffn_tp is None else ffn_tp
     d, f = cfg["hidden_size"], cfg["intermediate_size"]
     kv = cfg["num_key_value_heads"] * cfg["head_dim"]
 
     by_m: dict[str, dict[str, dict]] = {}
+    fused_ffn_by_m: dict[str, dict] = {}
     for local_m in (16, 32, 64):
         specs = (
             ("q", d // tp, d, tp, False),
@@ -280,18 +469,61 @@ def plan_tensor_projections(
         )
         proj_map: dict[str, dict] = {}
         for pname, n, k, workers, is_kv in specs:
-            proj_map[pname] = select_projection_plan(
-                pname,
+            if paired_gqa_tp8 and tp == 8:
+                # TP8 single-read schedule: V uses full-K for 1-pass KV pack; M16 avoids odd-pad overhead.
+                pad_flag = local_m != 16
+                if pname in ("q", "k"):
+                    kb, nb = (d if local_m <= 32 else d // 2), 0
+                elif pname == "v":
+                    kb, nb = d, 0
+                elif pname == "o":
+                    kb, nb = d // tp, 0
+                elif pname in ("gate", "up"):
+                    kb, nb = (d if local_m <= 32 else d // 2), 0
+                else:  # down
+                    kb = (f // ftp) if local_m <= 16 else ((f // ftp) // 2 if local_m == 32 else 512)
+                    nb = 256 if local_m == 64 else 0
+                a_cols = (local_m // 16 + 1) if pad_flag else (local_m // 16)
+                n_blk_chk, n_meta = choose_n_block(local_m, n, k, kb, a_cols, is_kv_proj=is_kv)
+                proj_map[pname] = {
+                    "projection": pname,
+                    "local_m": local_m,
+                    "local_n": n,
+                    "local_k": k,
+                    "active_workers": workers,
+                    "a_pack_cols": a_cols,
+                    "anti_alias_pad": pad_flag,
+                    "compact_apack_full_bytes": 32 * a_cols * k,
+                    "chip_weight_sweep_bytes": workers * 2 * k * n,
+                    "k_block": kb,
+                    "n_block": nb,
+                    "k_rule": "tp8_paired_gqa_l2_safe",
+                    **n_meta,
+                }
+            else:
+                proj_map[pname] = select_projection_plan(
+                    pname,
+                    local_m,
+                    n,
+                    k,
+                    active_workers=workers,
+                    is_kv_proj=is_kv,
+                    l2_bytes=l2_bytes,
+                    mode=norm_mode,
+                )
+        if fused_gate_up_swiglu:
+            fused_ffn_by_m[str(local_m)] = select_fused_ffn_plan(
                 local_m,
-                n,
-                k,
-                active_workers=workers,
-                is_kv_proj=is_kv,
+                f // ftp,
+                d,
+                active_workers=ftp,
+                ddr_channels=ddr_channels,
                 l2_bytes=l2_bytes,
-                mode=norm_mode,
+                l2_ways=l2_ways,
+                l2_streaming_policy=l2_streaming_policy,
             )
         by_m[str(local_m)] = proj_map
-    return {
+    out = {
         "version": 3,
         "l2_budget_divisor": L2_BUDGET_DIVISOR,
         "mode": norm_mode,
@@ -300,3 +532,9 @@ def plan_tensor_projections(
         "tp_ffn": ftp,
         "by_local_m": by_m,
     }
+    if paired_gqa_tp8:
+        out["paired_gqa_tp8"] = True
+    if fused_gate_up_swiglu:
+        out["l2_streaming_policy"] = l2_streaming_policy
+        out["fused_ffn_by_local_m"] = fused_ffn_by_m
+    return out

@@ -1,0 +1,396 @@
+--- a/src/cpu/o3/BaseO3CPU.py
++++ b/src/cpu/o3/BaseO3CPU.py
+@@ -85,6 +85,8 @@
+     commitToFetchDelay = Param.Cycles(1, "Commit to fetch delay")
+     fetchWidth = Param.Unsigned(8, "Fetch width")
+     fetchBufferSize = Param.Unsigned(64, "Fetch buffer size in bytes")
++    uopCacheEntries = Param.Unsigned(0, "Decoded uop-cache / DSB entries (0 disables)")
++    uopCacheAssoc = Param.Unsigned(8, "Decoded uop-cache associativity")
+     fetchQueueSize = Param.Unsigned(
+         32, "Fetch queue size in micro-ops per-thread"
+     )
+--- a/src/cpu/o3/fetch.hh
++++ b/src/cpu/o3/fetch.hh
+@@ -546,6 +546,24 @@
+     const unsigned maxFTPerCycle;
+     const unsigned maxTakenPredPerCycle;
+ 
++    /** Optional Decoded Uop-Cache (DSB / Loop Stream Detector) */
++    struct UopCacheEntry
++    {
++        bool valid = false;
++        Addr tag = 0;
++        Tick lruTick = 0;
++        StaticInstPtr decodedInst = nullptr;
++        std::unique_ptr<PCStateBase> decodedPC = nullptr;
++    };
++    const unsigned uopCacheEntries;
++    const unsigned uopCacheAssoc;
++    unsigned uopCacheNumSets = 0;
++    std::vector<std::vector<UopCacheEntry>> uopCache[MaxThreads];
++
++    const UopCacheEntry *lookupUopCache(ThreadID tid, Addr inst_addr);
++    void insertUopCache(ThreadID tid, Addr inst_addr,
++                        const StaticInstPtr &inst, const PCStateBase &post_pc);
++
+   protected:
+     struct FetchStatGroup : public statistics::Group
+     {
+@@ -571,6 +589,8 @@
+          * due to a squash.
+          */
+         statistics::Scalar icacheSquashes;
++        statistics::Scalar uopCacheHits;
++        statistics::Scalar uopCacheMisses;
+         /** Total number of outstanding tlb accesses that were dropped
+          * due to a squash.
+          */
+--- a/src/cpu/o3/fetch.cc
++++ b/src/cpu/o3/fetch.cc
+@@ -136,6 +136,8 @@
+       finishTranslationEvent(this),
+       maxFTPerCycle(params.maxFTPerCycle),
+       maxTakenPredPerCycle(params.maxTakenPredPerCycle),
++      uopCacheEntries(params.uopCacheEntries),
++      uopCacheAssoc(params.uopCacheAssoc > 0 ? params.uopCacheAssoc : 1),
+       fetchStats(_cpu, this)
+ {
+     if (numThreads > MaxThreads)
+@@ -181,6 +183,14 @@
+ 
+     // Get the size of an instruction.
+     instSize = decoder[0]->moreBytesSize();
++    if (uopCacheEntries > 0) {
++        uopCacheNumSets = std::max(1u, uopCacheEntries / uopCacheAssoc);
++        for (ThreadID tid = 0; tid < numThreads; tid++) {
++            uopCache[tid].resize(uopCacheNumSets);
++            for (unsigned st = 0; st < uopCacheNumSets; ++st)
++                uopCache[tid][st].resize(uopCacheAssoc);
++        }
++    }
+ }
+ 
+ std::string Fetch::name() const { return cpu->name() + ".fetch"; }
+@@ -211,6 +221,10 @@
+                "Number of cache lines fetched"),
+       ADD_STAT(icacheSquashes, statistics::units::Count::get(),
+                "Number of outstanding Icache misses that were squashed"),
++      ADD_STAT(uopCacheHits, statistics::units::Count::get(),
++               "Number of decoded uop-cache (DSB) hits"),
++      ADD_STAT(uopCacheMisses, statistics::units::Count::get(),
++               "Number of decoded uop-cache (DSB) misses"),
+       ADD_STAT(tlbSquashes, statistics::units::Count::get(),
+                "Number of outstanding ITLB misses that were squashed"),
+       ADD_STAT(nisnDist, statistics::units::Count::get(),
+@@ -1001,6 +1015,46 @@
+     return false;
+ }
+ 
++const Fetch::UopCacheEntry *
++Fetch::lookupUopCache(ThreadID tid, Addr inst_addr)
++{
++    if (uopCacheEntries == 0 || uopCacheNumSets == 0)
++        return nullptr;
++    const unsigned set_idx = static_cast<unsigned>((inst_addr >> 1) % uopCacheNumSets);
++    auto &ways = uopCache[tid][set_idx];
++    for (auto &e : ways) {
++        if (e.valid && e.tag == inst_addr) {
++            e.lruTick = curTick();
++            return &e;
++        }
++    }
++    return nullptr;
++}
++
++void
++Fetch::insertUopCache(ThreadID tid, Addr inst_addr,
++                      const StaticInstPtr &inst, const PCStateBase &post_pc)
++{
++    if (uopCacheEntries == 0 || uopCacheNumSets == 0 || !inst)
++        return;
++    const unsigned set_idx = static_cast<unsigned>((inst_addr >> 1) % uopCacheNumSets);
++    auto &ways = uopCache[tid][set_idx];
++    UopCacheEntry *victim = &ways[0];
++    for (auto &e : ways) {
++        if (!e.valid || e.tag == inst_addr) {
++            victim = &e;
++            break;
++        }
++        if (e.lruTick < victim->lruTick)
++            victim = &e;
++    }
++    victim->valid = true;
++    victim->tag = inst_addr;
++    victim->lruTick = curTick();
++    victim->decodedInst = inst;
++    victim->decodedPC.reset(post_pc.clone());
++}
++
+ DynInstPtr
+ Fetch::buildInst(ThreadID tid, StaticInstPtr staticInst,
+         StaticInstPtr curMacroop, const PCStateBase &this_pc,
+@@ -1123,7 +1177,12 @@
+         // If buffer is no longer valid or fetchAddr has moved to point
+         // to the next cache block, AND we have no remaining ucode
+         // from a macro-op, then start fetch from icache.
+-        if (!(fetchBufferValid[tid] && ftqReady(tid, status_change) &&
++        const bool dsbHeadHit = (uopCacheEntries > 0 && pcOffset == 0 &&
++                                 this_pc.microPC() == 0 &&
++                                 ftqReady(tid, status_change) &&
++                                 lookupUopCache(tid, this_pc.instAddr()) != nullptr);
++        if (!dsbHeadHit &&
++            !(fetchBufferValid[tid] && ftqReady(tid, status_change) &&
+               fetchBufferBlockPC == fetchBufferPC[tid]) &&
+             !inRom && !macroop[tid]) {
+             DPRINTF(Fetch, "[tid:%i] Attempting to translate and read "
+@@ -1213,6 +1272,16 @@
+         bool needMem = !inRom && !curMacroop && !dec_ptr->instReady();
+         fetchAddr = (this_pc.instAddr() + pcOffset) & pc_mask;
+         Addr fetchBufferBlockPC = fetchBufferAlignPC(fetchAddr);
++        const UopCacheEntry *dsbEntry = nullptr;
++        if (needMem && uopCacheEntries > 0 && pcOffset == 0 && this_pc.microPC() == 0) {
++            dsbEntry = lookupUopCache(tid, this_pc.instAddr());
++            if (dsbEntry) {
++                ++fetchStats.uopCacheHits;
++                needMem = false;
++            } else {
++                ++fetchStats.uopCacheMisses;
++            }
++        }
+ 
+         if (needMem) {
+             // If buffer is no longer valid or fetchAddr has moved to point
+@@ -1242,8 +1311,22 @@
+         // the memory we've processed so far.
+         do {
+             if (!(curMacroop || inRom)) {
+-                if (dec_ptr->instReady()) {
++                if (dsbEntry) {
++                    staticInst = dsbEntry->decodedInst;
++                    set(this_pc, *dsbEntry->decodedPC);
++                    dsbEntry = nullptr;
++                    cpu->fetchStats[tid]->numInsts++;
++                    if (staticInst->isMacroop()) {
++                        curMacroop = staticInst;
++                    } else {
++                        pcOffset = 0;
++                    }
++                } else if (dec_ptr->instReady()) {
++                    const Addr origInstAddr = this_pc.instAddr();
++                    const bool canCacheUop = (uopCacheEntries > 0 && this_pc.microPC() == 0);
+                     staticInst = dec_ptr->decode(this_pc);
++                    if (canCacheUop)
++                        insertUopCache(tid, origInstAddr, staticInst, this_pc);
+ 
+                     // Increment stat of fetched instructions.
+                     cpu->fetchStats[tid]->numInsts++;
+--- a/src/mem/cache/replacement_policies/ReplacementPolicies.py
++++ b/src/mem/cache/replacement_policies/ReplacementPolicies.py
+@@ -113,6 +113,8 @@
+     btp = Param.Percent(
+         3, "Percentage of blocks to be inserted with long RRPV"
+     )
++    streaming_paddr_base = Param.Addr(0, "Base PA of compiler-marked streaming weight region")
++    streaming_paddr_size = Param.MemorySize("0B", "Size of streaming weight region (0 disables)")
+ 
+ 
+ class RRIPRP(BRRIPRP):
+--- a/src/mem/cache/replacement_policies/brrip_rp.hh
++++ b/src/mem/cache/replacement_policies/brrip_rp.hh
+@@ -111,6 +111,9 @@
+      * if a new entry is inserted with long or distant re-reference.
+      */
+     const unsigned btp;
++    const Addr streamingPaddrBase;
++    const Addr streamingPaddrSize;
++    bool isStreamingPkt(const PacketPtr pkt) const;
+ 
+     mutable Random::RandomPtr rng = Random::genRandom();
+ 
+@@ -144,6 +147,10 @@
+      */
+     void reset(const std::shared_ptr<ReplacementData>& replacement_data) const
+                                                                      override;
++    void reset(const std::shared_ptr<ReplacementData>& replacement_data,
++               const PacketPtr pkt) override;
++    void touch(const std::shared_ptr<ReplacementData>& replacement_data,
++               const PacketPtr pkt) override;
+ 
+     /**
+      * Find replacement victim using rrpv.
+--- a/src/mem/cache/replacement_policies/brrip_rp.cc
++++ b/src/mem/cache/replacement_policies/brrip_rp.cc
+@@ -42,7 +42,8 @@
+ 
+ BRRIP::BRRIP(const Params &p)
+   : Base(p), numRRPVBits(p.num_bits), hitPriority(p.hit_priority),
+-    btp(p.btp)
++    btp(p.btp), streamingPaddrBase(p.streaming_paddr_base),
++    streamingPaddrSize(p.streaming_paddr_size)
+ {
+     fatal_if(numRRPVBits <= 0, "There should be at least one bit per RRPV.\n");
+ }
+@@ -91,6 +92,48 @@
+     casted_replacement_data->valid = true;
+ }
+ 
++bool
++BRRIP::isStreamingPkt(const PacketPtr pkt) const
++{
++    if (!pkt || streamingPaddrSize == 0)
++        return false;
++    const Addr pa = pkt->getAddr();
++    return (pa >= streamingPaddrBase) && (pa < streamingPaddrBase + streamingPaddrSize);
++}
++
++void
++BRRIP::touch(const std::shared_ptr<ReplacementData>& replacement_data,
++             const PacketPtr pkt)
++{
++    // If streaming region is active and hitPriority is false (single-pass M<=64 mode),
++    // keep streaming weight hits near eviction tail so multi-word line accesses within
++    // one 64B cache line do not promote dead weight lines ahead of hot activations!
++    // When hitPriority is true (M>=128 multi-tile weight reuse mode), hits promote to 0.
++    if (isStreamingPkt(pkt) && !hitPriority) {
++        return;
++    }
++    touch(replacement_data);
++}
++
++void
++BRRIP::reset(const std::shared_ptr<ReplacementData>& replacement_data,
++             const PacketPtr pkt)
++{
++    if (streamingPaddrSize > 0 && pkt) {
++        auto d = std::static_pointer_cast<BRRIPReplData>(replacement_data);
++        if (isStreamingPkt(pkt)) {
++            // Insert streaming weight line at distant RRPV (Dead-on-Arrival / Evict-First)
++            d->rrpv.saturate();
++        } else {
++            // Insert hot activation / aPack / partial-C / tile-scratch at immediate-reuse RRPV=0
++            d->rrpv.reset();
++        }
++        d->valid = true;
++        return;
++    }
++    reset(replacement_data);
++}
++
+ ReplaceableEntry*
+ BRRIP::getVictim(const ReplacementCandidates& candidates) const
+ {
+--- a/src/mem/dram_interface.hh
++++ b/src/mem/dram_interface.hh
+@@ -590,8 +590,8 @@
+     const Tick pimSyncReduceLat;
+     const bool pimDualRowBuffer;
+     const uint32_t pimQuantumDivisor;
+-    const Tick pimHostTurnWindow;
+-    const bool pimRankStagger;
++    Tick pimHostTurnWindow;
++    bool pimRankStagger;
+     std::function<void(uint64_t, Tick)> pimDoneCallback;
+ 
+     /** The time when stats were last reset used to calculate average power */
+@@ -897,6 +897,15 @@
+ 
+     /** Return true if all ranks on this channel have finished PIM work. */
+     bool isPimIdle() const;
++    uint32_t getPimRankBusyMask() const;
++    uint32_t getPimQueuedJobs() const;
++    void setPimQosMode(bool rank_stagger, Tick host_turn_window) {
++        pimRankStagger = rank_stagger;
++        pimHostTurnWindow = host_turn_window;
++    }
++    uint64_t getPimQosMode() const {
++        return ((pimHostTurnWindow / 1000ULL) << 32) | (pimRankStagger ? 1ULL : 0ULL);
++    }
+ 
+     /**
+      * This function checks if ranks are actively refreshing and
+--- a/src/mem/dram_interface.cc
++++ b/src/mem/dram_interface.cc
+@@ -2435,6 +2435,27 @@
+     return latest;
+ }
+ 
++uint32_t
++DRAMInterface::getPimRankBusyMask() const
++{
++    uint32_t mask = 0;
++    for (size_t r = 0; r < ranks.size() && r < 8; ++r) {
++        const auto *rk = ranks[r];
++        if (!rk->inPimIdleState() || !rk->pimQueue.empty() || rk->pimEvent.scheduled())
++            mask |= (1u << r);
++    }
++    return mask;
++}
++
++uint32_t
++DRAMInterface::getPimQueuedJobs() const
++{
++    uint32_t q = 0;
++    for (const auto *rk : ranks)
++        q += static_cast<uint32_t>(rk->pimQueue.size());
++    return q;
++}
++
+ bool
+ DRAMInterface::isPimIdle() const
+ {
+--- a/src/mem/ace_pim_doorbell.cc
++++ b/src/mem/ace_pim_doorbell.cc
+@@ -458,6 +458,27 @@
+       case 0x90:
+         val = functionalDone;
+         break;
++      case 0x98: { // P94 RANK_TELEM: bits[15:0]=per-rank busy mask, bits[47:16]=queued PIM jobs
++        uint64_t rmask = 0;
++        uint64_t qjobs = static_cast<uint64_t>(activeRing.size());
++        for (size_t c = 0; c < drams.size() && c < 8; ++c) {
++            if (drams[c]) {
++                uint32_t cb = drams[c]->getPimRankBusyMask() & 0x3u;
++                if (cb == 0 && !drams[c]->isPimIdle())
++                    cb = 0x3u;
++                rmask |= (static_cast<uint64_t>(cb) << (2 * c));
++                qjobs += drams[c]->getPimQueuedJobs();
++            }
++        }
++        for (const auto &kv : activeRing) {
++            for (size_t c = 0; c < 8; ++c) {
++                if (kv.second.chMask & (1u << c))
++                    rmask |= (0x3ULL << (2 * c));
++            }
++        }
++        val = (rmask & 0xFFFFULL) | ((qjobs & 0xFFFFFFFFULL) << 16);
++        break;
++      }
+       case 0x30:
+         val = static_cast<uint64_t>(curTick());
+         break;
+@@ -496,6 +517,9 @@
+         advanceAccounting(curTick());
+         val = prefillOverlapAccum;
+         break;
++      case 0xF0:
++        val = (!drams.empty() && drams[0]) ? drams[0]->getPimQosMode() : 0ULL;
++        break;
+       default:
+         val = 0;
+         break;
+@@ -560,6 +584,15 @@
+         pkt->makeResponse();
+         return pioDelay;
+     }
++    if (offset == 0xF0) { // PIM_QOS_CTRL: bit[0]=rank_stagger, bits[63:32]=host_turn_ns
++        const bool stagger = (val & 1ULL) != 0ULL;
++        const Tick turnTicks = ((val >> 32) & 0xFFFFFFFFULL) * 1000ULL;
++        for (auto *d : drams) {
++            if (d) d->setPimQosMode(stagger, turnTicks);
++        }
++        pkt->makeResponse();
++        return pioDelay;
++    }
+     if (offset == 0xC0) { // RING_QUERY_TICKET
+         ringQueryTicket = val;
+         pkt->makeResponse();

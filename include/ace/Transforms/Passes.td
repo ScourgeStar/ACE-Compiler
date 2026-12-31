@@ -59,7 +59,10 @@ def ACEScheduleAndPrefetch : Pass<"ace-schedule-prefetch", "mlir::func::FuncOp">
     Option<"enableSoftwarePipeline", "sw-pipeline", "bool", "true", "Enable double-buffered ZMM software pipelining across K-pairs">,
     Option<"enableLoadComputeInterleave", "interleave", "bool", "true", "Interleave A/W ZMM loads with TOP2BF16PS to minimize ZMM live ranges & port stalls">,
     Option<"kUnroll", "k-unroll", "unsigned", "2", "Inner K-pair loop unroll factor (1 or 2)">,
-    Option<"prefetchDistance", "prefetch-dist", "unsigned", "8", "Software prefetch lookahead distance in K-pairs (0 disables prefetch)">
+    Option<"prefetchDistance", "prefetch-dist", "unsigned", "8", "Software prefetch lookahead distance in K-pairs (0 disables prefetch)">,
+    Option<"prefetchLocality", "prefetch-locality", "unsigned", "3", "Prefetch locality hint (3=T0, 0=NTA non-temporal)">,
+    Option<"enableKAccumSplit", "k-accum-split", "bool", "false", "Split <=2-tile K reductions across even/odd TMM accumulator pairs to hide opLat=8 RAW hazards">,
+    Option<"enablePrefetchLoopSplit", "split-prefetch-loop", "bool", "false", "Split SWP loop into clamp-free prefetch zone and prefetch-free drain tail">
   ];
 }
 

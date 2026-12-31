@@ -460,7 +460,7 @@ def apply_tensor_l2(layout, plan, private_l2):
 def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None, abi=2,
                   placement=None, fast_runtime=False, prefill_slice_layers=0,
                   tensor_parallel=1, prefill_threads=1, min_slice_override=0,
-                  joint_trace=False, corun_trace=False):
+                  joint_trace=False, corun_trace=False, *, paired_gqa_tp8=False):
     require(1 <= len(requests) <= 65536 and type(slots) is int and slots > 0,
             "invalid number of requests or slots")
     require(type(decode_batch) is int and decode_batch > 0 and abi in (1, 2),
@@ -475,7 +475,8 @@ def prepare_batch(cfg, requests, slots, capture, decode_batch=1, memory_gib=None
     layout = memory_layout(cfg, eff_slots, rows + rows % 2, placement,
                            fast_runtime=fast_runtime, decode_batch=min(decode_batch, eff_slots))
     lanes = min(decode_batch, layout["slots"])
-    layout.update(grid_layout(cfg, layout["capacity"], tensor_parallel, prefill_threads))
+    layout.update(grid_layout(cfg, layout["capacity"], tensor_parallel, prefill_threads,
+                              paired_gqa_tp8=paired_gqa_tp8))
     if tensor_parallel > 1:
         layout["tail_tiles"] = True
     if abi == 1:

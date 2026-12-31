@@ -204,7 +204,15 @@ def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = F
         log_rd = _int_attr(body, "ace.logical_read_bytes", None if require_movement else 2 * m * k + 2 * k * n)
         log_wr = _int_attr(body, "ace.logical_write_bytes", None if require_movement else wr_bytes)
 
-        if fname.endswith("_gate_up_proj"):
+        if fname.endswith("_gate_up_swiglu_c512_proj"):
+            short = "gate_up_swiglu_c512"
+        elif fname.endswith("_gate_up_swiglu_c64_proj"):
+            short = "gate_up_swiglu_c64"
+        elif fname.endswith("_gate_up_swiglu_proj"):
+            short = "gate_up_swiglu"
+        elif fname.endswith("_down_c64_proj"):
+            short = "down_c64"
+        elif fname.endswith("_gate_up_proj"):
             short = "gate_up"
         elif fname.endswith("_qkv_proj"):
             short = "qkv"
@@ -212,14 +220,17 @@ def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = F
             short = fname.rsplit("_", 2)[-2] if fname.endswith("_proj") else fname
         if short in parsed:
             raise ValueError(f"duplicate projection {short} in opt.mlir")
-        if require_movement:
+        is_swiglu_fn = short.startswith("gate_up_swiglu")
+        if require_movement and not is_swiglu_fn:
             if (min(m, n, k, mb, log_rd, log_wr) <= 0 or m != 16 * mb or nb not in (2, 4, 8) or mb * nb > 8
                     or n % (16 * nb) or n_blk % (16 * nb) or k % 2
                     or apack_bytes != default_apack or l2_ws != default_ws
                     or k_splits != (k + k_blk - 1) // k_blk
                     or n_blocks != (n + n_blk - 1) // n_blk or apack_repacks != n_blocks):
                 raise ValueError(f"inconsistent MLIR movement counts or grid in @{fname}")
-        parsed[short] = {
+        s_plans = re.findall(r'"ace\.schedule_plan"\(\)\s*<\{([^}]+)\}>', func)
+        est_ace_ns = _int_attr(s_plans[0], "est_ace_ns", 0) if s_plans else 0
+        rec = {
             "func": fname,
             "shape_m": m,
             "shape_n": n,
@@ -242,10 +253,27 @@ def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = F
             "dram_write_bytes": wr_bytes,
             "flops": fl_total,
             "kv_publish_bytes": kv_pub_total,
+            "est_ace_ns": est_ace_ns,
             "overlap_beneficial": bool(_int_attr(p_attrs, "overlap_beneficial")),
             "preemptible_boundary": bool(_int_attr(p_attrs, "preemptible_boundary")),
             "source": "opt_mlir",
         }
+        if re.search(r"\bace\.k_accum_split\s*=\s*true\b", body):
+            rec["k_accum_split"] = True
+        if is_swiglu_fn and "ace.out_cols" in body:
+            rec.update({
+                "out_cols": _int_attr(body, "ace.out_cols"),
+                "n_stripes": _int_attr(body, "ace.n_stripes", n_blocks),
+                "apack_calls": _int_attr(body, "ace.apack_calls", apack_repacks),
+                "active_scratch_bytes": _int_attr(body, "ace.active_scratch_bytes", 0),
+                "resident_reuse_bytes": _int_attr(body, "ace.resident_reuse_bytes", l2_ws),
+                "stream_panel_bytes": _int_attr(body, "ace.stream_panel_bytes", 0),
+                "streaming_weight_bytes": _int_attr(body, "ace.streaming_weight_bytes", 0),
+                "partial_sum_bytes": _int_attr(body, "ace.partial_sum_bytes", 0),
+                "est_matrix_mov": _int_attr(body, "ace.est_matrix_mov", 0),
+                "l2_streaming_bypass": bool(re.search(r"\bace\.l2_streaming_bypass\b", body)),
+            })
+        parsed[short] = rec
         if "ace.panel32_group" in body:
             group = _int_attr(body, "ace.panel32_group")
             if (group not in (1, 2, 4) or nb != group * 2 or mb * nb > 8
@@ -253,11 +281,11 @@ def parse_mlir_access_profiles(opt_mlir_text: str, *, require_movement: bool = F
                 raise ValueError(f"inconsistent panel32 register grid in @{fname}")
             parsed[short]["panel32_group"] = group
     expected = {"q", "k", "v", "o", "gate", "up", "down"}
-    extra_fused = {"qkv", "gate_up"}
+    extra_fused = {"qkv", "gate_up", "gate_up_swiglu", "gate_up_swiglu_c512", "gate_up_swiglu_c64", "down_c64"}
     keys = set(parsed.keys())
-    if keys not in (expected, expected | extra_fused):
+    if not expected.issubset(keys) or not (keys - expected).issubset(extra_fused):
         raise ValueError(f"expected projections {sorted(expected)} (+optional {sorted(extra_fused)}), got {sorted(keys)}")
-    if not include_fused and extra_fused & keys:
+    if not include_fused and (keys - expected):
         return {k: v for k, v in parsed.items() if k in expected}
     return parsed
 

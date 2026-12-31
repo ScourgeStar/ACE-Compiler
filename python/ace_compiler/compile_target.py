@@ -10,6 +10,11 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 
 
+L2_STREAMING_POLICIES = ("lru", "streaming_bypass_brrip")
+STREAMING_BYPASS_REGIONS = ("none", "pim_weight_window")
+DDR_PIM_ARBITRATION_MODES = ("default", "host_turn200_stagger", "doorbell_dynamic_qos")
+
+
 @dataclass(frozen=True)
 class CompileTarget:
     ddr_channels: int = 4
@@ -28,6 +33,10 @@ class CompileTarget:
     full_layer: bool = True
     addressed_decode: bool = True
     host_engine: int = 0
+    l2_ways: int = 16
+    l2_streaming_policy: str = "lru"
+    streaming_bypass_region: str = "none"
+    ddr_pim_arbitration: str = "default"
 
     def validate(self) -> "CompileTarget":
         if self.ddr_channels not in (2, 4, 8, 16):
@@ -43,6 +52,17 @@ class CompileTarget:
         if (self.l2_bytes < 1024 or self.l2_bytes >= 2**32 or
                 self.l2_bytes & (self.l2_bytes - 1)):
             raise ValueError("l2_bytes must be a power of two in [1024, 2**32)")
+        if type(self.l2_ways) is not int or self.l2_ways < 4 or (self.l2_ways & (self.l2_ways - 1)):
+            raise ValueError("l2_ways must be a power-of-two integer >= 4")
+        if self.l2_streaming_policy not in L2_STREAMING_POLICIES:
+            raise ValueError(f"l2_streaming_policy must be one of {L2_STREAMING_POLICIES}")
+        if self.streaming_bypass_region not in STREAMING_BYPASS_REGIONS:
+            raise ValueError(f"streaming_bypass_region must be one of {STREAMING_BYPASS_REGIONS}")
+        if (self.l2_streaming_policy == "streaming_bypass_brrip" and
+                self.streaming_bypass_region != "pim_weight_window"):
+            raise ValueError("streaming_bypass_brrip requires verified pim_weight_window bypass region")
+        if self.ddr_pim_arbitration not in DDR_PIM_ARBITRATION_MODES:
+            raise ValueError(f"ddr_pim_arbitration must be one of {DDR_PIM_ARBITRATION_MODES}")
         if self.host_engine != 0:
             raise ValueError(
                 "host_engine != 0 requires the unimplemented NPU runtime backend")
@@ -95,24 +115,25 @@ class CompileTarget:
 
 
 def target_for_build(cfg: dict, placement=None, deployment=None,
-                     *, l2_bytes: int = 512 * 1024) -> CompileTarget:
+                     *, l2_bytes: int = 512 * 1024,
+                     l2_ways: int = 16,
+                     l2_streaming_policy: str = "lru",
+                     streaming_bypass_region: str | None = None,
+                     ddr_pim_arbitration: str = "default") -> CompileTarget:
     """Derive a target from a placement/deployment while preserving old defaults."""
     policy = placement.get("policy") if isinstance(placement, dict) else None
     if policy in ("shared", "cpu", "cpu_ace", "grouped", "staggered", "selective"):
         pre, pim = 15, 15
     else:
         pre, pim = 3, 12
+    if streaming_bypass_region is None:
+        streaming_bypass_region = (
+            "pim_weight_window" if l2_streaming_policy == "streaming_bypass_brrip" else "none"
+        )
 
-    # The addressed compiler currently emits one vector command stream. The
-    # runtime may still use a larger queue Decode batch, so keep that runtime
-    # choice outside this compile-time target instead of silently changing the
-    # generated command stream.
     batch = 1
     mode = 1
     if isinstance(deployment, dict):
-        # Addressed Decode still requires mode 1 until the single-prompt
-        # command stream is generalized. Keep the runtime slice choice in the
-        # deployment metadata and keep this compiler target explicit.
         mode = 1
 
     return CompileTarget(
@@ -132,4 +153,8 @@ def target_for_build(cfg: dict, placement=None, deployment=None,
         full_layer=True,
         addressed_decode=True,
         host_engine=0,
+        l2_ways=int(l2_ways),
+        l2_streaming_policy=l2_streaming_policy,
+        streaming_bypass_region=streaming_bypass_region,
+        ddr_pim_arbitration=ddr_pim_arbitration,
     ).validate()

@@ -3,7 +3,25 @@
 from .auto_plan import validate_tensor_grid
 
 
-def tensor_plan(cfg, tp):
+def tensor_plan(cfg, tp, *, paired_gqa_tp8: bool = False):
+    if type(paired_gqa_tp8) is not bool:
+        raise ValueError("paired_gqa_tp8 must be a boolean")
+    if paired_gqa_tp8:
+        if type(tp) is not int or tp != 8:
+            raise ValueError("paired_gqa_tp8 requires tensor_parallel == 8")
+        validate_tensor_grid(cfg, 8, 8, paired_gqa_tp8=True)
+        d, f = cfg["hidden_size"], cfg["intermediate_size"]
+        kv = cfg["num_key_value_heads"] * cfg["head_dim"]
+        n_kv = cfg["num_key_value_heads"]
+        return dict(version=2, degree=8, paired_gqa_tp8=True,
+                    workers_per_kv_group=8 // n_kv,
+                    local_rows=[16, 32, 64],
+                    query_heads=cfg["num_attention_heads"] // n_kv,
+                    kv_heads=1,
+                    local_widths=dict(q=d//8, k=kv//8, v=kv//8, gate=f//8, up=f//8),
+                    k_splits=dict(o=d//8, down=f//8),
+                    panel_stride_elements=dict(o=d*32, down=f*32),
+                    reduction="fp32-shard-order-residual-once", partial_bytes=64*d*8*4)
     if type(tp) is not int or tp not in (1, 2, 4):
         raise ValueError("tensor_parallel must be 1, 2 or 4")
     if tp == 1:
@@ -20,8 +38,8 @@ def tensor_plan(cfg, tp):
                 reduction="fp32-shard-order-residual-once", partial_bytes=64*d*tp*4)
 
 
-def grid_layout(cfg, capacity, tp, threads):
-    plan = tensor_plan(cfg, tp)
+def grid_layout(cfg, capacity, tp, threads, *, paired_gqa_tp8: bool = False):
+    plan = tensor_plan(cfg, tp, paired_gqa_tp8=paired_gqa_tp8)
     if (type(threads) is not int or threads not in (1, 2, 4, 8)
             or threads % tp or threads // tp > 4):
         raise ValueError("prefill_threads must be 1, 2, 4 or 8 and provide 1, 2 or 4 full tensor groups")
@@ -33,12 +51,19 @@ def grid_layout(cfg, capacity, tp, threads):
     kv_rows = 64 // tp if plan else 32
     scratch = threads * (4*kv_rows*kv + (4*capacity + 63)//64*64)
     partial = plan["partial_bytes"] if plan else 0
-    return dict(prefill_threads=threads, tensor_parallel=tp, prefill_grid=f"{threads//tp}x{tp}",
-                partial_bytes=partial, prefill_workspace_bytes=scratch + partial)
+    out = dict(prefill_threads=threads, tensor_parallel=tp, prefill_grid=f"{threads//tp}x{tp}",
+               partial_bytes=partial, prefill_workspace_bytes=scratch + partial)
+    if paired_gqa_tp8:
+        out["paired_gqa_tp8"] = True
+    return out
 
 
-def hybrid_tensor_plan(cfg, tp, ffn_tp=None):
-    """Optional decoupled FFN tensor plan (e.g. Attn tp=4 + FFN ffn_tp=8 on 8P)."""
+def hybrid_tensor_plan(cfg, tp, ffn_tp=None, *, paired_gqa_tp8: bool = False):
+    """Optional decoupled FFN tensor plan (e.g. Attn tp=4 + FFN ffn_tp=8, or Paired-GQA TP8/FFN8)."""
+    if paired_gqa_tp8:
+        eff_ftp = tp if ffn_tp is None else ffn_tp
+        validate_tensor_grid(cfg, tp, eff_ftp, paired_gqa_tp8=True)
+        return tensor_plan(cfg, tp, paired_gqa_tp8=True)
     if ffn_tp is None or ffn_tp == tp:
         return tensor_plan(cfg, tp)
     if tp == 1:

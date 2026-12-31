@@ -301,11 +301,18 @@ class AcePrivateL2DoorbellCacheHierarchy(PrivateL1PrivateL2CacheHierarchy):
 
     def __init__(self, *, l1i_size="32KiB", l1d_size="32KiB", l2_size="512KiB",
                  l1i_assoc=8, l1d_assoc=8, l2_assoc=16,
+                 l1d_mshrs=16, l2_mshrs=20, l2_write_buffers=8,
+                 l2_replacement_cls=None, l2_replacement_kwargs=None,
                  pim_window_bytes=PIM_KV_SIZE, pim_window_base=None, detail=None):
         super().__init__(l1d_size=l1d_size, l1i_size=l1i_size, l2_size=l2_size)
         self._l1i_assoc = l1i_assoc
         self._l1d_assoc = l1d_assoc
         self._l2_assoc = l2_assoc
+        self._l1d_mshrs = l1d_mshrs
+        self._l2_mshrs = l2_mshrs
+        self._l2_write_buffers = l2_write_buffers
+        self._l2_rep_cls = l2_replacement_cls
+        self._l2_rep_kw = l2_replacement_kwargs or {}
         self._pim_window_bytes = pim_window_bytes
         self._pim_window_base = pim_window_base
         self._detail = detail or {}
@@ -322,13 +329,17 @@ class AcePrivateL2DoorbellCacheHierarchy(PrivateL1PrivateL2CacheHierarchy):
             for _ in range(num_cores)
         ]
         self.l1dcaches = [
-            L1DCache(size=self._l1d_size, assoc=self._l1d_assoc)
+            L1DCache(size=self._l1d_size, assoc=self._l1d_assoc, mshrs=self._l1d_mshrs)
             for _ in range(num_cores)
         ]
         self.l2caches = [
-            L2Cache(size=self._l2_size, assoc=self._l2_assoc)
+            L2Cache(size=self._l2_size, assoc=self._l2_assoc, mshrs=self._l2_mshrs)
             for _ in range(num_cores)
         ]
+        for l2c in self.l2caches:
+            l2c.write_buffers = self._l2_write_buffers
+            if self._l2_rep_cls is not None:
+                l2c.replacement_policy = self._l2_rep_cls(**self._l2_rep_kw)
         for cache in [*self.l1icaches, *self.l1dcaches, *self.l2caches]:
             cache.prefetcher = NULL
         for i, cpu in enumerate(board.get_processor().get_cores()):
@@ -405,6 +416,23 @@ def enable_o3_ace(core, args):
     decoder.enable_ace_o3 = True
     isa.enable_ace_o3 = True
     core.numPhysMatRegs = args.physical_tile_registers
+    if getattr(args, "uop_cache_entries", 0) > 0:
+        if not hasattr(core, "uopCacheEntries"):
+            raise RuntimeError("--uop-cache-entries requires gem5 P94 microarch patch 0019")
+        core.uopCacheEntries = args.uop_cache_entries
+        core.uopCacheAssoc = args.uop_cache_assoc
+    if getattr(args, "o3_wide_lsu", False):
+        core.LQEntries = 64
+        core.SQEntries = 64
+        core.instQueues[0].numEntries = 96
+        core.numROBEntries = 256
+        core.fetchWidth = 12
+        core.decodeWidth = 12
+        core.renameWidth = 12
+        core.dispatchWidth = 12
+        core.issueWidth = 12
+        core.wbWidth = 12
+        core.commitWidth = 12
 
     operations = {"MatrixOP", "MatrixMov"}
     queue = core.instQueues[0]
@@ -476,6 +504,8 @@ def parse_stats_block(stats_path: Path, n_ch: int = 4, block_idx: int = 1) -> di
         "l2_hit_rate": (100.0 * l2h / (l2h + l2m)) if (l2h + l2m) > 0 else 0.0,
         "l2_misses": l2m,
         "l2_writebacks": s(r"^board\.cache_hierarchy\.l2caches?\d*\.writebacks::total\s+([0-9eE.+-]+)"),
+        "uop_cache_hits": s(r"^board\.processor\.cores\d*\.core\.fetch\.uopCacheHits\s+([0-9eE.+-]+)"),
+        "uop_cache_misses": s(r"^board\.processor\.cores\d*\.core\.fetch\.uopCacheMisses\s+([0-9eE.+-]+)"),
         "dram_read_bytes_total": s(r"^board\.memory\.mem_ctrl\d*\.dram\.bytesRead::total\s+([0-9eE.+-]+)"),
         "dram_write_bytes_total": s(r"^board\.memory\.mem_ctrl\d*\.dram\.bytesWritten::total\s+([0-9eE.+-]+)"),
         "dram_read_bytes_per_ch": per_ch(r"bytesRead::total"),
@@ -545,6 +575,16 @@ def main():
     parser.add_argument("--ace-move-latency", type=int, default=1)
     parser.add_argument("--num-ace-move-units", type=int, default=1)
     parser.add_argument("--physical-tile-registers", type=int, default=64)
+    parser.add_argument("--uop-cache-entries", type=int, default=0,
+                        help="O3 frontend Decoded Uop-Cache (DSB) capacity in decoded instructions (0=off)")
+    parser.add_argument("--uop-cache-assoc", type=int, default=8,
+                        help="O3 frontend Decoded Uop-Cache associativity")
+    parser.add_argument("--o3-wide-lsu", action="store_true",
+                        help="Enable wide EVEX streaming O3 frontend/LSU/MSHR window (12-wide, 64 LQ/SQ, 32 MSHRs)")
+    parser.add_argument("--l2-hint-brrip", action="store_true",
+                        help="Enable compiler-hinted streaming-weight non-polluting BRRIP replacement on private L2")
+    parser.add_argument("--l2-weight-reuse", action="store_true",
+                        help="Promote multi-touch weight sub-panels to RRPV=0 on hit (for M>=128 stationary reuse)")
     parser.add_argument("--pim-granularity", choices=("rank", "bank_group", "all_bank"), default="rank")
     parser.add_argument("--pim-bw-mult", type=float, default=4.0)
     parser.add_argument("--pim-gflops-per-rank", type=float, default=128.0)
@@ -562,12 +602,31 @@ def main():
         detail = dict(detail, pim_cacheable_io=True, pim_clwb_lat_per_line=args.pim_clwb_lat)
 
     cache_cls = AcePrivateL2DoorbellCacheHierarchy if args.private_l2 else AceDoorbellCacheHierarchy
+    cache_extra = {}
+    if args.private_l2:
+        if args.o3_wide_lsu:
+            cache_extra.update(l1d_mshrs=32, l2_mshrs=32, l2_write_buffers=24)
+        if args.l2_hint_brrip:
+            from m5.objects import BRRIPRP
+            stream_pa = args.pim_window_base if args.pim_window_base is not None else 0
+            stream_sz = f"{args.pim_window_bytes}B" if stream_pa > 0 else "0B"
+            cache_extra.update(
+                l2_replacement_cls=BRRIPRP,
+                l2_replacement_kwargs=dict(
+                    num_bits=2,
+                    btp=0,
+                    hit_priority=bool(args.l2_weight_reuse),
+                    streaming_paddr_base=stream_pa,
+                    streaming_paddr_size=stream_sz,
+                ),
+            )
     cache = cache_cls(
         l1i_size="32KiB", l1d_size="32KiB", l2_size=args.l2_size,
         l1i_assoc=8, l1d_assoc=8, l2_assoc=16,
         pim_window_bytes=args.pim_window_bytes,
         pim_window_base=args.pim_window_base,
         detail=detail,
+        **cache_extra,
     )
     processor_opts = {"cpu_type": CPUTypes.O3, "num_cores": args.num_cores, "isa": ISA.X86}
     if "clk_freq" in inspect.signature(SimpleProcessor).parameters:

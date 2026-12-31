@@ -28,6 +28,9 @@
 #define REG_PIM_DONE    0x38
 #define REG_KV_FENCE    0x40
 #define REG_NUM_CH      0x48
+#define REG_RANK_TELEM  0x98
+#define REG_RING_DONE   0xB0
+#define REG_PIM_QOS     0xF0
 
 static uint64_t g_pim_submit_cnt = 0;
 
@@ -82,14 +85,27 @@ static inline uint64_t mmio_read64(uint64_t off) {
 }
 #else
 static uint64_t g_fake_tick = 1000000ULL;
+static uint64_t g_fake_qos = 0ULL;
+static int g_test_telem_init = 0;
+static uint64_t g_test_telem_val = 0ULL;
 void ace_m5_work_begin(void) {}
 void ace_m5_work_end(void) {}
 static inline void mmio_write64(uint64_t off, uint64_t val) {
-    (void)off; (void)val;
+    if (off == REG_PIM_QOS) g_fake_qos = val;
     g_fake_tick += 20000ULL;
 }
 static inline uint64_t mmio_read64(uint64_t off) {
     if (off == REG_STATUS) return 0ULL;
+    if (off == REG_PIM_QOS) return g_fake_qos;
+    if (off == REG_RING_DONE) return g_pim_submit_cnt;
+    if (off == REG_RANK_TELEM) {
+        if (!g_test_telem_init) {
+            const char *ev = getenv("ACE_TEST_RANK_TELEMETRY");
+            g_test_telem_val = ev ? strtoull(ev, NULL, 0) : 0ULL;
+            g_test_telem_init = 1;
+        }
+        return g_test_telem_val;
+    }
     if (off == REG_NUM_CH) return 4ULL;
     g_fake_tick += 20000ULL;
     return g_fake_tick;
@@ -98,6 +114,13 @@ static inline uint64_t mmio_read64(uint64_t off) {
 
 uint64_t ace_hw_cur_tick(void) { return mmio_read64(REG_CUR_TICK); }
 uint64_t ace_pim_get_done_tick(void) { return mmio_read64(REG_PIM_DONE); }
+uint64_t ace_pim_get_rank_telemetry(void) { return mmio_read64(REG_RANK_TELEM); }
+uint64_t ace_pim_get_ring_completed(void) { return mmio_read64(REG_RING_DONE); }
+void     ace_pim_set_qos_mode(uint32_t rank_stagger, uint32_t host_turn_ns) {
+    uint64_t v = ((uint64_t)host_turn_ns << 32) | (uint64_t)(rank_stagger ? 1u : 0u);
+    mmio_write64(REG_PIM_QOS, v);
+}
+uint64_t ace_pim_get_qos_mode(void) { return mmio_read64(REG_PIM_QOS); }
 uint64_t ace_pim_get_submit_count(void) { return g_pim_submit_cnt; }
 void     ace_pim_reset_counters(void) { g_pim_submit_cnt = 0; }
 

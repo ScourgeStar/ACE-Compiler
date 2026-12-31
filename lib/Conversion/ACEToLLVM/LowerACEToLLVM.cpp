@@ -442,6 +442,36 @@ struct HeteroDevicePlanLowering : public ConvertOpToLLVMPattern<ace::HeteroDevic
   }
 };
 
+struct SwiGLUMicroTileLowering : public ConvertOpToLLVMPattern<ace::SwiGLUMicroTileOp> {
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+  LogicalResult matchAndRewrite(ace::SwiGLUMicroTileOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    ModuleOp mod = op->getParentOfType<ModuleOp>();
+    Type ptrTy = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Type i32Ty = rewriter.getI32Type();
+    auto fn = getOrInsertLLVMFunc(
+        mod, rewriter, loc, "ace_runtime_swiglu_microtile_bf16", nullptr,
+        {ptrTy, ptrTy, ptrTy, i32Ty, i32Ty, i32Ty, i32Ty, i32Ty});
+    Value gPtr = extractAlignedPtr(rewriter, loc, adaptor.getGateTile());
+    Value uPtr = extractAlignedPtr(rewriter, loc, adaptor.getUpTile());
+    Value oPtr = extractAlignedPtr(rewriter, loc, adaptor.getOutBf16());
+    Value mBase32 = adaptor.getMBase();
+    if (mBase32.getType() != i32Ty)
+      mBase32 = rewriter.create<LLVM::TruncOp>(loc, i32Ty, mBase32);
+    Value nBase32 = adaptor.getNBase();
+    if (nBase32.getType() != i32Ty)
+      nBase32 = rewriter.create<LLVM::TruncOp>(loc, i32Ty, nBase32);
+    Value nStrV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getNStrideAttr());
+    Value mRowsV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getMRowsAttr());
+    Value nColsV = rewriter.create<LLVM::ConstantOp>(loc, i32Ty, op.getNColsAttr());
+    rewriter.create<LLVM::CallOp>(
+        loc, fn, ValueRange{gPtr, uPtr, oPtr, mBase32, nBase32, nStrV, mRowsV, nColsV});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 struct LowerACEToLLVMPass
     : public PassWrapper<LowerACEToLLVMPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerACEToLLVMPass)
@@ -526,7 +556,7 @@ void populateACEToLLVMConversionPatterns(LLVMTypeConverter &converter,
                TCvtRowPS2BF16Lowering, DDRPIMGEMVLowering, KVPublishLowering,
                AccessProfileLowering, SchedulePlanLowering,
                NPUGEMMLowering, DMABarrierLowering,
-               HeteroDevicePlanLowering>(converter);
+               HeteroDevicePlanLowering, SwiGLUMicroTileLowering>(converter);
 }
 
 std::unique_ptr<Pass> createLowerACEToLLVMPass() {

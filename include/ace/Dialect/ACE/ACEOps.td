@@ -250,6 +250,20 @@ def ACE_HeteroDevicePlanOp : ACE_Op<"hetero_device_plan", []> {
   );
 }
 
+def ACE_SwiGLUMicroTileOp : ACE_Op<"swiglu_microtile", []> {
+  let summary = "Fused L1-hot micro-tile SwiGLU(Gate, Up) -> BF16 direct epilogue (zero FP32 DRAM spill)";
+  let arguments = (ins
+    AnyMemRef:$gate_tile,
+    AnyMemRef:$up_tile,
+    AnyMemRef:$out_bf16,
+    Index:$m_base,
+    Index:$n_base,
+    I32Attr:$n_stride,
+    I32Attr:$m_rows,
+    I32Attr:$n_cols
+  );
+}
+
 def ACE_HeteroStageOp : ACE_Op<"hetero_stage", [SingleBlockImplicitTerminator<"YieldOp">]> {
   let summary = "Structured region marking a Prefill or Decode stage in the ACE/DDR-PIM pipeline";
   let arguments = (ins

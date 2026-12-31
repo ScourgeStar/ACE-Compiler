@@ -22,3 +22,5 @@ __pycache__/
 
 # Raw gem5 m5out per-case dumps (keep aggregated reports/CSVs/JSONs)
 experiments/*/results/*/*/
+experiments/p94/work/
+experiments/p94/work_*/
